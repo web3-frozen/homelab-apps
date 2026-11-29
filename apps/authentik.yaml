@@ -28,6 +28,10 @@ spec:
               matchExpressions:
                 - key: node-role.kubernetes.io/control-plane
                   operator: DoesNotExist
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values:
+                    - k3s-worker-4
           image:
             pullPolicy: IfNotPresent
         authentik:
