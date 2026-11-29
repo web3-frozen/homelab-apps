@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that a CVE remediation PR actually removes the baseline risk.
-
-The workflow that opens the PR uploads the complete baseline artifact.  This
-job downloads it, scans the candidate image(s), and fails closed if the artifact
-is missing, a fixable baseline CVE survives, a new CRITICAL appears, or the Git
-change is anything other than a protected-chart-safe patch update.
-"""
+"""Check candidate image scans and manifest changes against a CVE baseline."""
 
 from __future__ import annotations
 
@@ -70,7 +64,9 @@ def changed_repositories(
     return {
         image_repository
         for image_repository in requested
-        if baseline_refs.get(image_repository) != candidate_refs.get(image_repository)
+        if baseline_refs.get(image_repository)
+        and candidate_refs.get(image_repository)
+        and baseline_refs[image_repository] != candidate_refs[image_repository]
     }
 
 
@@ -198,6 +194,8 @@ def verify(
             failures.append("private-image marker must pin a sha256 digest")
         if repository(image) not in repositories:
             failures.append("private-image marker repository does not match its image")
+        if image not in {item.get("image") for item in report.get("images") or []}:
+            failures.append("the pinned private image is missing from the candidate scan")
 
     changed = changed_repositories(marker, report, plan)
     baseline = baseline_findings(plan, changed) if changed else []

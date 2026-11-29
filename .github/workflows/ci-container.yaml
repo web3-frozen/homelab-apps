@@ -86,7 +86,7 @@ on:
         type: string
         default: ""
       baseline_run_id:
-        description: "CVE remediation workflow run containing the baseline artifact"
+        description: "Nonempty for a candidate-only rebuild"
         required: false
         type: string
         default: ""
@@ -243,17 +243,34 @@ jobs:
           pull: true
           no-cache: ${{ inputs.baseline_run_id != '' }}
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ inputs.baseline_run_id != '' && format('{0}:candidate-{1}', env.IMAGE, github.run_id) || steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: true
           sbom: true
 
+      - name: Record candidate image
+        if: inputs.baseline_run_id != ''
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          WORKLOAD: ${{ inputs.workload-dir }}
+        run: jq -n --arg image "$IMAGE" --arg digest "$DIGEST" --arg workload "$WORKLOAD" '{image:$image,digest:$digest,workload:$workload}' > "$RUNNER_TEMP/candidate.json"
+
+      - name: Upload candidate image reference
+        if: inputs.baseline_run_id != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ inputs.app-name }}
+          path: ${{ runner.temp }}/candidate.json
+          if-no-files-found: error
+          retention-days: 3
+
   # ── Security Scan ───────────────────────────────────────────
   security:
     name: Security Scan
     needs: build-push
+    if: inputs.baseline_run_id == ''
     runs-on: ${{ format('homelab-{0}', github.event.repository.name) }}
     permissions:
       contents: read
@@ -308,7 +325,7 @@ jobs:
   deploy:
     name: Update GitOps
     needs: [build-push, security]
-    if: github.ref == 'refs/heads/main' && needs.build-push.result == 'success' && needs.security.result == 'success'
+    if: github.ref == 'refs/heads/main' && inputs.baseline_run_id == '' && needs.security.result == 'success'
     runs-on: ${{ format('homelab-{0}', github.event.repository.name) }}
     permissions:
       contents: read
@@ -344,13 +361,6 @@ jobs:
           APP_NAME: ${{ inputs.app-name }}
           IMAGE_TAG: ${{ needs.build-push.outputs.image-tag }}
           IMAGE_DIGEST: ${{ needs.build-push.outputs.image-digest }}
-          REBUILD_REASON: ${{ inputs.rebuild_reason }}
-          CVE_IDS: ${{ inputs.cve_ids }}
-          PREVIOUS_IMAGE: ${{ inputs.previous_image }}
-          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
-          SECURITY_REPO: ${{ inputs.security-repo }}
-          APPLICATION: ${{ inputs.application }}
-          WORKLOAD_DIR: ${{ inputs.workload-dir }}
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -364,70 +374,11 @@ jobs:
             exit 0
           fi
 
-          marker_token=""
-          if [ -n "$BASELINE_RUN_ID" ] && [ -n "$CVE_IDS" ]; then
-            marker_token=$(python3 - <<'PY'
-          import base64
-          import json
-          import os
-          import zlib
-
-          image = os.environ["IMAGE"]
-          repository = image.split("@", 1)[0]
-          last = repository.rsplit("/", 1)[-1]
-          if ":" in last:
-              repository = repository.rsplit(":", 1)[0]
-          application = os.environ.get("APPLICATION", "").strip()
-          if not application:
-              application = os.path.basename(os.environ.get("WORKLOAD_DIR", "").rstrip("/"))
-          marker = {
-              "version": 1,
-              "kind": "private-image",
-              "source_run": {
-                  # The cve-scan artifact lives in the private security repo,
-                  # not in the GitOps repo that receives the deploy PR.
-                  "repo": os.environ["SECURITY_REPO"],
-                  "run_id": int(os.environ["BASELINE_RUN_ID"]),
-                  "artifact": "cve-scan",
-              },
-              "applications": [application] if application else [],
-              "repositories": [repository],
-              "image": f"{image}@{os.environ['IMAGE_DIGEST']}",
-              "previous_image": os.environ.get("PREVIOUS_IMAGE", ""),
-              "cve_ids": sorted(filter(None, os.environ.get("CVE_IDS", "").split(","))),
-              "changes": [{
-                  "kind": "digest-pin",
-                  "file": f"{os.environ.get('WORKLOAD_DIR', '').rstrip('/')}/kustomization.yaml",
-                  "image": repository,
-                  "digest": os.environ["IMAGE_DIGEST"],
-              }],
-          }
-          raw = json.dumps(marker, sort_keys=True, separators=(",", ":")).encode()
-          print(base64.urlsafe_b64encode(zlib.compress(raw, 9)).decode().rstrip("="))
-          PY
-          )
-          fi
-
-          commit_title="deploy(${APP_NAME}): pin ${IMAGE_TAG} digest"
-          if [ -n "$marker_token" ]; then
-            commit_title="deploy(${APP_NAME}): CVE rebuild ${IMAGE_TAG}"
-            git commit -m "$commit_title" -m "CVE-Remediation: ${marker_token}"
-          else
-            git commit -m "$commit_title"
-          fi
+          git commit -m "deploy(${APP_NAME}): pin ${IMAGE_TAG} digest"
 
           body="Automated image update from ${GITHUB_REPOSITORY}@${GITHUB_SHA}.
 
-          Image: \`${IMAGE}@${IMAGE_DIGEST}\`${REBUILD_REASON:+
-
-          Rebuild reason: ${REBUILD_REASON}}
-
-          Triggered by ${{ github.repository }}@${{ github.sha }}"
-          if [ -n "$marker_token" ]; then
-            body="${body}
-
-          <!-- cve-remediation:v1:${marker_token} -->"
-          fi
+          Image: ${IMAGE}@${IMAGE_DIGEST}"
 
           git push -u origin "$branch"
 

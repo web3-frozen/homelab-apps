@@ -28,8 +28,10 @@ spec:
           metadata:
             labels:
               ci.homelab/isolated-runner: "true"
+              ci.homelab/argo-read: "true"
           spec:
-            automountServiceAccountToken: false
+            serviceAccountName: homelab-release-health
+            automountServiceAccountToken: true
             priorityClassName: homelab-ci
             affinity:
               nodeAffinity:

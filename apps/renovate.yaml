@@ -165,7 +165,10 @@ spec:
                 },
                 {
                   "matchUpdateTypes": ["minor", "patch"],
-                  "excludePackageNames": ["longhorn"],
+                  "excludePackageNames": [
+                    "longhorn", "argo-cd", "linkerd-control-plane", "cert-manager",
+                    "kyverno", "cloudnative-pg", "external-secrets"
+                  ],
                   "groupName": "non-major dependencies",
                   "automerge": true,
                   "automergeType": "pr",
@@ -174,6 +177,11 @@ spec:
                 {
                   "matchUpdateTypes": ["major"],
                   "dependencyDashboardApproval": true
+                },
+                {
+                  "matchDatasources": ["helm"],
+                  "matchPackageNames": ["authentik"],
+                  "allowedVersions": "!/^v?2026\\.8\\.7$/"
                 },
                 {
                   "matchDatasources": ["helm"],
