@@ -7,6 +7,33 @@ resources:
   - services.yaml
   - ingress.yaml
   - network-policy.yaml
+
+# Park the demo workloads while retaining their manifests. Restore by removing
+# this block.
+replicas:
+  - name: adservice
+    count: 0
+  - name: cartservice
+    count: 0
+  - name: checkoutservice
+    count: 0
+  - name: currencyservice
+    count: 0
+  - name: emailservice
+    count: 0
+  - name: frontend
+    count: 0
+  - name: paymentservice
+    count: 0
+  - name: productcatalogservice
+    count: 0
+  - name: recommendationservice
+    count: 0
+  - name: redis-cart
+    count: 0
+  - name: shippingservice
+    count: 0
+
 images:
   - name: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/adservice
     newTag: v0.10.7

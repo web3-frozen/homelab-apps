@@ -12,6 +12,18 @@ resources:
 - external-secret.yaml
 - network-policy.yaml
 
+# Park the demo workloads while retaining their manifests. Restore by removing
+# this block. The PostgreSQL data volume is hibernated in postgres.yaml.
+replicas:
+- name: demo-api
+  count: 0
+- name: demo-frontend
+  count: 0
+- name: demo-inventory
+  count: 0
+- name: demo-pricing
+  count: 0
+
 images:
 - digest: sha256:286966fc9f2c870eeb7702169eb9f1ae704dfed8fb871241e7345242f59fcc48
   name: ghcr.io/web3-frozen/demo-api
