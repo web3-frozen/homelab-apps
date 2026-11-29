@@ -70,26 +70,29 @@ from Infisical into the `cloudflare-shared` Secret. The bot uses them for:
 
 The Bitget executor records live orders, daily equity and USDT deposits in
 `/var/lib/btc-tqqq/bitget.sqlite3`. The `btc-tqqq-bitget-snapshot` CronJob runs
-daily at 08:05 HKT and:
+daily at 08:10 HKT and:
 
-1. Reads spot, flexible savings and both market prices.
-2. Records a daily equity snapshot and syncs recent USDT deposits.
-3. Runs the full savings allocator in the mode set by
+1. Sweeps idle spot USDT above `BITGET_SAVINGS_MIN_SPOT_USDT` into the
+   highest-rate eligible flexible product in an init container. This one-way
+   sweep never redeems existing principal and skips moves below
+   `BITGET_SAVINGS_SWEEP_MIN_MOVE_USDT` (default 0.01).
+2. Runs the full savings allocator in the mode set by
    `BITGET_SAVINGS_ALLOCATOR` (`live`).
-4. Mirrors the ledger to D1.
-5. Generates a self-contained HTML report with total invested, equity, P&L,
+3. Reads the final spot, flexible savings and both market prices after both
+   savings operations complete.
+4. Records the daily equity snapshot and syncs recent USDT deposits.
+5. Mirrors the ledger to D1.
+6. Generates a self-contained HTML report with total invested, equity, P&L,
    ROI, TWR, Sharpe, max drawdown, allocation, savings breakdown, entry/exit
    rules, trades and cashflows.
-6. Uploads the report and CSV/JSON exports to R2 and prints a seven-day
+7. Uploads the report and CSV/JSON exports to R2 and prints a seven-day
    presigned report URL.
 
-The `btc-tqqq-savings-sweep` CronJob runs daily at 08:30 HKT and calls
-`trade.py --sweep-savings`. It is the one-way half of the allocator: it
-subscribes spot USDT above `BITGET_SAVINGS_MIN_SPOT_USDT` into the
-highest-rate eligible flexible product and never redeems existing principal.
-That keeps the daily interest from sitting in spot without lowering the full
-allocator's annual-gain threshold. `BITGET_SAVINGS_SWEEP_MIN_MOVE_USDT`
-(default 0.01) skips dust.
+The sweep runs as an init container so it must complete before the main
+snapshot container starts. The main container then runs the full allocator,
+records the snapshot, and generates the report. This keeps the report and
+ledger on the same post-settlement balances and avoids a separate trailing
+sweep job.
 
 The allocator only uses Bitget Simple Earn **flexible** USDT products with
 `productLevel=normal`. Fixed-term, VIP, Shark Fin, Elite and all structured or
