@@ -32,6 +32,7 @@ def baseline_plan(repo: str = "nginx") -> dict:
                 "pkg": "libxml2",
                 "fixed_version": "2.13.9-r3",
                 "repository": repo,
+                "image": f"{repo}:1.2.3",
                 "severity": "HIGH",
             }
         ]
@@ -56,17 +57,15 @@ spec:
     )
 
 
-def candidate(repo: str, findings: list[dict] | None = None) -> dict:
+def candidate(repo: str, findings: list[dict] | None = None, image: str | None = None) -> dict:
     return {
         "images": [
             {
-                "image": f"{repo}:1.2.4",
+                "image": image or f"{repo}:1.2.4",
                 "repository": repo,
                 "vulnerabilities": findings or [],
             }
-        ]
-        if findings
-        else [],
+        ],
         "errors": [],
     }
 
@@ -126,6 +125,9 @@ def test_verification_passes_clean_patch(tmp_path: Path) -> None:
     result = verify(marker(), candidate("nginx"), baseline_plan(), tmp_path)
     assert result["passed"], result["failures"]
 
+    result = verify(marker(), {"images": []}, baseline_plan(), tmp_path)
+    assert not result["passed"]
+
 
 def test_private_image_requires_pinned_digest_and_pin_file(tmp_path: Path) -> None:
     digest = "sha256:" + "a" * 64
@@ -156,7 +158,8 @@ images:
         ],
     }
     plan = baseline_plan("ghcr.io/example/web")
-    result = verify(private_marker, candidate("ghcr.io/example/web"), plan, tmp_path)
+    report = candidate("ghcr.io/example/web", image=private_marker["image"])
+    result = verify(private_marker, report, plan, tmp_path)
     assert result["passed"], result["failures"]
 
     private_marker["image"] = "ghcr.io/example/web:latest"

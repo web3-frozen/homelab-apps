@@ -392,7 +392,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--repo", default="web3-frozen/homelab-apps")
+    parser.add_argument("--repo", required=True)
     parser.add_argument("--summary-out", type=Path, default=Path(".validation-renders/notification-summary.txt"))
     parser.add_argument(
         "--summary",
@@ -413,6 +413,10 @@ def main() -> int:
     if args.dry_run:
         print(json.dumps([issue_title(record) for record in records], indent=2))
         return 0
+
+    visibility = _run_gh(["repo", "view", args.repo, "--json", "visibility", "--jq", ".visibility"])
+    if visibility.strip() != "PRIVATE":
+        raise RuntimeError("CVE findings require a private issue repository")
 
     close_missing = should_close_missing_issues(report) or args.summary
     issue_result = sync_github_issues(args.repo, records, close_missing=close_missing)
