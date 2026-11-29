@@ -283,7 +283,7 @@ spec:
                 - configMapRef:
                     name: btc-tqqq-broker-config
                 - secretRef:
-                    name: btc-tqqq-bitget-equity
+                    name: btc-tqqq-bitget
                     optional: true
                 - secretRef:
                     name: cloudflare-shared
