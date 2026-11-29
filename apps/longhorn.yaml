@@ -17,7 +17,7 @@ spec:
     chart: longhorn
     # Longhorn only supports sequential minor upgrades. Automated CVE
     # remediation must never cross a minor boundary; manual rollout only.
-    targetRevision: "1.9.2"
+    targetRevision: "1.11.3"
     helm:
       releaseName: longhorn
       valuesObject:
