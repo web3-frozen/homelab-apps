@@ -31,7 +31,7 @@ spec:
             enabled: false
         infisical:
           image:
-            tag: "v0.167.15"
+            tag: "v0.167.17"
           extraEnv:
             - name: SITE_URL
               value: https://infisical.dummysui.monster
