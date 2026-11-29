@@ -6,7 +6,15 @@ render_dir=${1:?Pass the directory containing rendered GitOps manifests}
 tmp_dir=$(mktemp -d)
 cleanup() {
   for pid in "${api_pid:-}" "${etcd_pid:-}"; do
-    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      for _ in {1..20}; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+      done
+      kill -9 "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
   done
   if [[ ${1:-0} != 0 ]]; then
     tail -n 40 "$tmp_dir"/*.log >&2 || true
