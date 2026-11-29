@@ -24,6 +24,17 @@ spec:
         controllerServiceAccount:
           namespace: actions-runner-system
           name: arc-gha-rs-controller
+        listenerTemplate:
+          spec:
+            containers:
+              - name: listener
+                resources:
+                  requests:
+                    cpu: 10m
+                    memory: 32Mi
+                  limits:
+                    cpu: 250m
+                    memory: 128Mi
         template:
           metadata:
             labels:
