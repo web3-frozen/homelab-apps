@@ -83,6 +83,7 @@ spec:
           prometheusSpec:
             enableRemoteWriteReceiver: true
             retention: 30d
+            retentionSize: 40GiB
             serviceMonitorSelectorNilUsesHelmValues: false
             podMonitorSelectorNilUsesHelmValues: false
             ruleSelectorNilUsesHelmValues: false
