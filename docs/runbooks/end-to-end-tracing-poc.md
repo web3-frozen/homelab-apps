@@ -22,7 +22,7 @@ Questions the dashboard answers:
 - Kubernetes: Linkerd provides the proxy hop
 - Services: Beyla eBPF creates HTTP, SQL, Redis, and external-call spans
 - Normalization: the OTel Collector maps `db.system.name` to the legacy
-  `db.system` key used by Tempo 2.9 service graphs, and adds `peer.service`
+  `db.system` key used by Tempo service graphs, and adds `peer.service`
   from `server.address` for uninstrumented HTTP dependencies
 - Linkerd compatibility: Beyla excludes the `linkerd-proxy` container from
   discovery. Instrumenting both the application and its sidecar creates
@@ -74,8 +74,8 @@ browser HTTP POST
 ```
 
 The Collector is required for dependency edges. Beyla emits semantic-convention
-keys such as `db.system.name` and `server.address`; Tempo 2.9 still looks for the
-older `db.system` and `peer.service` keys when generating service graphs.
+keys such as `db.system.name` and `server.address`; Tempo service graphs still
+look for the older `db.system` and `peer.service` keys when generating them.
 
 ## Service map
 
