@@ -222,8 +222,6 @@ spec:
             emptyDir: {}
           - name: containerbase-data
             emptyDir: {}
-          - name: containerbase-tools
-            emptyDir: {}
         extraVolumeMounts:
           - name: renovate-token
             mountPath: /var/run/renovate-token
@@ -232,8 +230,6 @@ spec:
             mountPath: /tmp
           - name: containerbase-data
             mountPath: /opt/containerbase/data
-          - name: containerbase-tools
-            mountPath: /opt/containerbase/tools
   destination:
     server: https://kubernetes.default.svc
     namespace: renovate
