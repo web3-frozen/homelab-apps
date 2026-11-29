@@ -37,7 +37,7 @@ spec:
   source:
     repoURL: https://docs.renovatebot.com/helm-charts
     chart: renovate
-    targetRevision: "46.456.1"
+    targetRevision: "47.2.2"
     helm:
       valuesObject:
         fullnameOverride: renovate
@@ -55,7 +55,7 @@ spec:
                 name: renovate-ghcr
                 key: token
         image:
-          tag: "44.238.0"
+          tag: "45.3.3"
         pod:
           annotations:
             linkerd.io/inject: enabled
@@ -137,8 +137,10 @@ spec:
                 "web3-frozen/defi-lending-frontend",
                 "web3-frozen/btc-tqqq-signal"
               ],
-              "dependencyDashboard": true,
-              "dependencyDashboardAutoclose": true,
+              "dependencyDashboard": {
+                "enabled": true,
+                "autoclose": true
+              },
               "automerge": false,
               "platformAutomerge": false,
               "prConcurrentLimit": 5,
@@ -165,9 +167,9 @@ spec:
                 },
                 {
                   "matchUpdateTypes": ["minor", "patch"],
-                  "excludePackageNames": [
-                    "longhorn", "argo-cd", "linkerd-control-plane", "cert-manager",
-                    "kyverno", "cloudnative-pg", "external-secrets"
+                  "matchPackageNames": [
+                    "!longhorn", "!argo-cd", "!linkerd-control-plane", "!cert-manager",
+                    "!kyverno", "!cloudnative-pg", "!external-secrets"
                   ],
                   "groupName": "non-major dependencies",
                   "automerge": true,
