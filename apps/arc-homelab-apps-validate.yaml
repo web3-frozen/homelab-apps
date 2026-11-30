@@ -48,6 +48,14 @@ spec:
                     - matchExpressions:
                         - key: node-role.kubernetes.io/control-plane
                           operator: DoesNotExist
+                        # k3s-worker-4 runs Ubuntu 26.04 / kernel 7.0 and
+                        # crashed actions/checkout's Node process with exit 139.
+                        # Keep validation on the Ubuntu 24.04 / kernel 6.8
+                        # workers until that host is rebuilt.
+                        - key: kubernetes.io/hostname
+                          operator: NotIn
+                          values:
+                            - k3s-worker-4
             securityContext:
               runAsNonRoot: true
               runAsUser: 1001
