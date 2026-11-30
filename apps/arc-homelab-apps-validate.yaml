@@ -48,20 +48,6 @@ spec:
                     - matchExpressions:
                         - key: node-role.kubernetes.io/control-plane
                           operator: DoesNotExist
-                        # k3s-worker-4 runs kernel 7.0.0-43, which has an
-                        # AppArmor profile-stacking regression (also present
-                        # in 7.0.0-42 and 7.0.0-44). Container processes get
-                        # the stacked label cri-containerd.apparmor.d//&unconfined,
-                        # and the default profile denies SIGRTMIN+2 between
-                        # them. .NET uses that signal to suspend threads for
-                        # GC, so Runner.Worker aborts with a GPF in libc and
-                        # exits 139. Keep validation off this host until k3s
-                        # ships the containerd fix (PR #14487) or the host
-                        # runs a fixed kernel.
-                        - key: kubernetes.io/hostname
-                          operator: NotIn
-                          values:
-                            - k3s-worker-4
             securityContext:
               runAsNonRoot: true
               runAsUser: 1001
