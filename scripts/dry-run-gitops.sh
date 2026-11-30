@@ -81,8 +81,10 @@ run_kubectl apply --server-side --field-manager=gitops-validation --request-time
   -f "$render_dir/crds.yaml"
 run_kubectl wait --for=condition=Established crd --all --timeout=600s
 run_kubectl apply --request-timeout=120s -f "$render_dir/namespaces.yaml"
+validated=0
 for manifest in "$render_dir"/applications.yaml "$render_dir"/chart-*.yaml "$render_dir"/kustomize-*.yaml "$render_dir"/raw-manifests.yaml; do
-  printf 'Validating %s\n' "$manifest"
   run_kubectl apply --server-side --field-manager=gitops-validation --force-conflicts \
     --request-timeout=600s --dry-run=server -f "$manifest"
+  validated=$((validated + 1))
 done
+printf 'Validated %d rendered manifest files\n' "$validated"
