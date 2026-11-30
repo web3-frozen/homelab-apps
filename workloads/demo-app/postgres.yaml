@@ -6,6 +6,10 @@ kind: Cluster
 metadata:
   name: demo-db
   namespace: demo-app
+  annotations:
+    # Delete the PostgreSQL Pod while retaining its PVC. Change to "off" to
+    # rehydrate the cluster without losing data.
+    cnpg.io/hibernation: "on"
 spec:
   instances: 1
   # Same-major patch on the existing Debian 11 image family.

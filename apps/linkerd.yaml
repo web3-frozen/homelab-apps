@@ -115,8 +115,23 @@ spec:
     targetRevision: "2026.11.3"
     helm:
       valuesObject:
+        # Keep Linkerd Viz installed for a quick recovery, but scale its
+        # dashboards and control-plane helpers to zero. Linkerd's proxy data
+        # plane is unaffected. Set every replicas value back to 1 and restore
+        # prometheus.enabled to true to re-enable the UI.
         dashboard:
           enforcedHostRegexp: ".*"
+          replicas: 0
+        metricsAPI:
+          replicas: 0
+        tap:
+          replicas: 0
+        tapInjector:
+          replicas: 0
+        prometheus:
+          enabled: false
+        # Required by the chart when the bundled Prometheus is disabled.
+        prometheusUrl: http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
   destination:
     server: https://kubernetes.default.svc
     namespace: linkerd-viz
