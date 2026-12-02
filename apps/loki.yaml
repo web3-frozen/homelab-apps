@@ -14,7 +14,7 @@ spec:
   source:
     repoURL: https://grafana-community.github.io/helm-charts
     chart: loki
-    targetRevision: "21.6.4"
+    targetRevision: "21.6.5"
     helm:
       valuesObject:
         # Single-binary deployment (monolithic) — simple for homelab
