@@ -104,7 +104,12 @@ spec:
                 memory: 4Gi
         alertmanager:
           enabled: true
+          podDisruptionBudget:
+            enabled: true
+            minAvailable: 1
           alertmanagerSpec:
+            replicas: 2
+            podAntiAffinity: hard
             alertmanagerConfigMatcherStrategy:
               type: None
             resources:
