@@ -79,7 +79,7 @@ spec:
   source:
     repoURL: https://helm.linkerd.io/edge
     chart: linkerd-control-plane
-    targetRevision: "2026.11.3"
+    targetRevision: "2026.12.1"
     helm:
       valuesObject:
         identity:

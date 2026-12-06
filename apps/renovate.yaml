@@ -37,7 +37,7 @@ spec:
   source:
     repoURL: https://docs.renovatebot.com/helm-charts
     chart: renovate
-    targetRevision: "47.13.2"
+    targetRevision: "47.14.0"
     helm:
       valuesObject:
         fullnameOverride: renovate
@@ -55,7 +55,7 @@ spec:
                 name: renovate-ghcr
                 key: token
         image:
-          tag: "45.4.0"
+          tag: "45.16.0"
         pod:
           annotations:
             linkerd.io/inject: enabled
