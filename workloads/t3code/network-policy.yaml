@@ -1,6 +1,9 @@
-# Default-deny ingress. The only allowed ingress is the node/kube-system path
-# used by kubectl port-forward for first-run setup; there is no Traefik route,
-# cloudflared ingress, or public hostname.
+# Default-deny ingress. Ingress is allowed only for:
+#   - the node/kube-system path used by kubectl port-forward for first-run
+#     setup
+#   - the t3code-auto-update CronJob, which calls the setup console through
+#     the t3code Service.
+# There is no Traefik route, cloudflared ingress, or public hostname.
 #
 # Egress is DNS plus the public internet, excluding private and link-local
 # ranges. T3 Connect's cloudflared needs outbound access to Cloudflare, and
@@ -24,6 +27,15 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: TCP
+          port: 8080
+    # The daily update Job authenticates with T3_SETUP_KEY and calls the
+    # setup console path on the single-port router (Service port 80 -> 8080).
+    - from:
+        - podSelector:
+            matchLabels:
+              app: t3code-update
       ports:
         - protocol: TCP
           port: 8080
