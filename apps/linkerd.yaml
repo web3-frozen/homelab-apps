@@ -115,17 +115,22 @@ spec:
     targetRevision: "2026.12.1"
     helm:
       valuesObject:
-        # Keep Linkerd Viz installed for a quick recovery, but scale its
-        # dashboards and control-plane helpers to zero. Linkerd's proxy data
-        # plane is unaffected. Set every replicas value back to 1 and restore
-        # prometheus.enabled to true to re-enable the UI.
+        # Keep Linkerd Viz installed for a quick recovery, but scale the
+        # dashboard and metrics helper to zero. Linkerd's proxy data plane is
+        # unaffected.
+        #
+        # tap must stay at one replica: it backs the aggregated API
+        # v1alpha1.tap.linkerd.io, and Argo CD waits for that APIService to
+        # become Available before a sync can complete. With tap at zero the
+        # APIService never has endpoints, so the app stays Progressing and
+        # every later sync hangs on the same health check.
         dashboard:
           enforcedHostRegexp: ".*"
           replicas: 0
         metricsAPI:
           replicas: 0
         tap:
-          replicas: 0
+          replicas: 1
         tapInjector:
           replicas: 0
         prometheus:
