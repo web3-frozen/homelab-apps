@@ -227,7 +227,11 @@ kubectl -n t3code get jobs -l app=t3code-update
 latest="$(kubectl -n t3code get jobs -l app=t3code-update \
   --sort-by=.metadata.creationTimestamp \
   -o jsonpath='{.items[*].metadata.name}' | awk '{print $NF}')"
-kubectl -n t3code logs "job/$latest" --tail=100
+if [ -n "$latest" ]; then
+  kubectl -n t3code logs "job/$latest" --tail=100
+else
+  echo "No t3code-auto-update Job found yet." >&2
+fi
 ```
 
 To pause it through GitOps, set `spec.suspend: true` on the CronJob and merge.
