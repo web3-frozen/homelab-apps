@@ -217,14 +217,21 @@ HKT** and updates T3 Code's own runtime on the `t3code-home` PVC; it does not
 change the container image. The setup console still performs the update and
 restarts the T3 server, so the Job only calls its authenticated
 `/t3/update` API through the `t3code` Service. The setup key comes from the
-existing `t3code-secrets` ExternalSecret (`T3_SETUP_KEY`), and the
-NetworkPolicy allows only the CronJob's pod to reach the setup console.
+existing `t3code-secrets` ExternalSecret (`T3_SETUP_KEY`). The NetworkPolicy
+allows only the CronJob's pod to reach the setup console, and the Job's own
+NetworkPolicy limits its egress to DNS and the T3 pod.
 
 ```bash
 kubectl -n t3code get cronjob t3code-auto-update
 kubectl -n t3code get jobs -l app=t3code-update
-kubectl -n t3code logs job/$(kubectl -n t3code get job -l app=t3code-update \
-  -o jsonpath='{.items[-1].metadata.name}') --tail=100
+latest="$(kubectl -n t3code get jobs -l app=t3code-update \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{.items[*].metadata.name}' | awk '{print $NF}')"
+if [ -n "$latest" ]; then
+  kubectl -n t3code logs "job/$latest" --tail=100
+else
+  echo "No t3code-auto-update Job found yet." >&2
+fi
 ```
 
 To pause it through GitOps, set `spec.suspend: true` on the CronJob and merge.
