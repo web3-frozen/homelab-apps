@@ -2,7 +2,7 @@
 """Expose Cloudflare Workers/D1/R2 free-tier usage as Prometheus metrics.
 
 Only the Python standard library is used, so the exporter can run from a
-ConfigMap in a stock python:3.12-slim image.  It refreshes a cached snapshot
+ConfigMap in a stock python:3.x-slim image.  It refreshes a cached snapshot
 on a timer and serves it from /metrics; Prometheus scraping never hits the
 Cloudflare API directly.
 
