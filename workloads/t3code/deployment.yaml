@@ -1,0 +1,144 @@
+# T3 Code headless server.
+#
+# No Ingress and no public hostname: the server is reachable only inside the
+# cluster (kubectl port-forward for first-run setup) and through T3 Connect,
+# which the container reaches over an outbound Cloudflare tunnel.
+#
+# One replica only. T3 Code stores state in SQLite, and Strategy Recreate keeps
+# the RWO Longhorn volumes attached to a single pod at a time.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: t3code
+  namespace: t3code
+  labels:
+    app: t3code
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: t3code
+  template:
+    metadata:
+      labels:
+        app: t3code
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: t3code
+          image: ghcr.io/dizys/t3code-docker:0.28.14-browser@sha256:8c8240d3c7c5850b3ce86c8797894f74c3f107f11ed69da37453609f06cd4e7d
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Serve T3 Code and the setup page on one port: /__setup is the
+            # setup console, everything else is the T3 server/web app.
+            - name: T3_SINGLE_PORT
+              value: "8080"
+            # A paired browser must still present the setup key.
+            - name: T3_SETUP_ACCEPT_T3_SESSIONS
+              value: "0"
+            # Never write pairing credentials to the pod log.
+            - name: T3_PRINT_PAIRING_ON_START
+              value: "0"
+            - name: T3_PAIR_TTL
+              value: "24h"
+            - name: T3_ALLOW_SUDO
+              value: "0"
+            - name: T3CODE_TELEMETRY_ENABLED
+              value: "false"
+            - name: T3_PREINSTALL
+              value: "default"
+            - name: TZ
+              value: Asia/Hong_Kong
+            # Optional: pin the setup key from an ExternalSecret. When the
+            # Secret or key is absent, T3 generates one on the home volume at
+            # /home/t3/.t3/setup-key.
+            - name: T3_SETUP_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: t3code-setup-key
+                  key: T3_SETUP_KEY
+                  optional: true
+          volumeMounts:
+            - name: home
+              mountPath: /home/t3
+            - name: workspace
+              mountPath: /workspace
+            - name: services
+              mountPath: /var/lib/t3code/services
+            - name: policy
+              mountPath: /etc/t3code
+              readOnly: true
+            - name: shm
+              mountPath: /dev/shm
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              cpu: "4"
+              memory: 6Gi
+          # The image's own healthcheck: T3 Code and, when enabled, /__setup
+          # through the single-port router.
+          startupProbe:
+            exec:
+              command:
+                - /usr/local/bin/node
+                - /opt/t3-router/healthcheck.mjs
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/node
+                - /opt/t3-router/healthcheck.mjs
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/node
+                - /opt/t3-router/healthcheck.mjs
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: t3code-home
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: t3code-workspace
+        - name: services
+          persistentVolumeClaim:
+            claimName: t3code-services
+        - name: policy
+          configMap:
+            name: t3code-policy
+            items:
+              - key: policy.json
+                path: policy.json
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi

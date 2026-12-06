@@ -1,0 +1,63 @@
+# Persistent state for T3 Code.
+#
+# - home: T3 state (SQLite), provider credentials, installed agents and
+#   toolchains, and git worktrees under .t3/worktrees.
+# - workspace: base git checkouts. Git remains the source of truth.
+# - services: optional service identities (SSH/Tailscale/cloudflared state).
+#
+# Longhorn keeps two replicas by default. That is availability, not backup:
+# configure Longhorn recurring backups to the off-host S3 target separately.
+#
+# Prune=false,Delete=false keeps the data when the Argo CD Application or
+# workload directory is removed. Delete the PVCs manually once they are no
+# longer needed.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: t3code-home
+  namespace: t3code
+  labels:
+    app: t3code
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 30Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: t3code-workspace
+  namespace: t3code
+  labels:
+    app: t3code
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 30Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: t3code-services
+  namespace: t3code
+  labels:
+    app: t3code
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
