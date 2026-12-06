@@ -20,6 +20,38 @@ Storage is three Longhorn PVCs:
 The PVCs are annotated `Prune=false,Delete=false`, so removing the Argo CD
 Application does not delete the data.
 
+## Secrets
+
+Static credentials come from Infisical through the `t3code-secrets`
+ExternalSecret (project `homelab`, environment `prod`, path `/`):
+
+| Infisical key | Kubernetes key | Used for |
+|---|---|---|
+| `T3CODE_OPENCODE_API_KEY` | `OPENCODE_API_KEY` | Codex' `opencode-go` provider and OpenCode's provider key |
+| `T3CODE_GITHUB_TOKEN` | `GH_TOKEN` | `gh`, git credential helper, agents |
+| `T3CODE_SETUP_KEY` | `T3_SETUP_KEY` | Pinned setup-page key |
+| `T3CODE_CODEX_AUTH_JSON` | `codex-auth.json` | Seed for `/home/t3/.codex/auth.json` |
+| `T3CODE_OPENCODE_AUTH_JSON` | `opencode-auth.json` | Seed for OpenCode's `auth.json` |
+| `T3CODE_GH_HOSTS_YML` | `gh-hosts.yml` | Seed for `gh` hosts file |
+
+The `seed-secrets` init container copies Codex/gh auth only when the live file
+is missing, so refreshed OAuth tokens on the PVC survive restarts. It always
+rewrites the static `opencode` and `opencode-go` entries from
+`OPENCODE_API_KEY`, so rotating that key in Infisical plus a pod restart is
+enough.
+
+To rotate the OpenCode API key:
+
+1. Replace `T3CODE_OPENCODE_API_KEY` in Infisical.
+2. Wait for the hourly ExternalSecret refresh, or force one:
+   `kubectl -n t3code annotate externalsecret t3code-secrets force-sync=$(date +%s) --overwrite`
+3. `kubectl -n t3code rollout restart deploy/t3code`.
+
+A missing `OPENCODE_API_KEY` produces
+`ERROR: Missing environment variable: 'OPENCODE_API_KEY'` from Codex when its
+`opencode-go` model provider is selected. The key is now injected in the pod
+environment and is not read from the old WSL2 auth file.
+
 ## Security defaults
 
 - Managed policy, loaded from `/etc/t3code/policy.json`:
