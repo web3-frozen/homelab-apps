@@ -1,0 +1,33 @@
+# Managed policy, loaded by T3 Code at startup from
+# /etc/t3code/policy.json (the Linux policy-file location).
+#
+# - requireConnectDeviceApproval is locked on so there is no window where a
+#   new T3 Connect device can mint a full-scope session without approval.
+# - previewTunnel is disabled: a session cannot reach loopback ports.
+# - telemetry is disabled.
+#
+# The file is mounted read-only. A full-scope agent shell runs as UID 1000 and
+# cannot rewrite it. Editing this ConfigMap requires a pod restart.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: t3code-policy
+  namespace: t3code
+  labels:
+    app: t3code
+data:
+  policy.json: |
+    {
+      "schemaVersion": 1,
+      "organization": "Homelab",
+      "settings": {
+        "requireConnectDeviceApproval": {
+          "value": true,
+          "locked": true
+        }
+      },
+      "limits": {
+        "previewTunnel": false,
+        "telemetry": false
+      }
+    }

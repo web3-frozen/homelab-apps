@@ -1,0 +1,48 @@
+# Default-deny ingress. The only allowed ingress is the node/kube-system path
+# used by kubectl port-forward for first-run setup; there is no Traefik route,
+# cloudflared ingress, or public hostname.
+#
+# Egress is DNS plus the public internet, excluding private and link-local
+# ranges. T3 Connect's cloudflared needs outbound access to Cloudflare, and
+# agents need GitHub, package registries, and model APIs. Anything the agents
+# need in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, or
+# 169.254.0.0/16 must be allowed explicitly.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: t3code
+  namespace: t3code
+spec:
+  podSelector:
+    matchLabels:
+      app: t3code
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16

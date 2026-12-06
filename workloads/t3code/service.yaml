@@ -1,0 +1,22 @@
+# ClusterIP only. No Ingress and no public hostname.
+#
+# The Service exists so first-run setup can be reached with:
+#   kubectl -n t3code port-forward svc/t3code 8080:80
+#
+# Daily access goes through T3 Connect, which the container dials out to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: t3code
+  namespace: t3code
+  labels:
+    app: t3code
+spec:
+  type: ClusterIP
+  selector:
+    app: t3code
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
