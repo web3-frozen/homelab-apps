@@ -26,6 +26,10 @@ spec:
         app: t3code
     spec:
       automountServiceAccountToken: false
+      # The Service is named "t3code", so Kubernetes would otherwise inject
+      # T3CODE_PORT=tcp://<cluster-ip>:80 and shadow the image's T3CODE_PORT.
+      # Service links are not needed here.
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
