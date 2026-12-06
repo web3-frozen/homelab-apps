@@ -1,0 +1,96 @@
+# Daily T3 Code runtime update, managed by Argo CD.
+#
+# The Job calls the setup console's authenticated /t3/update endpoint through
+# the t3code ClusterIP Service. The console downloads the latest runtime for
+# the selected channel onto the t3code-home PVC and restarts the T3 server;
+# the container image and this Deployment stay unchanged.
+#
+# The script and its explanation live in auto-update-configmap.yaml. The
+# setup key is read from the same t3code-secrets ExternalSecret the server
+# uses, so no extra Secret is needed.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: t3code-auto-update
+  namespace: t3code
+  labels:
+    app: t3code-update
+spec:
+  # 04:00 HKT every day. Kubernetes schedules from this field; the container's
+  # TZ below only affects log timestamps.
+  schedule: "0 4 * * *"
+  timeZone: Asia/Hong_Kong
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app: t3code-update
+          annotations:
+            linkerd.io/inject: disabled
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: update
+              # Same image as the T3 deployment. It already contains bash, curl
+              # and jq; keep the digest in sync when Renovate bumps the server.
+              image: ghcr.io/dizys/t3code-docker:0.28.14-browser@sha256:8c8240d3c7c5850b3ce86c8797894f74c3f107f11ed69da37453609f06cd4e7d
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/bash
+                - /scripts/update.sh
+              env:
+                - name: T3_SETUP_URL
+                  value: http://t3code.t3code.svc.cluster.local/__setup
+                - name: T3_SETUP_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: t3code-secrets
+                      key: T3_SETUP_KEY
+                - name: HOME
+                  value: /tmp
+                - name: TZ
+                  value: Asia/Hong_Kong
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  cpu: 100m
+                  memory: 64Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: script
+                  mountPath: /scripts
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: script
+              configMap:
+                name: t3code-auto-update
+                defaultMode: 0555
+                items:
+                  - key: update.sh
+                    path: update.sh
+            - name: tmp
+              emptyDir: {}

@@ -18,6 +18,9 @@ spec:
     helm:
       releaseName: beyla
       valuesObject:
+        # Keep the Argo CD Application managed, but remove the node-level eBPF
+        # DaemonSet. Set this back to true to resume automatic instrumentation.
+        enabled: false
         fullnameOverride: beyla
         config:
           create: true

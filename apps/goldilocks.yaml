@@ -10,16 +10,17 @@ spec:
   source:
     repoURL: https://charts.fairwinds.com/stable
     chart: goldilocks
-    targetRevision: "11.3.1"
+    targetRevision: "11.3.2"
     helm:
       valuesObject:
         vpa:
           enabled: true
           recommender:
             image:
-              # VPA 1.7.1 crashes while loading existing VPAs on Kubernetes 1.34.
-              # Keep the current chart while pinning the recommender to 1.6.0.
-              tag: "1.6.0"
+              tag: "1.8.1"
+          admissionController:
+            image:
+              tag: "1.8.1"
         dashboard:
           replicaCount: 1
   destination:

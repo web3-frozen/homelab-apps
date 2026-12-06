@@ -12,7 +12,7 @@ spec:
   source:
     repoURL: https://helm.linkerd.io/edge
     chart: linkerd-crds
-    targetRevision: "2026.11.3"
+    targetRevision: "2026.12.1"
     helm:
       valuesObject:
         installGatewayAPI: false
@@ -79,7 +79,7 @@ spec:
   source:
     repoURL: https://helm.linkerd.io/edge
     chart: linkerd-control-plane
-    targetRevision: "2026.11.3"
+    targetRevision: "2026.12.1"
     helm:
       valuesObject:
         identity:
@@ -112,11 +112,31 @@ spec:
   source:
     repoURL: https://helm.linkerd.io/edge
     chart: linkerd-viz
-    targetRevision: "2026.11.3"
+    targetRevision: "2026.12.1"
     helm:
       valuesObject:
+        # Keep Linkerd Viz installed for a quick recovery, but scale the
+        # dashboard and metrics helper to zero. Linkerd's proxy data plane is
+        # unaffected.
+        #
+        # tap must stay at one replica: it backs the aggregated API
+        # v1alpha1.tap.linkerd.io, and Argo CD waits for that APIService to
+        # become Available before a sync can complete. With tap at zero the
+        # APIService never has endpoints, so the app stays Progressing and
+        # every later sync hangs on the same health check.
         dashboard:
           enforcedHostRegexp: ".*"
+          replicas: 0
+        metricsAPI:
+          replicas: 0
+        tap:
+          replicas: 1
+        tapInjector:
+          replicas: 0
+        prometheus:
+          enabled: false
+        # Required by the chart when the bundled Prometheus is disabled.
+        prometheusUrl: http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
   destination:
     server: https://kubernetes.default.svc
     namespace: linkerd-viz

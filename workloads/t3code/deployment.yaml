@@ -1,0 +1,281 @@
+# T3 Code headless server.
+#
+# No Ingress and no public hostname: the server is reachable only inside the
+# cluster (kubectl port-forward for first-run setup) and through T3 Connect,
+# which the container reaches over an outbound Cloudflare tunnel.
+#
+# One replica only. T3 Code stores state in SQLite, and Strategy Recreate keeps
+# the RWO Longhorn volumes attached to a single pod at a time.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: t3code
+  namespace: t3code
+  labels:
+    app: t3code
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: t3code
+  template:
+    metadata:
+      labels:
+        app: t3code
+    spec:
+      automountServiceAccountToken: false
+      # The Service is named "t3code", so Kubernetes would otherwise inject
+      # T3CODE_PORT=tcp://<cluster-ip>:80 and shadow the image's T3CODE_PORT.
+      # Service links are not needed here.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Seed agent auth files from Infisical on a fresh PVC. Existing files
+        # win, so Codex/OpenCode can keep refreshed OAuth tokens on the volume.
+        # The static OpenCode API key is always applied because it is rotated
+        # in Infisical rather than refreshed by the agent.
+        - name: seed-secrets
+          image: ghcr.io/dizys/t3code-docker:0.28.14-browser@sha256:8c8240d3c7c5850b3ce86c8797894f74c3f107f11ed69da37453609f06cd4e7d
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ec
+          args:
+            - |
+              set -eu
+              mkdir -p \
+                /home/t3/.t3/agents/.codex \
+                /home/t3/.t3/agents/.config_gh \
+                /home/t3/.t3/agents/.local_share_opencode
+
+              if [ ! -s /home/t3/.t3/agents/.codex/auth.json ]; then
+                cp /seed/codex-auth.json /home/t3/.t3/agents/.codex/auth.json
+              fi
+              chmod 600 /home/t3/.t3/agents/.codex/auth.json
+
+              if [ ! -s /home/t3/.t3/agents/.config_gh/hosts.yml ]; then
+                cp /seed/gh-hosts.yml /home/t3/.t3/agents/.config_gh/hosts.yml
+              fi
+              chmod 600 /home/t3/.t3/agents/.config_gh/hosts.yml
+
+              python3 - <<'PY'
+              import json
+              import os
+              from pathlib import Path
+
+              live = Path("/home/t3/.t3/agents/.local_share_opencode/auth.json")
+              seed = Path("/seed/opencode-auth.json")
+
+              def load(path):
+                  try:
+                      if path.is_file() and path.stat().st_size > 0:
+                          data = json.loads(path.read_text())
+                          if isinstance(data, dict):
+                              return data
+                  except (OSError, json.JSONDecodeError):
+                      pass
+                  return None
+
+              data = load(live)
+              if data is None:
+                  data = load(seed)
+                  if data is None:
+                      data = {}
+                  print(
+                      f"warning: live OpenCode auth is unreadable; using {seed}",
+                      flush=True,
+                  )
+
+              key = os.environ["OPENCODE_API_KEY"]
+              for provider in ("opencode", "opencode-go"):
+                  data[provider] = {"key": key, "type": "api"}
+
+              tmp = live.with_suffix(".tmp")
+              tmp.write_text(json.dumps(data, indent=2) + "\n")
+              os.chmod(tmp, 0o600)
+              os.replace(tmp, live)
+              PY
+          env:
+            - name: OPENCODE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: t3code-secrets
+                  key: OPENCODE_API_KEY
+          volumeMounts:
+            - name: home
+              mountPath: /home/t3
+            - name: seed
+              mountPath: /seed
+              readOnly: true
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+      containers:
+        - name: t3code
+          image: ghcr.io/dizys/t3code-docker:0.28.14-browser@sha256:8c8240d3c7c5850b3ce86c8797894f74c3f107f11ed69da37453609f06cd4e7d
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Serve T3 Code and the setup page on one port: /__setup is the
+            # setup console, everything else is the T3 server/web app.
+            - name: T3_SINGLE_PORT
+              value: "8080"
+            # A paired browser must still present the setup key.
+            - name: T3_SETUP_ACCEPT_T3_SESSIONS
+              value: "0"
+            # Never write pairing credentials to the pod log.
+            - name: T3_PRINT_PAIRING_ON_START
+              value: "0"
+            - name: T3_PAIR_TTL
+              value: "24h"
+            - name: T3_ALLOW_SUDO
+              value: "0"
+            - name: T3CODE_TELEMETRY_ENABLED
+              value: "false"
+            - name: T3_PREINSTALL
+              value: "default"
+            - name: TZ
+              value: Asia/Hong_Kong
+            # Codex' custom opencode-go provider and OpenCode itself both read
+            # the same OpenCode API key. It is rotated in Infisical, not in the
+            # pod.
+            - name: OPENCODE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: t3code-secrets
+                  key: OPENCODE_API_KEY
+            # gh / git credential helper use GH_TOKEN before hosts.yml.
+            - name: GH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: t3code-secrets
+                  key: GH_TOKEN
+            # Pin the setup page key from Infisical instead of the generated
+            # file on the volume.
+            - name: T3_SETUP_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: t3code-secrets
+                  key: T3_SETUP_KEY
+          volumeMounts:
+            - name: home
+              mountPath: /home/t3
+            - name: workspace
+              mountPath: /workspace
+            - name: services
+              mountPath: /var/lib/t3code/services
+            - name: policy
+              mountPath: /etc/t3code
+              readOnly: true
+            - name: shm
+              mountPath: /dev/shm
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              cpu: "4"
+              memory: 6Gi
+          # The image's own healthcheck: T3 Code and, when enabled, /__setup
+          # through the single-port router.
+          startupProbe:
+            exec:
+              command:
+                - /usr/local/bin/node
+                - /opt/t3-router/healthcheck.mjs
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/node
+                - /opt/t3-router/healthcheck.mjs
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/node
+                - /opt/t3-router/healthcheck.mjs
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+        # Userspace WireGuard client. It exposes an HTTP proxy on
+        # 127.0.0.1:8181; only the Codex provider is pointed at it via the
+        # managed policy. T3 Connect and OpenCode continue to use the direct
+        # egress path.
+        - name: wireproxy
+          image: backplane/wireproxy:20261205@sha256:ae47a6001bde09984143f1ac235f75acc86873c3720322e3a014035618d38234
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: wireproxy-config
+              mountPath: /etc/wireproxy/config
+              subPath: wireproxy.conf
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: t3code-home
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: t3code-workspace
+        - name: services
+          persistentVolumeClaim:
+            claimName: t3code-services
+        - name: policy
+          configMap:
+            name: t3code-policy
+            items:
+              - key: policy.json
+                path: policy.json
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
+        - name: seed
+          secret:
+            secretName: t3code-secrets
+            defaultMode: 0444
+        - name: wireproxy-config
+          secret:
+            secretName: t3code-secrets
+            items:
+              - key: wireproxy.conf
+                path: wireproxy.conf
+            defaultMode: 0444

@@ -11,19 +11,22 @@ independently gated flows:
 | Flow | Broker CronJobs | Gate |
 |---|---|---|
 | A | `btc-tqqq-binance`, `btc-tqqq-webull` | `FLOW_A_ENABLED` |
-| B | `btc-tqqq-bitget` | `FLOW_B_ENABLED` |
+| B | `btc-tqqq-bitget`, `btc-tqqq-bitget-equity`, `btc-tqqq-hype` | `FLOW_B_ENABLED` |
 
 - `btc-tqqq-binance` runs on Monday at 08:20 HKT and exits without evaluating
   market data while Flow A is disabled.
 - `btc-tqqq-webull` runs before each US regular-session open and also exits
   while Flow A is disabled. When enabled, the model skips days that are not its
   weekly execution window and uses credentials from Infisical.
-- `btc-tqqq-bitget` runs shortly after the Monday US regular-session open at
-  22:35 HKT. The dedicated sleeve trades both `BTCUSDT` and `RTQQQUSDT` in live
-  mode using credentials from Infisical.
+- `btc-tqqq-bitget` checks BTC and HYPE on Monday at 22:35 HKT.
+- `btc-tqqq-hype` checks the completed HYPE UTC candle daily at 08:00 HKT.
+- `btc-tqqq-bitget-equity` runs at 09:30 and 09:40 in `America/New_York` on
+  weekdays. The executor accepts decisions on the first regular Nasdaq session
+  of the week. The second run reconciles the original ticket and can submit
+  the remaining quantity once after a confirmed IOC cancellation.
 
-All CronJob schedules use `Asia/Hong_Kong`. US-market-aligned hours need review
-when US daylight-saving time changes.
+The equity schedule requires an image that supports `--bitget-scope`. Coordinate
+the image digest and these job arguments in the same rollout.
 
 `BINANCE_MAX_*`, `WEBULL_MAX_*` and `BITGET_MAX_*` in `broker-config.yaml` are
 safety ceilings, not target allocations. Review them before enabling live
@@ -67,26 +70,29 @@ from Infisical into the `cloudflare-shared` Secret. The bot uses them for:
 
 The Bitget executor records live orders, daily equity and USDT deposits in
 `/var/lib/btc-tqqq/bitget.sqlite3`. The `btc-tqqq-bitget-snapshot` CronJob runs
-daily at 08:05 HKT and:
+daily at 08:10 HKT and:
 
-1. Reads spot, flexible savings and both market prices.
-2. Records a daily equity snapshot and syncs recent USDT deposits.
-3. Runs the full savings allocator in the mode set by
+1. Sweeps idle spot USDT above `BITGET_SAVINGS_MIN_SPOT_USDT` into the
+   highest-rate eligible flexible product in an init container. This one-way
+   sweep never redeems existing principal and skips moves below
+   `BITGET_SAVINGS_SWEEP_MIN_MOVE_USDT` (default 0.01).
+2. Runs the full savings allocator in the mode set by
    `BITGET_SAVINGS_ALLOCATOR` (`live`).
-4. Mirrors the ledger to D1.
-5. Generates a self-contained HTML report with total invested, equity, P&L,
+3. Reads the final spot, flexible savings and both market prices after both
+   savings operations complete.
+4. Records the daily equity snapshot and syncs recent USDT deposits.
+5. Mirrors the ledger to D1.
+6. Generates a self-contained HTML report with total invested, equity, P&L,
    ROI, TWR, Sharpe, max drawdown, allocation, savings breakdown, entry/exit
    rules, trades and cashflows.
-6. Uploads the report and CSV/JSON exports to R2 and prints a seven-day
+7. Uploads the report and CSV/JSON exports to R2 and prints a seven-day
    presigned report URL.
 
-The `btc-tqqq-savings-sweep` CronJob runs daily at 08:30 HKT and calls
-`trade.py --sweep-savings`. It is the one-way half of the allocator: it
-subscribes spot USDT above `BITGET_SAVINGS_MIN_SPOT_USDT` into the
-highest-rate eligible flexible product and never redeems existing principal.
-That keeps the daily interest from sitting in spot without lowering the full
-allocator's annual-gain threshold. `BITGET_SAVINGS_SWEEP_MIN_MOVE_USDT`
-(default 0.01) skips dust.
+The sweep runs as an init container so it must complete before the main
+snapshot container starts. The main container then runs the full allocator,
+records the snapshot, and generates the report. This keeps the report and
+ledger on the same post-settlement balances and avoids a separate trailing
+sweep job.
 
 The allocator only uses Bitget Simple Earn **flexible** USDT products with
 `productLevel=normal`. Fixed-term, VIP, Shark Fin, Elite and all structured or

@@ -14,6 +14,6 @@ images:
 - digest: sha256:84fb6311cb5862a499207a0cb79beccb15d692a566a750a456a34ae5e43480ad
   name: ghcr.io/web3-frozen/defi-lending-api
   newName: ghcr.io/web3-frozen/defi-lending-api
-- digest: sha256:29048d342b2633ac1cde77ad499777f20ff4852997f6211151e310354b02a0f5
+- digest: sha256:f20950f2b06096b4dbde31be69e5b4f860ab18350d1bef795c81efe628ba0bef
   name: ghcr.io/web3-frozen/defi-lending-frontend
   newName: ghcr.io/web3-frozen/defi-lending-frontend

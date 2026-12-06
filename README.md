@@ -87,6 +87,23 @@ Each workload namespace has a `network-policy.yaml` with:
 
 Redis namespace additionally allows ingress from the `onchain-monitor` namespace only.
 
+## Parked Optional Workloads
+
+These optional components remain in Git with declarative off switches so they
+survive Argo CD and cluster restarts and can be restored without reconstructing
+their manifests:
+
+| Component | Off switch | Restore |
+|-----------|------------|---------|
+| Grafana Beyla | `enabled: false` in [`apps/beyla.yaml`](apps/beyla.yaml) | Set it to `true` |
+| Linkerd Viz | Component replicas are `0` and bundled Prometheus is disabled in [`apps/linkerd.yaml`](apps/linkerd.yaml) | Set the four replicas to `1`, set `prometheus.enabled: true`, and remove `prometheusUrl` |
+| Online Boutique | `replicas` block in [`workloads/online-boutique/kustomization.yaml`](workloads/online-boutique/kustomization.yaml) | Remove the `replicas` block |
+| Demo App | `replicas` block in [`workloads/demo-app/kustomization.yaml`](workloads/demo-app/kustomization.yaml) and `cnpg.io/hibernation: "on"` in [`workloads/demo-app/postgres.yaml`](workloads/demo-app/postgres.yaml) | Remove the `replicas` block and set hibernation to `off` |
+
+Linkerd's proxy data plane remains enabled; only the Viz UI, metrics API, tap,
+tap injector, and bundled Prometheus are parked. CNPG hibernation removes the
+PostgreSQL Pod while retaining its PVC and data.
+
 ## Grafana
 
 Grafana intentionally exposes four dashboards:
@@ -123,8 +140,8 @@ The APM dashboard answers:
 - What are the upstream and downstream services for an application?
 
 Prometheus supplies RED metrics and dependency latency. Tempo stores 10% sampled
-traces exported by Beyla. Alloy reads local pod logs and links logs to traces in
-Grafana through the `trace_id` derived field.
+traces exported by Beyla when it is enabled. Alloy reads local pod logs and links
+logs to traces in Grafana through the `trace_id` derived field.
 
 Beyla exports through the Argo CD-managed OTel Collector, which normalizes
 database and external-dependency attributes before forwarding spans to Tempo.
@@ -173,7 +190,7 @@ required secrets, branch-protection checks, rollout and recovery steps.
 
 | Service | URL |
 |---------|-----|
-| Online Boutique | `https://shop.<your-domain>` |
+| Online Boutique (parked) | `https://shop.<your-domain>` |
 | ArgoCD | `https://argocd.<your-domain>` |
 | Grafana | `https://grafana.<your-domain>` |
 | Authentik | `https://auth.<your-domain>` |

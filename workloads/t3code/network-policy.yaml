@@ -1,0 +1,97 @@
+# Default-deny ingress. Ingress is allowed only for:
+#   - the node/kube-system path used by kubectl port-forward for first-run
+#     setup
+#   - the t3code-auto-update CronJob, which calls the setup console through
+#     the t3code Service.
+# There is no Traefik route, cloudflared ingress, or public hostname.
+#
+# Egress is DNS plus the public internet, excluding private and link-local
+# ranges. T3 Connect's cloudflared needs outbound access to Cloudflare, and
+# agents need GitHub, package registries, and model APIs. Anything the agents
+# need in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, or
+# 169.254.0.0/16 must be allowed explicitly.
+#
+# The update Job has a separate egress policy below so the setup key it holds
+# reaches only DNS and the T3 pod, not the rest of the cluster or Internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: t3code
+  namespace: t3code
+spec:
+  podSelector:
+    matchLabels:
+      app: t3code
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: TCP
+          port: 8080
+    # The daily update Job authenticates with T3_SETUP_KEY and calls the
+    # setup console path on the single-port router (Service port 80 -> 8080).
+    - from:
+        - podSelector:
+            matchLabels:
+              app: t3code-update
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+---
+# The update Job carries T3_SETUP_KEY. Restrict its egress to DNS and the T3
+# pod so a compromised Job cannot reach the rest of the cluster or the
+# Internet. The policy allows the T3 pod on 8080; whether a CNI evaluates
+# egress before or after Service DNAT (port 80 -> 8080) is implementation
+# dependent, so verify the Job's connection if the CNI changes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: t3code-auto-update
+  namespace: t3code
+spec:
+  podSelector:
+    matchLabels:
+      app: t3code-update
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: t3code
+      ports:
+        - protocol: TCP
+          port: 8080

@@ -6,7 +6,15 @@ render_dir=${1:?Pass the directory containing rendered GitOps manifests}
 tmp_dir=$(mktemp -d)
 cleanup() {
   for pid in "${api_pid:-}" "${etcd_pid:-}"; do
-    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      for _ in {1..20}; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+      done
+      kill -9 "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
   done
   if [[ ${1:-0} != 0 ]]; then
     tail -n 40 "$tmp_dir"/*.log >&2 || true
@@ -62,12 +70,21 @@ for ((attempt = 0; attempt < 60; attempt++)); do
 done
 "$ctl" --request-timeout=5s get --raw=/readyz >/dev/null
 
-"$ctl" apply --server-side --field-manager=gitops-validation --request-timeout=600s \
+run_kubectl() {
+  if ! "$ctl" "$@" >>"$tmp_dir/kubectl.log" 2>&1; then
+    printf 'kubectl %s failed\n' "$*" >&2
+    return 1
+  fi
+}
+
+run_kubectl apply --server-side --field-manager=gitops-validation --request-timeout=600s \
   -f "$render_dir/crds.yaml"
-"$ctl" wait --for=condition=Established crd --all --timeout=600s
-"$ctl" apply --request-timeout=120s -f "$render_dir/namespaces.yaml"
+run_kubectl wait --for=condition=Established crd --all --timeout=600s
+run_kubectl apply --request-timeout=120s -f "$render_dir/namespaces.yaml"
+validated=0
 for manifest in "$render_dir"/applications.yaml "$render_dir"/chart-*.yaml "$render_dir"/kustomize-*.yaml "$render_dir"/raw-manifests.yaml; do
-  printf 'Validating %s\n' "$manifest"
-  "$ctl" apply --server-side --field-manager=gitops-validation --force-conflicts \
-    --request-timeout=600s --dry-run=server -f "$manifest" >/dev/null
+  run_kubectl apply --server-side --field-manager=gitops-validation --force-conflicts \
+    --request-timeout=600s --dry-run=server -f "$manifest"
+  validated=$((validated + 1))
 done
+printf 'Validated %d rendered manifest files\n' "$validated"
