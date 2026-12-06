@@ -176,7 +176,7 @@ In the setup console:
 ## Verification
 
 ```bash
-kubectl -n t3code get pods,pvc,svc,networkpolicy,configmap
+kubectl -n t3code get pods,pvc,svc,networkpolicy,configmap,cronjob
 kubectl -n t3code get ingress                 # expected: none
 kubectl -n t3code exec deploy/t3code -- t3-doctor
 kubectl -n t3code exec deploy/t3code -- t3 auth connect-device list
@@ -209,6 +209,36 @@ digest in `deployment.yaml`, merge, and let Argo CD roll the pod. The
 T3 Code itself can also update from **Setup → Updates**; the image pins a
 known-good T3 runtime, and the setup page rolls back a runtime that fails to
 start.
+
+### Automatic runtime updates
+
+`t3code-auto-update` is a CronJob in this directory. It runs daily at **04:00
+HKT** and updates T3 Code's own runtime on the `t3code-home` PVC; it does not
+change the container image. The setup console still performs the update and
+restarts the T3 server, so the Job only calls its authenticated
+`/t3/update` API through the `t3code` Service. The setup key comes from the
+existing `t3code-secrets` ExternalSecret (`T3_SETUP_KEY`), and the
+NetworkPolicy allows only the CronJob's pod to reach the setup console.
+
+```bash
+kubectl -n t3code get cronjob t3code-auto-update
+kubectl -n t3code get jobs -l app=t3code-update
+kubectl -n t3code logs job/$(kubectl -n t3code get job -l app=t3code-update \
+  -o jsonpath='{.items[-1].metadata.name}') --tail=100
+```
+
+To pause it through GitOps, set `spec.suspend: true` on the CronJob and merge.
+To run it once outside the schedule:
+
+```bash
+kubectl -n t3code create job --from=cronjob/t3code-auto-update \
+  t3code-auto-update-manual-$(date +%s)
+```
+
+The CronJob uses the same image digest as `deployment.yaml` so it has
+`bash`, `curl` and `jq`; keep the two digests in sync when Renovate bumps the
+server image. A manual **Setup → Updates** run and the CronJob share the same
+runtime lock, so starting both is safe.
 
 ### Setup key
 
@@ -314,7 +344,7 @@ Approve the pending device code from an already trusted device or the host CLI.
 ## Rollback
 
 1. Revert the `workloads/t3code` directory or the PR. Argo CD prunes the
-   Deployment, Service, ConfigMap, and NetworkPolicy; the PVCs are retained by
-   `Prune=false,Delete=false`.
+   Deployment, Service, ConfigMap, CronJob, and NetworkPolicy; the PVCs are
+   retained by `Prune=false,Delete=false`.
 2. Unlink T3 Connect and revoke devices/sessions before removing the host.
 3. Delete the PVCs manually only after confirming the data is no longer needed.

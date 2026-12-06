@@ -1,0 +1,102 @@
+# Daily T3 Code runtime update for the CronJob in auto-update-cronjob.yaml.
+#
+# The setup console, not this script, installs the new runtime: this script
+# only calls its authenticated /t3/update API through the in-cluster Service.
+# The setup console downloads the release to the PVC and asks the container
+# supervisor to restart T3 Code, so no new container image is required.
+#
+# The setup key comes from the existing t3code-secrets ExternalSecret. Nothing
+# is written by this script; Kubernetes Job logs are the only record.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: t3code-auto-update
+  namespace: t3code
+  labels:
+    app: t3code-update
+data:
+  update.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    BASE="${T3_SETUP_URL:-http://t3code.t3code.svc.cluster.local/__setup}"
+    BASE="${BASE%/}"
+    KEY="${T3_SETUP_KEY:-}"
+    if [ -z "$KEY" ]; then
+      echo "T3_SETUP_KEY is empty; check the t3code-secrets ExternalSecret" >&2
+      exit 1
+    fi
+    command -v curl >/dev/null || { echo "curl is not available" >&2; exit 1; }
+    command -v jq >/dev/null || { echo "jq is not available" >&2; exit 1; }
+
+    auth=(-H "x-t3-setup-key: $KEY" -H "accept: application/json")
+
+    echo "$(date -Iseconds) checking T3 Code at $BASE"
+    status="$(curl -fsS --max-time 30 --retry 3 --retry-delay 2 --retry-connrefused \
+      "${auth[@]}" "$BASE/status")"
+
+    current="$(jq -r '.t3.runtime.version // empty' <<<"$status")"
+    channel="$(jq -r '.t3.runtime.channel // "stable"' <<<"$status")"
+    current_patch="$(jq -r '.t3.runtime.patchRevision // empty' <<<"$status")"
+    if [ -z "$current" ]; then
+      echo "could not read the running T3 Code version" >&2
+      exit 1
+    fi
+
+    # Refresh the release feed so a release published since the last hourly
+    # check is visible; a failed check falls back to the cached release.
+    if ! curl -fsS --max-time 90 -o /dev/null -X POST \
+      "${auth[@]}" -H "content-type: application/json" \
+      --data '{}' "$BASE/t3/updates/check"; then
+      echo "warning: release check failed; using the cached release list" >&2
+    fi
+
+    status="$(curl -fsS --max-time 30 --retry 3 --retry-delay 2 --retry-connrefused \
+      "${auth[@]}" "$BASE/status")"
+    release="$(jq -r --arg channel "$channel" \
+      '.t3.runtime.releases[$channel].version // empty' <<<"$status")"
+    target_patch="$(jq -r --arg channel "$channel" \
+      '.t3.runtime.releases[$channel].patchRevision // empty' <<<"$status")"
+    if [ -z "$release" ]; then
+      echo "could not read the $channel release from the setup console" >&2
+      exit 1
+    fi
+
+    patch_change=0
+    if [ -n "$current_patch" ] && [ -n "$target_patch" ] && [ "$current_patch" != "$target_patch" ]; then
+      patch_change=1
+    fi
+
+    if [ "$current" = "$release" ] && [ "$patch_change" -eq 0 ]; then
+      echo "$(date -Iseconds) current: $channel $current; nothing to do"
+      exit 0
+    fi
+
+    if [ "${T3_UPDATE_DRY_RUN:-0}" = "1" ]; then
+      echo "$(date -Iseconds) would update $current -> $release ($channel, patch change: $patch_change)"
+      exit 0
+    fi
+
+    echo "$(date -Iseconds) updating $current -> $release ($channel, patch change: $patch_change)"
+    response="$(curl -sS --max-time 60 -w '\n%{http_code}' -X POST \
+      "${auth[@]}" -H "content-type: application/json" \
+      --data "{\"channel\":\"$channel\",\"version\":\"$release\"}" \
+      "$BASE/t3/update")"
+    body="${response%$'\n'*}"
+    code="${response##*$'\n'}"
+    echo "$(date -Iseconds) update response HTTP $code: $body"
+
+    case "$code" in
+      200|202)
+        exit 0
+        ;;
+      409)
+        # The runtime manager serializes updates. A still-running update from
+        # an earlier job or the UI is not a failed daily run.
+        echo "$(date -Iseconds) an update is already in progress; leaving it to finish"
+        exit 0
+        ;;
+      *)
+        exit 1
+        ;;
+    esac

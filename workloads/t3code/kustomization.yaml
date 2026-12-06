@@ -8,3 +8,5 @@ resources:
   - deployment.yaml
   - service.yaml
   - network-policy.yaml
+  - auto-update-configmap.yaml
+  - auto-update-cronjob.yaml
