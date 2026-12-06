@@ -39,6 +39,91 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        # Seed agent auth files from Infisical on a fresh PVC. Existing files
+        # win, so Codex/OpenCode can keep refreshed OAuth tokens on the volume.
+        # The static OpenCode API key is always applied because it is rotated
+        # in Infisical rather than refreshed by the agent.
+        - name: seed-secrets
+          image: ghcr.io/dizys/t3code-docker:0.28.14-browser@sha256:8c8240d3c7c5850b3ce86c8797894f74c3f107f11ed69da37453609f06cd4e7d
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ec
+          args:
+            - |
+              set -eu
+              mkdir -p \
+                /home/t3/.t3/agents/.codex \
+                /home/t3/.t3/agents/.config_gh \
+                /home/t3/.t3/agents/.local_share_opencode
+
+              if [ ! -s /home/t3/.t3/agents/.codex/auth.json ]; then
+                cp /seed/codex-auth.json /home/t3/.t3/agents/.codex/auth.json
+              fi
+              chmod 600 /home/t3/.t3/agents/.codex/auth.json
+
+              if [ ! -s /home/t3/.t3/agents/.config_gh/hosts.yml ]; then
+                cp /seed/gh-hosts.yml /home/t3/.t3/agents/.config_gh/hosts.yml
+              fi
+              chmod 600 /home/t3/.t3/agents/.config_gh/hosts.yml
+
+              python3 - <<'PY'
+              import json
+              import os
+              from pathlib import Path
+
+              live = Path("/home/t3/.t3/agents/.local_share_opencode/auth.json")
+              seed = Path("/seed/opencode-auth.json")
+
+              def load(path):
+                  try:
+                      if path.is_file() and path.stat().st_size > 0:
+                          data = json.loads(path.read_text())
+                          if isinstance(data, dict):
+                              return data
+                  except (OSError, json.JSONDecodeError):
+                      pass
+                  return None
+
+              data = load(live)
+              if data is None:
+                  data = load(seed)
+                  if data is None:
+                      data = {}
+                  print(
+                      f"warning: live OpenCode auth is unreadable; using {seed}",
+                      flush=True,
+                  )
+
+              key = os.environ["OPENCODE_API_KEY"]
+              for provider in ("opencode", "opencode-go"):
+                  data[provider] = {"key": key, "type": "api"}
+
+              tmp = live.with_suffix(".tmp")
+              tmp.write_text(json.dumps(data, indent=2) + "\n")
+              os.chmod(tmp, 0o600)
+              os.replace(tmp, live)
+              PY
+          env:
+            - name: OPENCODE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: t3code-secrets
+                  key: OPENCODE_API_KEY
+          volumeMounts:
+            - name: home
+              mountPath: /home/t3
+            - name: seed
+              mountPath: /seed
+              readOnly: true
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
       containers:
         - name: t3code
           image: ghcr.io/dizys/t3code-docker:0.28.14-browser@sha256:8c8240d3c7c5850b3ce86c8797894f74c3f107f11ed69da37453609f06cd4e7d
@@ -68,15 +153,27 @@ spec:
               value: "default"
             - name: TZ
               value: Asia/Hong_Kong
-            # Optional: pin the setup key from an ExternalSecret. When the
-            # Secret or key is absent, T3 generates one on the home volume at
-            # /home/t3/.t3/setup-key.
+            # Codex' custom opencode-go provider and OpenCode itself both read
+            # the same OpenCode API key. It is rotated in Infisical, not in the
+            # pod.
+            - name: OPENCODE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: t3code-secrets
+                  key: OPENCODE_API_KEY
+            # gh / git credential helper use GH_TOKEN before hosts.yml.
+            - name: GH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: t3code-secrets
+                  key: GH_TOKEN
+            # Pin the setup page key from Infisical instead of the generated
+            # file on the volume.
             - name: T3_SETUP_KEY
               valueFrom:
                 secretKeyRef:
-                  name: t3code-setup-key
+                  name: t3code-secrets
                   key: T3_SETUP_KEY
-                  optional: true
           volumeMounts:
             - name: home
               mountPath: /home/t3
@@ -147,3 +244,7 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Gi
+        - name: seed
+          secret:
+            secretName: t3code-secrets
+            defaultMode: 0444
