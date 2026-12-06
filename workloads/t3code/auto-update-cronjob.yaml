@@ -16,8 +16,8 @@ metadata:
   labels:
     app: t3code-update
 spec:
-  # 04:00 HKT every day. The T3 image's TZ is Asia/Hong_Kong; this field makes
-  # the schedule independent of the control plane's time zone.
+  # 04:00 HKT every day. Kubernetes schedules from this field; the container's
+  # TZ below only affects log timestamps.
   schedule: "0 4 * * *"
   timeZone: Asia/Hong_Kong
   concurrencyPolicy: Forbid
@@ -63,6 +63,8 @@ spec:
                       key: T3_SETUP_KEY
                 - name: HOME
                   value: /tmp
+                - name: TZ
+                  value: Asia/Hong_Kong
               resources:
                 requests:
                   cpu: 10m
