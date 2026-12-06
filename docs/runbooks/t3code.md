@@ -36,7 +36,7 @@ ExternalSecret (project `homelab`, environment `prod`, path `/`):
 | `T3CODE_WIREPROXY_CONF` | `wireproxy.conf` | Userspace WireGuard config for the Codex egress proxy |
 
 The `wireproxy` sidecar gives Codex a Finland egress without giving the pod
-`NET_ADMIN` or `/dev/net/tun`. It listens on `127.0.0.1:8080`; the managed
+`NET_ADMIN` or `/dev/net/tun`. It listens on `127.0.0.1:8181`; the managed
 policy points only the Codex provider at it (`HTTPS_PROXY`/`HTTP_PROXY`), so
 T3 Connect, OpenCode, and the rest of the pod keep their direct egress.
 
@@ -72,7 +72,7 @@ with a full wireproxy config containing `[Interface]`, `[Peer]`, and:
 
 ```ini
 [http]
-BindAddress = 127.0.0.1:8080
+BindAddress = 127.0.0.1:8181
 ```
 
 Then force the ExternalSecret sync and restart the deployment. Use only

@@ -225,7 +225,7 @@ spec:
               drop:
                 - ALL
         # Userspace WireGuard client. It exposes an HTTP proxy on
-        # 127.0.0.1:8080; only the Codex provider is pointed at it via the
+        # 127.0.0.1:8181; only the Codex provider is pointed at it via the
         # managed policy. T3 Connect and OpenCode continue to use the direct
         # egress path.
         - name: wireproxy

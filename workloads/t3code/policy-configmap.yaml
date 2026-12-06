@@ -37,11 +37,11 @@ data:
               "environment": [
                 {
                   "name": "HTTPS_PROXY",
-                  "value": "http://127.0.0.1:8080"
+                  "value": "http://127.0.0.1:8181"
                 },
                 {
                   "name": "HTTP_PROXY",
-                  "value": "http://127.0.0.1:8080"
+                  "value": "http://127.0.0.1:8181"
                 },
                 {
                   "name": "NO_PROXY",
