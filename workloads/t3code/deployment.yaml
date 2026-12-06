@@ -75,10 +75,26 @@ spec:
 
               live = Path("/home/t3/.t3/agents/.local_share_opencode/auth.json")
               seed = Path("/seed/opencode-auth.json")
-              if live.is_file() and live.stat().st_size > 0:
-                  data = json.loads(live.read_text())
-              else:
-                  data = json.loads(seed.read_text())
+
+              def load(path):
+                  try:
+                      if path.is_file() and path.stat().st_size > 0:
+                          data = json.loads(path.read_text())
+                          if isinstance(data, dict):
+                              return data
+                  except (OSError, json.JSONDecodeError):
+                      pass
+                  return None
+
+              data = load(live)
+              if data is None:
+                  data = load(seed)
+                  if data is None:
+                      data = {}
+                  print(
+                      f"warning: live OpenCode auth is unreadable; using {seed}",
+                      flush=True,
+                  )
 
               key = os.environ["OPENCODE_API_KEY"]
               for provider in ("opencode", "opencode-go"):

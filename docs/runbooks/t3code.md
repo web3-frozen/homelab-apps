@@ -30,9 +30,13 @@ ExternalSecret (project `homelab`, environment `prod`, path `/`):
 | `T3CODE_OPENCODE_API_KEY` | `OPENCODE_API_KEY` | Codex' `opencode-go` provider and OpenCode's provider key |
 | `T3CODE_GITHUB_TOKEN` | `GH_TOKEN` | `gh`, git credential helper, agents |
 | `T3CODE_SETUP_KEY` | `T3_SETUP_KEY` | Pinned setup-page key |
-| `T3CODE_CODEX_AUTH_JSON` | `codex-auth.json` | Seed for `/home/t3/.codex/auth.json` |
-| `T3CODE_OPENCODE_AUTH_JSON` | `opencode-auth.json` | Seed for OpenCode's `auth.json` |
-| `T3CODE_GH_HOSTS_YML` | `gh-hosts.yml` | Seed for `gh` hosts file |
+| `T3CODE_CODEX_AUTH_JSON` | `codex-auth.json` | Seed for `/home/t3/.t3/agents/.codex/auth.json` |
+| `T3CODE_OPENCODE_AUTH_JSON` | `opencode-auth.json` | Seed for `/home/t3/.t3/agents/.local_share_opencode/auth.json` |
+| `T3CODE_GH_HOSTS_YML` | `gh-hosts.yml` | Seed for `/home/t3/.t3/agents/.config_gh/hosts.yml` |
+
+The agent paths above are the real files under the persistent home volume.
+`/home/t3/.codex`, `/home/t3/.local/share/opencode`, and `/home/t3/.config/gh`
+are symlinks to those directories, so tools still use the normal paths.
 
 The `seed-secrets` init container copies Codex/gh auth only when the live file
 is missing, so refreshed OAuth tokens on the PVC survive restarts. It always
