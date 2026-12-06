@@ -28,6 +28,28 @@ data:
       },
       "limits": {
         "previewTunnel": false,
-        "telemetry": false
+        "telemetry": false,
+        "providers": {
+          "instances": {
+            "codex": {
+              "locked": true,
+              "launchArgs": "-c model_provider=openai -c model=gpt-6.2-sol",
+              "environment": [
+                {
+                  "name": "HTTPS_PROXY",
+                  "value": "http://127.0.0.1:8181"
+                },
+                {
+                  "name": "HTTP_PROXY",
+                  "value": "http://127.0.0.1:8181"
+                },
+                {
+                  "name": "NO_PROXY",
+                  "value": "127.0.0.1,localhost"
+                }
+              ]
+            }
+          }
+        }
       }
     }

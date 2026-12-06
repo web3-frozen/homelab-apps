@@ -33,6 +33,22 @@ ExternalSecret (project `homelab`, environment `prod`, path `/`):
 | `T3CODE_CODEX_AUTH_JSON` | `codex-auth.json` | Seed for `/home/t3/.t3/agents/.codex/auth.json` |
 | `T3CODE_OPENCODE_AUTH_JSON` | `opencode-auth.json` | Seed for `/home/t3/.t3/agents/.local_share_opencode/auth.json` |
 | `T3CODE_GH_HOSTS_YML` | `gh-hosts.yml` | Seed for `/home/t3/.t3/agents/.config_gh/hosts.yml` |
+| `T3CODE_WIREPROXY_CONF` | `wireproxy.conf` | Userspace WireGuard config for the Codex egress proxy |
+
+The `wireproxy` sidecar gives Codex a Finland egress without giving the pod
+`NET_ADMIN` or `/dev/net/tun`. It listens on `127.0.0.1:8181`; the managed
+policy points only the Codex provider at it (`HTTPS_PROXY`/`HTTP_PROXY`), so
+T3 Connect, OpenCode, and the rest of the pod keep their direct egress.
+
+Codex is pinned by the managed policy to the GPT Sol profile:
+
+```text
+-c model_provider=openai -c model=gpt-6.2-sol
+```
+
+This avoids the old failure where Codex sent `gpt-6.2-sol` to OpenCode Go.
+For DeepSeek/GLM and other OpenCode models, use the **OpenCode** provider; use
+`opencode/gpt-6.2-sol` there if you want GPT Sol without Codex/VPN.
 
 The agent paths above are the real files under the persistent home volume.
 `/home/t3/.codex`, `/home/t3/.local/share/opencode`, and `/home/t3/.config/gh`
@@ -50,6 +66,18 @@ To rotate the OpenCode API key:
 2. Wait for the hourly ExternalSecret refresh, or force one:
    `kubectl -n t3code annotate externalsecret t3code-secrets force-sync=$(date +%s) --overwrite`
 3. `kubectl -n t3code rollout restart deploy/t3code`.
+
+To rotate the WireGuard tunnel, replace `T3CODE_WIREPROXY_CONF` in Infisical
+with a full wireproxy config containing `[Interface]`, `[Peer]`, and:
+
+```ini
+[http]
+BindAddress = 127.0.0.1:8181
+```
+
+Then force the ExternalSecret sync and restart the deployment. Use only
+`DNS = 1.1.1.1` (or another resolver that works through the tunnel); the
+two-resolver list in the original WSL config caused wireproxy DNS timeouts.
 
 A missing `OPENCODE_API_KEY` produces
 `ERROR: Missing environment variable: 'OPENCODE_API_KEY'` from Codex when its

@@ -224,6 +224,30 @@ spec:
             capabilities:
               drop:
                 - ALL
+        # Userspace WireGuard client. It exposes an HTTP proxy on
+        # 127.0.0.1:8181; only the Codex provider is pointed at it via the
+        # managed policy. T3 Connect and OpenCode continue to use the direct
+        # egress path.
+        - name: wireproxy
+          image: backplane/wireproxy:20261205@sha256:ae47a6001bde09984143f1ac235f75acc86873c3720322e3a014035618d38234
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: wireproxy-config
+              mountPath: /etc/wireproxy/config
+              subPath: wireproxy.conf
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
       volumes:
         - name: home
           persistentVolumeClaim:
@@ -247,4 +271,11 @@ spec:
         - name: seed
           secret:
             secretName: t3code-secrets
+            defaultMode: 0444
+        - name: wireproxy-config
+          secret:
+            secretName: t3code-secrets
+            items:
+              - key: wireproxy.conf
+                path: wireproxy.conf
             defaultMode: 0444
