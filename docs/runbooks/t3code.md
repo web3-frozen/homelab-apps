@@ -200,6 +200,29 @@ kubectl -n t3code logs deploy/t3code -f
 kubectl -n t3code rollout restart deploy/t3code
 ```
 
+### Resource sizing
+
+The container requests `1` CPU / `3Gi` and limits `4` CPU / `7Gi`. The CPU
+limit is the whole 4-vCPU worker; the request sets the CFS share under
+contention, which matters because one pod runs agents, language servers, and
+headless Chromium at the same time. The old `6Gi` limit was reached repeatedly
+(`memory.events max` increasing) with page cache constantly reclaimed, so
+`7Gi` leaves headroom for browser and build bursts. It stays below the
+worker's ~9.7GiB total so the cgroup OOM killer should fire before the node
+OOM killer; do not raise it near the node total.
+
+Check the current pressure from inside the pod:
+
+```bash
+kubectl -n t3code exec deploy/t3code -- sh -c \
+  'cat /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/cpu.pressure /sys/fs/cgroup/memory.events'
+```
+
+If `nr_throttled` or `oom_kill` keeps increasing, or the worker shows sustained
+CPU pressure with a high load average, move T3 Code to a larger node instead of
+raising the limits further. The worker has no swap, so a limit above free
+memory risks the node OOM killer rather than the container.
+
 ### Update the image
 
 Renovate updates the pinned digest. To update manually, change the image
