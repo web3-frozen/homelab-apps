@@ -151,6 +151,13 @@ spec:
               value: "false"
             - name: T3_PREINSTALL
               value: "default"
+            # T3 derives the environment label (the name clients show in T3
+            # Connect) from the host name, which here is the generated pod
+            # name and therefore changes on every Recreate rollout. Clients
+            # then keep showing the previous pod name and "reconnecting" until
+            # they re-fetch the environment descriptor. Pin a stable label.
+            - name: T3CODE_ENVIRONMENT_LABEL
+              value: T3 Code (homelab)
             - name: TZ
               value: Asia/Hong_Kong
             # Codex' custom opencode-go provider and OpenCode itself both read
