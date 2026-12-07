@@ -6,6 +6,11 @@
 #
 # One replica only. T3 Code stores state in SQLite, and Strategy Recreate keeps
 # the RWO Longhorn volumes attached to a single pod at a time.
+#
+# Storage is split by durability: durable state (SQLite, credentials, agent
+# installs) stays on the 2-replica t3code-home volume, while regenerable agent
+# churn (checkouts, caches, worktrees, scratch, logs) lives on the 1-replica
+# t3code-fast volume. See storage.yaml for the measurements behind that.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -40,6 +45,35 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
+        # Create the subPath targets on the fast volume. Kubernetes does not
+        # create subPath directories, and the main container cannot create them
+        # because they are its own mount points. The volume root is writable by
+        # uid 1000 through fsGroup.
+        - name: prepare-fast
+          image: ghcr.io/dizys/t3code-docker:0.28.14-browser@sha256:8c8240d3c7c5850b3ce86c8797894f74c3f107f11ed69da37453609f06cd4e7d
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ec
+          args:
+            - |
+              set -eu
+              for dir in workspace cache npm go-pkg worktrees scratch t3-caches logs; do
+                mkdir -p "/fast/$dir"
+              done
+              # Repair ownership if the migration job seeded these as root.
+              # Top level only: a recursive chown over the caches is slow.
+              chown 1000:1000 /fast/* 2>/dev/null || true
+          volumeMounts:
+            - name: fast
+              mountPath: /fast
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
         # Seed agent auth files from Infisical on a fresh PVC. Existing files
         # win, so Codex/OpenCode can keep refreshed OAuth tokens on the volume.
         # The static OpenCode API key is always applied because it is rotated
@@ -184,8 +218,32 @@ spec:
           volumeMounts:
             - name: home
               mountPath: /home/t3
-            - name: workspace
+            # Regenerable churn lives on t3code-fast. Order matters: the parent
+            # mount above comes first, these nested mounts shadow its contents.
+            - name: fast
+              mountPath: /home/t3/.cache
+              subPath: cache
+            - name: fast
+              mountPath: /home/t3/.npm
+              subPath: npm
+            - name: fast
+              mountPath: /home/t3/go/pkg
+              subPath: go-pkg
+            - name: fast
+              mountPath: /home/t3/.t3/worktrees
+              subPath: worktrees
+            - name: fast
+              mountPath: /home/t3/.t3/scratch
+              subPath: scratch
+            - name: fast
+              mountPath: /home/t3/.t3/caches
+              subPath: t3-caches
+            - name: fast
+              mountPath: /home/t3/.t3/userdata/logs
+              subPath: logs
+            - name: fast
               mountPath: /workspace
+              subPath: workspace
             - name: services
               mountPath: /var/lib/t3code/services
             - name: policy
@@ -268,9 +326,9 @@ spec:
         - name: home
           persistentVolumeClaim:
             claimName: t3code-home
-        - name: workspace
+        - name: fast
           persistentVolumeClaim:
-            claimName: t3code-workspace
+            claimName: t3code-fast
         - name: services
           persistentVolumeClaim:
             claimName: t3code-services
