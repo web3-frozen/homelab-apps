@@ -126,10 +126,23 @@ data:
             - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
             - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
 
-      # Keep the OIDC provider above: Infisical's own SSO login callback uses
-      # it. The matching launcher application is intentionally omitted because
-      # the forward-auth "Infisical" application below is the only tile users
-      # need; both previously pointed at the same URL.
+      # Infisical's OIDC discovery URL is scoped to the application slug
+      # (https://auth.<domain>/application/o/infisical-oidc/), so this
+      # application must exist even though the forward-auth application below
+      # is the tile users actually click. Keep it hidden from the launcher to
+      # avoid a duplicate tile.
+      - model: authentik_core.application
+        id: infisical-oidc-application
+        identifiers:
+          slug: infisical-oidc
+        attrs:
+          name: Infisical OIDC
+          provider: !KeyOf infisical-oidc-provider
+          meta_launch_url: https://infisical.dummysui.monster/
+          meta_description: OIDC login for Infisical
+          meta_publisher: Homelab
+          meta_hide: true
+          open_in_new_tab: true
 
       - model: authentik_providers_proxy.proxyprovider
         id: infisical-forward-provider
