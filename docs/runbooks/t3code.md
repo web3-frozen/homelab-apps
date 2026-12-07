@@ -362,6 +362,34 @@ kubectl -n t3code logs deploy/t3code --tail=200 | grep -i cloudflared
   the installed T3 version or allow UDP 7844.
 - Confirm the host is still linked to the T3 account; re-run
   `t3-login connect` if needed.
+- Check the environment descriptor the relay serves (this works from any
+  machine, no pairing needed); `label` is the name clients display:
+
+  ```bash
+  curl -s https://<tunnel-name>.t3coderelay.com/.well-known/t3/environment | jq '{environmentId,label}'
+  kubectl -n t3code exec deploy/t3code -- t3 connect status --json | jq .reachability
+  ```
+
+### Clients show `t3code-<hash>-<suffix>` and keep "reconnecting"
+
+The environment label defaults to the host name, and in this Deployment the
+host name is the generated pod name, so every `Recreate` rollout renames the
+environment. Clients cache the last descriptor they saw, so they can keep
+showing the previous pod name (and a reconnect banner) even though the server
+is healthy.
+
+The Deployment pins `T3CODE_ENVIRONMENT_LABEL`, so the label no longer follows
+the pod name. To confirm the server side:
+
+```bash
+kubectl -n t3code exec deploy/t3code -- t3 connect status   # expect "reachable", 4 QUIC connections
+kubectl -n t3code exec deploy/t3code -- t3 auth connect-device list
+```
+
+If a client still lists an old `t3code-<hash>-<suffix>` environment, its cached
+record is stale: remove that environment in the client (or clear the app's
+data) and pair it again with the same T3 account. Device approval is locked on,
+so approving the re-paired device is a normal step.
 
 ### Phone is refused after approval was enabled
 
