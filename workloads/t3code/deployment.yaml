@@ -191,7 +191,7 @@ spec:
             # then keep showing the previous pod name and "reconnecting" until
             # they re-fetch the environment descriptor. Pin a stable label.
             - name: T3CODE_ENVIRONMENT_LABEL
-              value: T3 Code (homelab)
+              value: "T3 Code (homelab)"
             - name: TZ
               value: Asia/Hong_Kong
             # Codex' custom opencode-go provider and OpenCode itself both read
