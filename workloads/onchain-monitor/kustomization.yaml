@@ -12,7 +12,7 @@ resources:
 - network-policy.yaml
 
 images:
-- digest: sha256:940703ca251638165499bd4a2ebe64bcdb0c7133bfb9f972dc6e1e800559e4e7
+- digest: sha256:5428e64d561726f4166a9eef990bfd66cb90e710592e395c209508e2f7fecf65
   name: ghcr.io/web3-frozen/onchain-monitor
   newName: ghcr.io/web3-frozen/onchain-monitor
 - digest: sha256:960b873855a89574d37a6de77bf911bf70da4a786cf0d152694a680442f45e5e
