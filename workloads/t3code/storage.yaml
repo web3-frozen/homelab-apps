@@ -1,16 +1,52 @@
 # Persistent state for T3 Code.
 #
-# - home: T3 state (SQLite), provider credentials, installed agents and
-#   toolchains, and git worktrees under .t3/worktrees.
-# - workspace: base git checkouts. Git remains the source of truth.
-# - services: optional service identities (SSH/Tailscale/cloudflared state).
+# Durability is split by data type, because T3 Code's own "overloaded / work
+# waits on disk" report is driven by write latency under agent load:
 #
-# Longhorn keeps two replicas by default. That is availability, not backup:
-# configure Longhorn recurring backups to the off-host S3 target separately.
+# - longhorn (2 replicas): data that must survive the loss of a node.
+#     home      T3 state (SQLite), provider credentials, userdata, installed
+#               agents/toolchains.
+#     services  optional service identities (SSH/Tailscale/cloudflared state).
+# - longhorn-fast (1 replica, best-effort locality): regenerable churn only.
+#     workspace, caches, git worktrees, scratch, logs.
+#   Git (or the agent/package manager) can rebuild all of it.
+#
+# Why the split: with the default 2-replica Longhorn volume every fsync is
+# acknowledged by a second replica over the network. Measured inside the pod
+# that was 44 MB/s for a 256 MiB write+fsync and ~2.6 s for 200 4 KiB fsyncs,
+# with cgroup io.pressure full avg300 of 12-20%. A 1-replica volume has no
+# sync peer: the same tests gave 194-711 MB/s and ~1.0 s, depending on node.
+#
+# Why best-effort and not strict-local/local-path: strict-local (and
+# local-path) add a PV node affinity, so a lost or drained node leaves the
+# pod unschedulable and takes T3 Code down. With best-effort the pod can move;
+# Longhorn attaches the remote replica in ~12 s and then rebuilds a local
+# replica automatically, and writes become local again.
 #
 # Prune=false,Delete=false keeps the data when the Argo CD Application or
 # workload directory is removed. Delete the PVCs manually once they are no
 # longer needed.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  # Cluster-scoped, but shipped with the workload that is its only consumer.
+  name: longhorn-fast
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+# WaitForFirstConsumer creates the single replica on the node that runs the
+# pod, so the volume is local from the first write instead of rebuilding.
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  numberOfReplicas: "1"
+  dataLocality: best-effort
+  staleReplicaTimeout: "30"
+  fromBackup: ""
+  fsType: ext4
+  dataEngine: v1
+  unmapMarkSnapChainRemoved: ignored
+  disableRevisionCounter: "true"
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -28,6 +64,26 @@ spec:
     requests:
       storage: 30Gi
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: t3code-fast
+  namespace: t3code
+  labels:
+    app: t3code
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn-fast
+  resources:
+    requests:
+      storage: 30Gi
+---
+# Legacy: /workspace now lives on t3code-fast. Kept so the pre-migration
+# checkouts remain available as a rollback copy; safe to delete once the fast
+# layout has proven itself.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
