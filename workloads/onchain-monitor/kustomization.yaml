@@ -15,6 +15,6 @@ images:
 - digest: sha256:5428e64d561726f4166a9eef990bfd66cb90e710592e395c209508e2f7fecf65
   name: ghcr.io/web3-frozen/onchain-monitor
   newName: ghcr.io/web3-frozen/onchain-monitor
-- digest: sha256:960b873855a89574d37a6de77bf911bf70da4a786cf0d152694a680442f45e5e
+- digest: sha256:6387a80a814172627ff3d3ff9cb6fc1060f18e388cadb575e7c4a23fc712daef
   name: ghcr.io/web3-frozen/onchain-monitor-frontend
   newName: ghcr.io/web3-frozen/onchain-monitor-frontend
