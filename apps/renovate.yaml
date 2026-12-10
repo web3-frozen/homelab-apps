@@ -37,7 +37,7 @@ spec:
   source:
     repoURL: https://docs.renovatebot.com/helm-charts
     chart: renovate
-    targetRevision: "47.14.1"
+    targetRevision: "47.23.1"
     helm:
       valuesObject:
         fullnameOverride: renovate

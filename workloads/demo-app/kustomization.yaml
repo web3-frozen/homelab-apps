@@ -25,15 +25,15 @@ replicas:
   name: demo-pricing
 
 images:
-- digest: sha256:286966fc9f2c870eeb7702169eb9f1ae704dfed8fb871241e7345242f59fcc48
+- digest: sha256:5baa90273ae0800e9f40d84f095eaa6a63211868148858e3529bda0573524992
   name: ghcr.io/web3-frozen/demo-api
   newName: ghcr.io/web3-frozen/demo-api
-- digest: sha256:bcf4e91467ed59e88f18e75a05df8b2c98b2cc24dd291dee6c2cdaa7e9282e64
+- digest: sha256:0c86d30fd01c2d0aa9b1f78f65fa1caeab0e718e8fb1cedcefbea6d45c5f9d6b
   name: ghcr.io/web3-frozen/demo-frontend
   newName: ghcr.io/web3-frozen/demo-frontend
-- digest: sha256:9eef346472cdd0bfeb3edb192f0474317ddda441fdcffe9cc0810048889c5e53
+- digest: sha256:f693c30b1faf7f70920d7577eaa6ac218405327238a1c8b2d038ebab8e668c40
   name: ghcr.io/web3-frozen/demo-inventory
   newName: ghcr.io/web3-frozen/demo-inventory
-- digest: sha256:27699ee120ec86fdd6d42bd24eb7b3216bcfc3c0931c0c0eee7ee311a602e40c
+- digest: sha256:35f9c3fa2590b731cbd887ea0100610d3b52959b76215565ec8870ca8fbee9b7
   name: ghcr.io/web3-frozen/demo-pricing
   newName: ghcr.io/web3-frozen/demo-pricing

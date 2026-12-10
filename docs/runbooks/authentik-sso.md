@@ -22,13 +22,25 @@ the break-glass path if Authentik is unavailable.
 | `authentik` | n/a | GoAuthentik Helm chart |
 | ArgoCD | `argocd` | `https://argocd.<domain>/auth/callback` |
 | Grafana | `grafana` | `https://grafana.<domain>/login/generic_oauth` |
-| Infisical | n/a (forward auth) | n/a |
+| Infisical | `infisical-oidc` | `https://infisical.<domain>/api/v1/sso/oidc/callback` |
 
 The `homelab-sso` blueprint creates all providers and applications.
 `homelab-admins` maps to ArgoCD `role:admin` and Grafana `Admin`.
-Infisical uses an Authentik forward-auth proxy provider because native OIDC SSO
-requires a paid Infisical license and configured SMTP. Traefik sends every
-request through the embedded Authentik outpost before it reaches Infisical.
+Infisical uses an Authentik forward-auth proxy provider as the outer gate.
+Traefik sends every request through the embedded Authentik outpost before it
+reaches Infisical, so the Authentik session is established first.
+
+Infisical also has its own OIDC login configured against the
+`infisical-oidc` provider, and `/login` is redirected to
+`/api/v1/sso/oidc/login?orgSlug=admin-org-wp-xr`. Authentik scopes OIDC
+discovery to the application slug (`/application/o/<slug>/`), so the
+`infisical-oidc` application must exist even though the forward-auth
+`infisical` application is the only launcher tile. It is created with
+`meta_hide: true`; do not remove it or `/api/v1/sso/oidc/login` returns 500
+because discovery responds with 404.
+
+Configuring or changing the OIDC connection requires an Infisical plan with
+`oidcSSO`; an already-created config can still be used for login without it.
 
 ## Secrets
 

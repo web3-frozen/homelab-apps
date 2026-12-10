@@ -9,16 +9,52 @@ public hostname**. The only network paths are:
 - Outbound T3 Connect (Cloudflare tunnel) for the Android/iOS app, desktop, and
   browser clients.
 
-Storage is three Longhorn PVCs:
+Storage is split by durability. Durable state stays on 2-replica Longhorn;
+regenerable agent churn is on a 1-replica Longhorn volume so an fsync does not
+wait for a network copy.
 
-| PVC | Mount | Contents |
-|---|---|---|
-| `t3code-home` | `/home/t3` | SQLite state, provider credentials, agents/toolchains, `~/.t3/worktrees` |
-| `t3code-workspace` | `/workspace` | Base git checkouts (GitHub remains the source of truth) |
-| `t3code-services` | `/var/lib/t3code/services` | Optional service identities/state |
+| PVC | Class | Mount(s) | Contents |
+|---|---|---|---|
+| `t3code-home` | `longhorn` (2 replicas) | `/home/t3` | SQLite state, `userdata`, provider credentials, agents/toolchains |
+| `t3code-fast` | `longhorn-fast` (1 replica) | `/workspace`, `~/.cache`, `~/.npm`, `~/go/pkg`, `~/.t3/worktrees`, `~/.t3/scratch`, `~/.t3/caches`, `~/.t3/userdata/logs` | Checkouts and caches that Git, npm, Go, or T3 can rebuild |
+| `t3code-services` | `longhorn` | `/var/lib/t3code/services` | Optional service identities/state |
+| `t3code-workspace` | `longhorn` | unused | Pre-split `/workspace`; kept as a rollback copy |
 
 The PVCs are annotated `Prune=false,Delete=false`, so removing the Argo CD
 Application does not delete the data.
+
+### Why the split
+
+T3 Code's "overloaded: work waits on disk reads and writes" banner comes from
+its own host-pressure check. It was accurate: every fsync on a 2-replica
+Longhorn v1 volume is acknowledged by a second replica over the network.
+
+Measured inside the pod before the split:
+
+- 256 MiB write+fsync: **44 MB/s**
+- 200 × 4 KiB fsync: **~2.6 s**
+- cgroup `io.pressure` `full` `avg300`: **12–20%**
+
+With the 1-replica fast volume: 194–711 MB/s (node dependent) and ~1.0 s for
+the same 200 fsyncs. Durable writes still pay the replication cost, but the
+high-frequency agent churn does not.
+
+`longhorn-fast` uses `dataLocality: best-effort`, deliberately **not**
+`strict-local` or `local-path`. Those add a PV node affinity: if the node is
+drained or lost, the pod becomes unschedulable and T3 Code is down. With
+best-effort the pod schedules anywhere; Longhorn attaches the remote replica
+(measured ~12 s) and rebuilds a local replica automatically, so writes go back
+to local speed without a manual step.
+
+Check the layout:
+
+```bash
+kubectl -n t3code exec deploy/t3code -c t3code -- df -h /workspace /home/t3/.cache /home/t3/.t3/userdata/logs
+kubectl -n t3code exec deploy/t3code -c t3code -- cat /sys/fs/cgroup/io.pressure
+kubectl -n t3code get pvc t3code-fast -o jsonpath='{.spec.volumeName}{"\n"}' \
+  | xargs -I{} kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume={}
+```
+
 
 ## Secrets
 
@@ -200,6 +236,29 @@ kubectl -n t3code logs deploy/t3code -f
 kubectl -n t3code rollout restart deploy/t3code
 ```
 
+### Resource sizing
+
+The container requests `1` CPU / `3Gi` and limits `4` CPU / `7Gi`. The CPU
+limit is the whole 4-vCPU worker; the request sets the CFS share under
+contention, which matters because one pod runs agents, language servers, and
+headless Chromium at the same time. The old `6Gi` limit was reached repeatedly
+(`memory.events max` increasing) with page cache constantly reclaimed, so
+`7Gi` leaves headroom for browser and build bursts. It stays below the
+worker's ~9.7GiB total so the cgroup OOM killer should fire before the node
+OOM killer; do not raise it near the node total.
+
+Check the current pressure from inside the pod:
+
+```bash
+kubectl -n t3code exec deploy/t3code -- sh -c \
+  'cat /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/cpu.pressure /sys/fs/cgroup/memory.events'
+```
+
+If `nr_throttled` or `oom_kill` keeps increasing, or the worker shows sustained
+CPU pressure with a high load average, move T3 Code to a larger node instead of
+raising the limits further. The worker has no swap, so a limit above free
+memory risks the node OOM killer rather than the container.
+
 ### Update the image
 
 Renovate updates the pinned digest. To update manually, change the image
@@ -279,6 +338,26 @@ kubectl -n t3code exec deploy/t3code -- t3 connect unlink
 
 Then remove the host from the T3 account if it is no longer needed.
 
+## Storage migration and rollback
+
+The fast volume was introduced with a one-shot copy, because the PVCs are RWO
+and cannot be mounted by two pods on different nodes:
+
+1. Disable auto-sync for the Argo CD Application and scale the Deployment to 0
+   so the volumes detach.
+2. Run a copy pod that mounts `t3code-home`, `t3code-workspace` and
+   `t3code-fast`, then copy into the fast volume's subPath targets
+   (`workspace`, `cache`, `npm`, `go-pkg`, `worktrees`, `scratch`, `t3-caches`,
+   `logs`). The image has GNU tar but no rsync:
+   `tar -C "$src" -cf - . | tar -C "$dst" -xf -`, then
+   `chown -R 1000:1000 "$dst"`.
+3. Apply the new Deployment, then re-enable auto-sync.
+
+The pre-split directories are left in place on `t3code-home` and
+`t3code-workspace`, so rolling back is just reverting the Deployment and
+restarting. Once the fast layout has proven itself, delete the leftover
+directories and the `t3code-workspace` PVC.
+
 ## Backup
 
 Longhorn replicas are not backups. The repository already has a
@@ -293,9 +372,13 @@ kubectl -n longhorn-system get setting backup-target
 If it is empty, configure the Longhorn backup target, then create recurring
 jobs for:
 
-- `t3code-home` daily (credentials, SQLite, worktrees).
-- `t3code-workspace` weekly (base checkouts; GitHub is primary).
+- `t3code-home` daily (credentials, SQLite, userdata, agent installs).
 - `t3code-services` weekly (service identities/state).
+
+`t3code-fast` holds only regenerable data (checkouts, package caches, worktrees,
+scratch, logs) and is intentionally not backed up. `t3code-workspace` is the
+pre-split `/workspace`; back it up until it is deleted, then drop it from the
+schedule.
 
 Keep at least 7 daily and 4 weekly backups, and test a restore into a scratch
 namespace before relying on it.
@@ -339,6 +422,34 @@ kubectl -n t3code logs deploy/t3code --tail=200 | grep -i cloudflared
   the installed T3 version or allow UDP 7844.
 - Confirm the host is still linked to the T3 account; re-run
   `t3-login connect` if needed.
+- Check the environment descriptor the relay serves (this works from any
+  machine, no pairing needed); `label` is the name clients display:
+
+  ```bash
+  curl -s https://<tunnel-name>.t3coderelay.com/.well-known/t3/environment | jq '{environmentId,label}'
+  kubectl -n t3code exec deploy/t3code -- t3 connect status --json | jq .reachability
+  ```
+
+### Clients show `t3code-<hash>-<suffix>` and keep "reconnecting"
+
+The environment label defaults to the host name, and in this Deployment the
+host name is the generated pod name, so every `Recreate` rollout renames the
+environment. Clients cache the last descriptor they saw, so they can keep
+showing the previous pod name (and a reconnect banner) even though the server
+is healthy.
+
+The Deployment pins `T3CODE_ENVIRONMENT_LABEL`, so the label no longer follows
+the pod name. To confirm the server side:
+
+```bash
+kubectl -n t3code exec deploy/t3code -- t3 connect status   # expect "reachable", 4 QUIC connections
+kubectl -n t3code exec deploy/t3code -- t3 auth connect-device list
+```
+
+If a client still lists an old `t3code-<hash>-<suffix>` environment, its cached
+record is stale: remove that environment in the client (or clear the app's
+data) and pair it again with the same T3 account. Device approval is locked on,
+so approving the re-paired device is a normal step.
 
 ### Phone is refused after approval was enabled
 
