@@ -138,7 +138,7 @@ jobs:
           GOMEMLIMIT: "2500MiB"
           GOGC: "50"
         with:
-          version: v2.15.0  # pinned: v2 default linters incl. errcheck; 'latest' caused surprise CI breaks
+          version: v2.16.0  # pinned: v2 default linters incl. errcheck; 'latest' caused surprise CI breaks
           # 45m: cold-cache lint on a 1-2 CPU runner needs ~30m for these repos
           # (demo-api 2026-11-21 Lint & Test took 30m cold; 2026-11-27 runs on
           # demo-api #14 and onchain-monitor #89 still hit exit code 4 at the
