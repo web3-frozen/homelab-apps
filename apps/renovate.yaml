@@ -55,7 +55,10 @@ spec:
                 name: renovate-ghcr
                 key: token
         image:
+          registry: docker.io
+          repository: renovate/renovate
           tag: "45.16.0"
+          useFull: true
         pod:
           annotations:
             linkerd.io/inject: enabled
@@ -146,6 +149,7 @@ spec:
               "prConcurrentLimit": 5,
               "prHourlyLimit": 2,
               "rangeStrategy": "bump",
+              "binarySource": "global",
               "rebaseWhen": "conflicted",
               "customManagers": [
                 {
@@ -233,16 +237,12 @@ spec:
             emptyDir: {}
           - name: tmp
             emptyDir: {}
-          - name: containerbase-data
-            emptyDir: {}
         extraVolumeMounts:
           - name: renovate-token
             mountPath: /var/run/renovate-token
             readOnly: true
           - name: tmp
             mountPath: /tmp
-          - name: containerbase-data
-            mountPath: /opt/containerbase/data
   destination:
     server: https://kubernetes.default.svc
     namespace: renovate
