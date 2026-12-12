@@ -13,7 +13,7 @@ spec:
     # Tempo 3.x is published from the community chart repository.
     repoURL: https://grafana-community.github.io/helm-charts
     chart: tempo
-    targetRevision: "3.2.1"
+    targetRevision: "3.2.2"
     helm:
       valuesObject:
         fullnameOverride: tempo
