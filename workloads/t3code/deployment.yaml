@@ -35,6 +35,12 @@ spec:
       # T3CODE_PORT=tcp://<cluster-ip>:80 and shadow the image's T3CODE_PORT.
       # Service links are not needed here.
       enableServiceLinks: false
+      # Dedicated 8 vCPU / 16 GiB node, sized in pulumi-k3s-proxmox via the
+      # worker_placements override for 192.168.0.202. Pinning keeps t3code off
+      # the 4-vCPU workers; if k3s-worker-2 is drained the pod stays Pending
+      # until the node returns, rather than silently landing on a small node.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker-2
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
@@ -266,22 +272,19 @@ spec:
               readOnly: true
             - name: shm
               mountPath: /dev/shm
-          # Sizing is driven by the live pod, not just the idle footprint.
-          # Agents, language servers, and headless Chromium run together, so
-          # the CPU request (which sets the CFS share under contention) is
-          # 1 CPU while the limit stays at the whole 4-vCPU worker. The old
-          # 6Gi memory limit was hit repeatedly (`memory.events max`) with
-          # page cache constantly reclaimed. 7Gi leaves room for browser and
-          # build bursts while staying below the ~9.7GiB worker total, so the
-          # cgroup OOM killer should fire before the node OOM killer. Recheck
-          # `/sys/fs/cgroup` before raising further.
+          # The pod is pinned to k3s-worker-2 (8 vCPU / 16 GiB). Over the
+          # previous 7 days its peak was ~3.2 CPU and ~5.9 GiB, and the old
+          # 4-vCPU node limit was the real constraint. Request 2 CPU / 4 GiB
+          # for a stable CFS share; limit 7 CPU / 11 GiB leaves one core and
+          # ~4 GiB for the node, Longhorn, and the platform controllers.
+          # Recheck `kubectl top` and `/sys/fs/cgroup` before raising further.
           resources:
             requests:
-              cpu: "1"
-              memory: 3Gi
+              cpu: "2"
+              memory: 4Gi
             limits:
-              cpu: "4"
-              memory: 7Gi
+              cpu: "7"
+              memory: 11Gi
           # The image's own healthcheck: T3 Code and, when enabled, /__setup
           # through the single-port router.
           startupProbe:
