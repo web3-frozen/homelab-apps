@@ -107,7 +107,7 @@ spec:
               # Code. Its backup is optional: until T3CODE_MUSE_AUTH_JSON is
               # stored in Infisical there is no /seed/muse-auth.json, and a
               # missing backup must not fail the init container.
-              if [ -r /seed/muse-auth.json ] && [ ! -s /home/t3/.t3/agents/.config_muse/auth.json ]; then
+              if [ -s /seed/muse-auth.json ] && [ ! -s /home/t3/.t3/agents/.config_muse/auth.json ]; then
                 cp /seed/muse-auth.json /home/t3/.t3/agents/.config_muse/auth.json
               fi
               if [ -f /home/t3/.t3/agents/.config_muse/auth.json ]; then
