@@ -75,9 +75,9 @@ spec:
               drop:
                 - ALL
         # Seed agent auth files from Infisical on a fresh PVC. Existing files
-        # win, so Codex/OpenCode can keep refreshed OAuth tokens on the volume.
-        # The static OpenCode API key is always applied because it is rotated
-        # in Infisical rather than refreshed by the agent.
+        # win, so Codex/OpenCode/Muse can keep refreshed credentials on the
+        # volume. The static OpenCode API key is always applied because it is
+        # rotated in Infisical rather than refreshed by the agent.
         - name: seed-secrets
           image: ghcr.io/dizys/t3code-docker:0.28.14-browser@sha256:8c8240d3c7c5850b3ce86c8797894f74c3f107f11ed69da37453609f06cd4e7d
           imagePullPolicy: IfNotPresent
@@ -90,6 +90,7 @@ spec:
               mkdir -p \
                 /home/t3/.t3/agents/.codex \
                 /home/t3/.t3/agents/.config_gh \
+                /home/t3/.t3/agents/.config_muse \
                 /home/t3/.t3/agents/.local_share_opencode
 
               if [ ! -s /home/t3/.t3/agents/.codex/auth.json ]; then
@@ -101,6 +102,17 @@ spec:
                 cp /seed/gh-hosts.yml /home/t3/.t3/agents/.config_gh/hosts.yml
               fi
               chmod 600 /home/t3/.t3/agents/.config_gh/hosts.yml
+
+              # Muse Code is normally signed in from Setup > Agents > Muse
+              # Code. Its backup is optional: until T3CODE_MUSE_AUTH_JSON is
+              # stored in Infisical there is no /seed/muse-auth.json, and a
+              # missing backup must not fail the init container.
+              if [ -r /seed/muse-auth.json ] && [ ! -s /home/t3/.t3/agents/.config_muse/auth.json ]; then
+                cp /seed/muse-auth.json /home/t3/.t3/agents/.config_muse/auth.json
+              fi
+              if [ -f /home/t3/.t3/agents/.config_muse/auth.json ]; then
+                chmod 600 /home/t3/.t3/agents/.config_muse/auth.json
+              fi
 
               python3 - <<'PY'
               import json
@@ -183,8 +195,11 @@ spec:
               value: "0"
             - name: T3CODE_TELEMETRY_ENABLED
               value: "false"
+            # Muse is not in T3's default first-start set, so name it
+            # explicitly. A fresh home volume then installs it alongside
+            # Claude/Codex/OpenCode instead of waiting for a manual install.
             - name: T3_PREINSTALL
-              value: "default"
+              value: "default,muse"
             # T3 derives the environment label (the name clients show in T3
             # Connect) from the host name, which here is the generated pod
             # name and therefore changes on every Recreate rollout. Clients
