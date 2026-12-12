@@ -35,10 +35,11 @@ spec:
       # T3CODE_PORT=tcp://<cluster-ip>:80 and shadow the image's T3CODE_PORT.
       # Service links are not needed here.
       enableServiceLinks: false
-      # Dedicated 8 vCPU / 16 GiB node, sized in pulumi-k3s-proxmox via the
-      # worker_placements override for 192.168.0.202. Pinning keeps t3code off
-      # the 4-vCPU workers; if k3s-worker-2 is drained the pod stays Pending
-      # until the node returns, rather than silently landing on a small node.
+      # Sized 8 vCPU / 16 GiB for t3code in pulumi-k3s-proxmox via the
+      # worker_placements override for 192.168.0.202. This selector only pins
+      # scheduling; other platform controllers still share the node. If
+      # k3s-worker-2 is drained the pod stays Pending until it returns, rather
+      # than silently landing on a 4-vCPU worker.
       nodeSelector:
         kubernetes.io/hostname: k3s-worker-2
       terminationGracePeriodSeconds: 45
@@ -272,12 +273,13 @@ spec:
               readOnly: true
             - name: shm
               mountPath: /dev/shm
-          # The pod is pinned to k3s-worker-2 (8 vCPU / 16 GiB). Over the
-          # previous 7 days its peak was ~3.2 CPU and ~5.9 GiB, and the old
-          # 4-vCPU node limit was the real constraint. Request 2 CPU / 4 GiB
-          # for a stable CFS share; limit 7 CPU / 11 GiB leaves one core and
-          # ~4 GiB for the node, Longhorn, and the platform controllers.
-          # Recheck `kubectl top` and `/sys/fs/cgroup` before raising further.
+          # The pod is pinned to k3s-worker-2 (8 vCPU / 16 GiB), which is
+          # shared with small platform controllers. Over the previous 7 days
+          # its peak was ~3.2 CPU and ~5.9 GiB, and the old 4-vCPU node limit
+          # was the real constraint. Request 2 CPU / 4 GiB for a stable CFS
+          # share; limit 7 CPU / 11 GiB leaves one core and ~4 GiB for the
+          # node, Longhorn, and the platform controllers. Recheck `kubectl top`
+          # and `/sys/fs/cgroup` before raising further.
           resources:
             requests:
               cpu: "2"
