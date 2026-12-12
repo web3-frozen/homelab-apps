@@ -99,7 +99,9 @@ enough.
 
 ### Muse Code
 
-Muse installs through `T3_PREINSTALL=default,muse`. Sign in from
+Muse installs through `T3_PREINSTALL=all`, which covers every managed agent
+and toolchain in the image's catalogue. New agents added to a future image are
+installed on the next start without a manifest change. Sign in from
 **Setup → Agents → Muse Code → Sign in** using the Meta device code; the login
 is written to `/home/t3/.t3/agents/.config_muse/auth.json` on `t3code-home`, so
 it survives restarts without an Infisical entry. A `META_API_KEY` in the pod
@@ -154,8 +156,8 @@ environment and is not read from the old WSL2 auth file.
 1. Add `workloads/t3code/` to `homelab-apps` and let the `workloads`
    ApplicationSet create the `t3code` Application. No `apps/t3code.yaml` is
    needed.
-2. Wait for the first start. T3 installs Claude Code, Codex, OpenCode, Muse
-   Code, and the toolchains onto `t3code-home`:
+2. Wait for the first start. T3 installs every managed agent (including Muse
+   Code) and the toolchains onto `t3code-home`:
 
    ```bash
    kubectl -n t3code get pods -w

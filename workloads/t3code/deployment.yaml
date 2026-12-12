@@ -195,11 +195,11 @@ spec:
               value: "0"
             - name: T3CODE_TELEMETRY_ENABLED
               value: "false"
-            # Muse is not in T3's default first-start set, so name it
-            # explicitly. A fresh home volume then installs it alongside
-            # Claude/Codex/OpenCode instead of waiting for a manual install.
+            # Install every managed agent and toolchain, not just the
+            # first-start set, so a fresh home volume picks up Muse and future
+            # catalogue additions without another manifest change.
             - name: T3_PREINSTALL
-              value: "default,muse"
+              value: "all"
             # T3 derives the environment label (the name clients show in T3
             # Connect) from the host name, which here is the generated pod
             # name and therefore changes on every Recreate rollout. Clients
