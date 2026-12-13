@@ -87,14 +87,31 @@ For DeepSeek/GLM and other OpenCode models, use the **OpenCode** provider; use
 `opencode/gpt-6.2-sol` there if you want GPT Sol without Codex/VPN.
 
 The agent paths above are the real files under the persistent home volume.
-`/home/t3/.codex`, `/home/t3/.local/share/opencode`, and `/home/t3/.config/gh`
-are symlinks to those directories, so tools still use the normal paths.
+`/home/t3/.codex`, `/home/t3/.local/share/opencode`, `/home/t3/.config/gh`, and
+`/home/t3/.config/muse` are symlinks to those directories, so tools still use
+the normal paths.
 
 The `seed-secrets` init container copies Codex/gh auth only when the live file
 is missing, so refreshed OAuth tokens on the PVC survive restarts. It always
 rewrites the static `opencode` and `opencode-go` entries from
 `OPENCODE_API_KEY`, so rotating that key in Infisical plus a pod restart is
 enough.
+
+### Muse Code
+
+Muse installs through `T3_PREINSTALL=all`, which covers every managed agent
+and toolchain in the image's catalogue. New agents added to a future image are
+installed on the next start without a manifest change. Sign in from
+**Setup → Agents → Muse Code → Sign in** using the Meta device code; the login
+is written to `/home/t3/.t3/agents/.config_muse/auth.json` on `t3code-home`, so
+it survives restarts without an Infisical entry. A `META_API_KEY` in the pod
+environment is ignored — T3 strips it before launching Muse — so an API key must
+be entered through Setup's Muse Code field (`muse auth set`) instead.
+
+A login backup is optional. To make a lost volume recoverable, store the file
+in Infisical as `T3CODE_MUSE_AUTH_JSON`, add a `muse-auth.json` entry to the
+`t3code-secrets` ExternalSecret, and restart. `seed-secrets` copies it only when
+the live file is missing, so refreshed credentials on the PVC win.
 
 To rotate the OpenCode API key:
 
@@ -139,8 +156,8 @@ environment and is not read from the old WSL2 auth file.
 1. Add `workloads/t3code/` to `homelab-apps` and let the `workloads`
    ApplicationSet create the `t3code` Application. No `apps/t3code.yaml` is
    needed.
-2. Wait for the first start. T3 installs Claude Code, Codex, OpenCode, and the
-   toolchains onto `t3code-home`:
+2. Wait for the first start. T3 installs every managed agent (including Muse
+   Code) and the toolchains onto `t3code-home`:
 
    ```bash
    kubectl -n t3code get pods -w
@@ -202,7 +219,7 @@ In the setup console:
    kubectl -n t3code exec deploy/t3code -- t3 auth connect-device approve <code>
    ```
 
-5. Sign agents in from **Setup → Agents** (Claude/Codex/OpenCode), or from a
+5. Sign agents in from **Setup → Agents** (Claude/Codex/OpenCode/Muse), or from a
    shell:
 
    ```bash

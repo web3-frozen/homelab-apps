@@ -11,9 +11,9 @@ resources:
 - servicemonitor.yaml
 
 images:
-- digest: sha256:a90c0fe61d8595732a52c28c00b611c43a745d42128b2e2977918d6ed34a0ad5
+- digest: sha256:95ed88f3be9ad39717778d1993a4a962aa314a1b1876d779b5910439cdf0698b
   name: ghcr.io/web3-frozen/defi-lending-api
   newName: ghcr.io/web3-frozen/defi-lending-api
-- digest: sha256:ec8ac049656b9075b3172ae48c7a30bd359a49a43aa6397a3c7e1bf7e965aa9b
+- digest: sha256:ff79c5e071b138a222876a01d8dc7e9dfd46931ced9347f5f90e199ccea2c815
   name: ghcr.io/web3-frozen/defi-lending-frontend
   newName: ghcr.io/web3-frozen/defi-lending-frontend
