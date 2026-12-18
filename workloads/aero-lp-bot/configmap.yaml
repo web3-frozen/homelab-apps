@@ -25,8 +25,11 @@ data:
   AERO_KEYSTORE_FILE: "/var/run/aero-keystore/keystore.json"
   AERO_PASSPHRASE_FILE: "/var/run/aero-keystore/passphrase"
 
-  # Observability & Telegram alert thresholds.
+  # Observability (8080), isolated admin dashboard (8081), & Telegram alerts.
   HTTP_PORT: "8080"
+  ADMIN_PORT: "8081"
+  ADMIN_ORIGIN: "https://aero.dummysui.monster"
+  ADMIN_REQUIRE_AUTH_HEADER: "true"
   POLL_INTERVAL_SEC: "30"
   ALERT_MIN_EMISSION_USD: "1350"
   ALERT_MAX_ACTIVE_STAKE_USD: "3300000"

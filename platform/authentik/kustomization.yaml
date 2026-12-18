@@ -9,3 +9,4 @@ resources:
   - authentik-db.yaml
   - ingress.yaml
   - infisical-ingress.yaml
+  - aero-auth-ingress.yaml
