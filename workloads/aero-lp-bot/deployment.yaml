@@ -68,6 +68,9 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            - name: admin
+              containerPort: 8081
+              protocol: TCP
           envFrom:
             - configMapRef:
                 name: aero-lp-bot-config
