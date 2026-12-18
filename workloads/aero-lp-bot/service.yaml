@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: aero-lp-bot
+  labels:
+    app: aero-lp-bot
+    app.kubernetes.io/name: aero-lp-bot
+    app.kubernetes.io/part-of: aero-lp-bot
+spec:
+  type: ClusterIP
+  selector:
+    app: aero-lp-bot
+    app.kubernetes.io/name: aero-lp-bot
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

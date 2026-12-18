@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aero-lp-bot-state
+  labels:
+    app: aero-lp-bot
+    app.kubernetes.io/name: aero-lp-bot
+    app.kubernetes.io/part-of: aero-lp-bot
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi

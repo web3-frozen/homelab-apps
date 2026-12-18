@@ -1,0 +1,79 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: aero-lp-bot-alerts
+  labels:
+    app.kubernetes.io/part-of: aero-lp-bot
+spec:
+  groups:
+    - name: aero-lp-bot.rules
+      rules:
+        - alert: AeroLpBotDown
+          expr: absent(up{namespace="aero-lp-bot",job="aero-lp-bot"}) or (up{namespace="aero-lp-bot",job="aero-lp-bot"} == 0)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Aero LP bot metrics target is unreachable"
+            description: "Prometheus cannot scrape aero-lp-bot in namespace aero-lp-bot for 5 minutes."
+
+        - alert: AeroLpBotHalted
+          expr: aero_bot_halted{namespace="aero-lp-bot"} == 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Aero LP bot entered fail-closed halted state"
+            description: "aero-lp-bot halted to prevent unsafe execution. Inspect logs and run status/sync before resuming."
+
+        - alert: AeroLpBotPollStale
+          expr: |
+            aero_bot_halted{namespace="aero-lp-bot"} == 0
+            and aero_bot_last_poll_timestamp_seconds{namespace="aero-lp-bot"} > 0
+            and (time() - aero_bot_last_poll_timestamp_seconds{namespace="aero-lp-bot"}) > 300
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Aero LP bot Ethereum polling is stale"
+            description: "No successful dual-RPC block poll for over 5 minutes ({{ $value | humanizeDuration }})."
+
+        - alert: AeroLpBotLowEmissionUsd
+          expr: |
+            aero_bot_pool_daily_emission_usd{namespace="aero-lp-bot"} > 0
+            and aero_bot_pool_daily_emission_usd{namespace="aero-lp-bot"} < 1350
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Aero ETH USDC/USDT daily emission below $1,350/day"
+            description: "Projected 24h pool emission is ${{ $value | printf \"%.0f\" }}/day. Review weekly Epoch gauge weights."
+
+        - alert: AeroLpBotHighActiveStake
+          expr: aero_bot_pool_active_2tick_stake_usd{namespace="aero-lp-bot"} > 3300000
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Aero ETH USDC/USDT active 2-tick stake above $3.3M"
+            description: "Active 2-tick staked depth reached ${{ $value | printf \"%.0f\" }}, compressing net APR."
+
+        - alert: AeroLpBotLowEthReserve
+          expr: |
+            aero_bot_live_enabled{namespace="aero-lp-bot"} == 1
+            and aero_bot_wallet_eth{namespace="aero-lp-bot"} < 0.025
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Aero LP bot Ethereum ETH reserve below 0.025 ETH"
+            description: "Wallet ETH balance is {{ $value | printf \"%.4f\" }} ETH. Top up ETH so automatic rolling does not halt."
+
+        - alert: AeroLpBotUnreviewedFailure
+          expr: aero_bot_unreviewed_failures{namespace="aero-lp-bot"} > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Aero LP bot has unacknowledged transaction failures"
+            description: "Inspect the failed or fee-overrun transaction via sync and acknowledge with ack / ack-base."

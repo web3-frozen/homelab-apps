@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aero-lp-bot-config
+  labels:
+    app: aero-lp-bot
+    app.kubernetes.io/name: aero-lp-bot
+    app.kubernetes.io/part-of: aero-lp-bot
+data:
+  # Safe default: Paper / live on-chain monitoring + Telegram alerts only.
+  # Flip to "true" only after provisioning AERO_LP_KEYSTORE_JSON +
+  # AERO_LP_KEYSTORE_PASSPHRASE in Infisical and verifying Paper telemetry.
+  LIVE_ENABLED: "false"
+
+  # Initial conservative smoke-test strategy parameters ($10k / w2 / $0.50 cap).
+  # After verifying end-to-end rolls and Base cashout, scale to $50k / $1 cap.
+  AMOUNT_USD: "10000"
+  WIDTH: "2"
+  GAS_CAP_USD: "0.50"
+  REWARDS_ROUTE: "base"
+  RECOVER_EXPIRED: "true"
+
+  # Durable state on Longhorn PVC and read-only mounted V3 keystore paths.
+  AERO_STATE_DIR: "/var/lib/aero-lp-bot/state"
+  AERO_KEYSTORE_FILE: "/var/run/aero-keystore/keystore.json"
+  AERO_PASSPHRASE_FILE: "/var/run/aero-keystore/passphrase"
+
+  # Observability & Telegram alert thresholds.
+  HTTP_PORT: "8080"
+  POLL_INTERVAL_SEC: "30"
+  ALERT_MIN_EMISSION_USD: "1350"
+  ALERT_MAX_ACTIVE_STAKE_USD: "3300000"
+  ALERT_MIN_ETH: "0.025"
+  ALERT_BASE_FEE_GWEI: "0.50"
+  DAILY_DIGEST_HOUR_HKT: "9"

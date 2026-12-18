@@ -1,0 +1,124 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aero-lp-bot
+  labels:
+    app: aero-lp-bot
+    app.kubernetes.io/name: aero-lp-bot
+    app.kubernetes.io/part-of: aero-lp-bot
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: aero-lp-bot
+      app.kubernetes.io/name: aero-lp-bot
+  template:
+    metadata:
+      labels:
+        app: aero-lp-bot
+        app.kubernetes.io/name: aero-lp-bot
+        app.kubernetes.io/part-of: aero-lp-bot
+      annotations:
+        linkerd.io/inject: disabled
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init-state-dir
+          image: ghcr.io/web3-frozen/aero-lp-bot
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - -e
+            - "const fs = require('node:fs'); fs.mkdirSync('/var/lib/aero-lp-bot/state', { recursive: true, mode: 0o700 }); fs.chmodSync('/var/lib/aero-lp-bot/state', 0o700);"
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/aero-lp-bot
+      containers:
+        - name: aero-lp-bot
+          image: ghcr.io/web3-frozen/aero-lp-bot
+          imagePullPolicy: IfNotPresent
+          command: ["node"]
+          args: ["dist/cli.js", "daemon"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: aero-lp-bot-config
+            - secretRef:
+                name: aero-lp-bot-telegram
+                optional: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/aero-lp-bot
+            - name: keystore
+              mountPath: /var/run/aero-keystore
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: aero-lp-bot-state
+        - name: keystore
+          secret:
+            secretName: aero-lp-bot-keystore
+            defaultMode: 0440
+            optional: true
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
