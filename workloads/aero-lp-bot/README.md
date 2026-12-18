@@ -16,6 +16,27 @@ Argo CD auto-discovers this workload from `workloads/aero-lp-bot` and deploys th
   - Emergency `STOP` pause, typed-confirmation `RESUME`, and manual Telegram digest trigger.
   - Hard invariants (`LIVE_ENABLED`, 97% LP floor, contract addresses, keystore/secrets) cannot be read or modified from the web UI.
 
+## Required Infisical Secrets (`homelab` / `prod` / `/`)
+
+All credentials are synced via External Secrets Operator from the cluster `infisical` `ClusterSecretStore`:
+
+- **Shared existing keys**:
+  - `BTC_TQQQ_GHCR_READ_TOKEN` → `ghcr-pull-secret` (classic PAT with `read:packages` for private `ghcr.io/web3-frozen/aero-lp-bot`)
+  - `INFRA_TELEGRAM_BOT_TOKEN` & `INFRA_TELEGRAM_BOT_CHAT_ID` → `aero-lp-bot-telegram`
+- **Dedicated wallet keystore keys** (`keystore-external-secret.yaml` → `aero-lp-bot-keystore`, mounted read-only `0440`):
+  - `AERO_LP_KEYSTORE_JSON`: Ethereum V3 scrypt keystore JSON (`"Crypto"`, `scrypt N=131072`, `aes-128-ctr`)
+  - `AERO_LP_KEYSTORE_PASSPHRASE`: strong passphrase (≥16 printable ASCII chars, ≥6 distinct chars)
+
+To generate or import a dedicated hot wallet on a trusted workstation (never pass plaintext private keys in Git, env vars, or CLI flags):
+
+```bash
+git clone https://github.com/web3-frozen/aero-lp-bot.git
+cd aero-lp-bot && npm ci --ignore-scripts && npm run build
+node dist/cli.js init   # or `node dist/cli.js import` for an existing dedicated EOA
+# Back up ~/.aero-usdc-bot/keystore.json and the passphrase offline separately,
+# then upload both to Infisical as AERO_LP_KEYSTORE_JSON and AERO_LP_KEYSTORE_PASSPHRASE.
+```
+
 ## Default Safe Mode (`LIVE_ENABLED=false`)
 
 - `keystore-external-secret.yaml` syncs `AERO_LP_KEYSTORE_JSON` and `AERO_LP_KEYSTORE_PASSPHRASE` from Infisical into `aero-lp-bot-keystore` (mounted read-only `0440`).
