@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: aero-lp-bot
+
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - configmap.yaml
+  - external-secret.yaml
+  - telegram-external-secret.yaml
+  - deployment.yaml
+  - service.yaml
+  - network-policy.yaml
+  - servicemonitor.yaml
+  - prometheusrules.yaml
+
+images:
+  - name: ghcr.io/web3-frozen/aero-lp-bot
+    newName: ghcr.io/web3-frozen/aero-lp-bot
+    digest: sha256:189d3625fe94629a8e2e0776338b6ae35b31e6cbb8f4dd31649b10150c8de96e

@@ -38,6 +38,7 @@ spec:
                   { __path__ = "/var/log/pods/online-boutique_*/*/*.log", namespace = "online-boutique" },
                   { __path__ = "/var/log/pods/redis_*/*/*.log", namespace = "redis" },
                   { __path__ = "/var/log/pods/monitoring_*/*/*.log", namespace = "monitoring" },
+                  { __path__ = "/var/log/pods/aero-lp-bot_*/*/*.log", namespace = "aero-lp-bot" },
                 ]
                 tail_from_end = true
                 forward_to = [loki.write.default.receiver]
