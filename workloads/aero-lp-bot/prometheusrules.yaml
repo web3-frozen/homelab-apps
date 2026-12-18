@@ -28,9 +28,9 @@ spec:
 
         - alert: AeroLpBotPollStale
           expr: |
-            aero_bot_halted{namespace="aero-lp-bot"} == 0
+            (time() - aero_bot_last_poll_timestamp_seconds{namespace="aero-lp-bot"}) > 300
             and aero_bot_last_poll_timestamp_seconds{namespace="aero-lp-bot"} > 0
-            and (time() - aero_bot_last_poll_timestamp_seconds{namespace="aero-lp-bot"}) > 300
+            and aero_bot_halted{namespace="aero-lp-bot"} == 0
           for: 2m
           labels:
             severity: warning
@@ -60,8 +60,8 @@ spec:
 
         - alert: AeroLpBotLowEthReserve
           expr: |
-            aero_bot_live_enabled{namespace="aero-lp-bot"} == 1
-            and aero_bot_wallet_eth{namespace="aero-lp-bot"} < 0.025
+            aero_bot_wallet_eth{namespace="aero-lp-bot"} < 0.025
+            and aero_bot_live_enabled{namespace="aero-lp-bot"} == 1
           for: 5m
           labels:
             severity: warning
