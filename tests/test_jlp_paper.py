@@ -3,7 +3,7 @@ from pathlib import Path
 
 import yaml
 import pytest
-from check_jlp_paper import check_auth, check_paper, RETIRED
+from check_jlp_paper import check_auth, check_paper, check_route, RETIRED
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +49,85 @@ def test_paper_cannot_sync_or_mount_trading_material():
     assert float(cfg["MAX_BORROW_APR_PCT"]) <= 18
 
 
+def active_routes():
+    routes = list(yaml.safe_load_all((JLP / "ingress.yaml").read_text()))
+    callback = list(yaml.safe_load_all((AUTH / "jlp-auth-ingress.yaml").read_text()))
+    # Installing the new target-branch policy precedes the first active render.
+    # Only the dormant fixture needs an upgrade. Never rewrite an active input.
+    dormant = not load(JLP / "deployment.yaml")["spec"]["replicas"]
+    if dormant and routes[2]["spec"]["forwardAuth"]["trustForwardHeader"] is False:
+        fields = routes[1]["spec"]["headers"]["customRequestHeaders"]
+        for name in FORWARDED:
+            fields[name] = ""
+        fields.update(PINNED)
+        auth = routes[2]["spec"]["forwardAuth"]
+        auth["trustForwardHeader"] = True
+        auth["authRequestHeaders"].append("X-Forwarded-Proto")
+        callback.insert(1, {
+            "apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+            "metadata": {"name": "jlp-auth-strip-forwarded", "namespace": "authentik"},
+            "spec": {"headers": {"customRequestHeaders": fields.copy()}},
+        })
+        callback[-1]["spec"]["routes"][0]["middlewares"].append({"name": "jlp-auth-strip-forwarded"})
+    return routes, callback
+
+
+FORWARDED = [
+    "Forwarded", "X-Forwarded-For", "X-Forwarded-Uri", "X-Forwarded-Method",
+    "X-Forwarded-Prefix", "X-Forwarded-Server", "X-Forwarded-Scheme",
+    "X-Forwarded-Tls-Client-Cert", "X-Forwarded-Tls-Client-Cert-Info",
+    "X-Real-Ip", "X-Scheme", "X-Original-Url",
+]
+PINNED = {"X-Forwarded-Host": "jlp.dummysui.monster", "X-Forwarded-Proto": "https", "X-Forwarded-Port": "443"}
+
+
+def test_unmounted_original_route_is_rejected_for_activation():
+    routes, _ = active_routes()
+    fields = routes[1]["spec"]["headers"]["customRequestHeaders"]
+    for key in [*FORWARDED, *PINNED]:
+        del fields[key]
+    auth = routes[2]["spec"]["forwardAuth"]
+    auth["trustForwardHeader"] = False
+    auth["authRequestHeaders"].remove("X-Forwarded-Proto")
+    check_route(routes, dormant=True)
+    with pytest.raises(ValueError):
+        check_route(routes)
+    del fields["Authorization"]
+    with pytest.raises(ValueError):
+        check_route(routes, dormant=True)
+
+
+@pytest.mark.parametrize("callback", [False, True])
+@pytest.mark.parametrize("header", [*FORWARDED, *PINNED, "Authorization", "X-authentik-username"])
+def test_active_jlp_routes_sanitize_all_forwarded_identity(callback, header):
+    routes, auth = active_routes()
+    test = auth if callback else routes
+    check_route(test, callback)
+    clean = test[1]["spec"]["headers"]["customRequestHeaders"]
+    del clean[header]
+    with pytest.raises(ValueError):
+        check_route(test, callback)
+
+
+@pytest.mark.parametrize("field", ["trust", "identity", "host", "uri", "method", "protocol", "order", "disabled"])
+def test_active_proxy_cannot_inherit_a_client_redirect_or_identity(field):
+    routes, _ = active_routes()
+    check_route(routes)
+    auth = routes[2]["spec"]["forwardAuth"]
+    if field == "protocol":
+        routes[1]["spec"]["headers"]["customRequestHeaders"]["X-Forwarded-Proto"] = "http"
+    elif field == "order":
+        routes[-1]["spec"]["routes"][0]["middlewares"].reverse()
+    elif field == "trust":
+        auth["trustForwardHeader"] = 1
+    elif field == "disabled":
+        auth["trustForwardHeader"] = False
+    else:
+        auth["authRequestHeaders"].append("Authorization" if field == "identity" else "X-Forwarded-" + field.title())
+    with pytest.raises(ValueError):
+        check_route(routes)
+
+
 def test_jlp_requires_explicit_private_route_and_role_bindings():
     active = bool(load(JLP / "deployment.yaml")["spec"]["replicas"])
     assert ("ingress.yaml" in load(JLP / "kustomization.yaml")["resources"]) is active
@@ -63,7 +142,9 @@ def test_jlp_requires_explicit_private_route_and_role_bindings():
         "jlp-ip-allowlist", "jlp-strip-identity", "jlp-forward-auth",
     ]
     forwarded = middlewares["jlp-forward-auth"]["forwardAuth"]
-    assert not forwarded.get("trustForwardHeader")
+    if active:
+        assert forwarded["trustForwardHeader"] is True
+        check_route(routes)
     identity = {"X-authentik-username", "X-authentik-groups", "X-authentik-meta-app"}
     assert set(forwarded["authResponseHeaders"]) == identity
     stripped = middlewares["jlp-strip-identity"]["headers"]["customRequestHeaders"]
@@ -146,7 +227,7 @@ def test_paper_gate_refuses_signing_material_and_old_runtime():
         with pytest.raises(ValueError):
             check_paper(docs, unapproved)
     config["ADMIN_CONTROL_ENABLED"] = "true"
-    for r in yaml.safe_load_all((JLP / "ingress.yaml").read_text()):
+    for r in active_routes()[0]:
         r["metadata"]["namespace"] = "jlp-hedge-bot"
         docs.append(r)
     check_paper(docs, release)
@@ -311,8 +392,7 @@ def test_watcher_cannot_request_other_fields_or_widen_trust(kind):
 def test_authentik_role_and_both_address_filters(change):
     import copy
     config = load(AUTH / "authentik-blueprints.yaml")
-    routes = list(yaml.safe_load_all((JLP / "ingress.yaml").read_text()))
-    callback = list(yaml.safe_load_all((AUTH / "jlp-auth-ingress.yaml").read_text()))
+    routes, callback = active_routes()
     def validate():
         check_auth([config, *callback], routes, active=True)
     validate()

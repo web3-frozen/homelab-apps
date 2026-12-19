@@ -253,24 +253,44 @@ def check_secrets(items):
     }, "only the two validated public JSON properties may be synchronized")
 
 
-def check_route(routes, callback=False):
+def check_route(routes, callback=False, *, dormant=False):
     allow = "jlp-auth-ip-allowlist" if callback else "jlp-ip-allowlist"
     identity = ["X-authentik-username", "X-authentik-groups", "X-authentik-meta-app"]
+    actual = {r["metadata"]["name"]: r["spec"] for r in routes if r["kind"] == "Middleware"}
     expected = {allow: IP_POLICY}
+    strip = "jlp-auth-strip-forwarded" if callback else "jlp-strip-identity"
+    fields = {k: "" for k in ["Authorization", *identity]}
+    # Traefik 3.8 expands the auth request allowlist when forwarded headers
+    # are trusted. Clear its entire managed set after the IP check. Rebuild
+    # the public origin and let Traefik derive method and URI from the request.
+    forwarded = [
+        "Forwarded", "X-Forwarded-For", "X-Forwarded-Uri", "X-Forwarded-Method",
+        "X-Forwarded-Prefix", "X-Forwarded-Server", "X-Forwarded-Scheme",
+        "X-Forwarded-Tls-Client-Cert", "X-Forwarded-Tls-Client-Cert-Info",
+        "X-Real-Ip", "X-Scheme", "X-Original-Url",
+    ]
+    # The base workflow checks the unmounted file even during policy installation.
+    # An active render always requires the complete HTTPS policy on both routes.
+    trust = actual.get("jlp-forward-auth", {}).get("forwardAuth", {}).get("trustForwardHeader")
+    legacy = dormant and not callback and trust is False
+    if not legacy:
+        fields.update({k: "" for k in forwarded})
+        fields.update({"X-Forwarded-Host": "jlp.dummysui.monster",
+                       "X-Forwarded-Proto": "https", "X-Forwarded-Port": "443"})
+    expected[strip] = {"headers": {"customRequestHeaders": fields}}
     if not callback:
-        expected["jlp-strip-identity"] = {
-            "headers": {"customRequestHeaders": {k: "" for k in ["Authorization", *identity]}}}
+        require(trust is True or legacy, "explicit forward auth protocol policy required")
         expected["jlp-forward-auth"] = {"forwardAuth": {
             "address": "http://authentik-server.authentik.svc.cluster.local/outpost.goauthentik.io/auth/traefik",
-            "trustForwardHeader": False,
-            "authRequestHeaders": ["Cookie", "Accept", "User-Agent"],
+            "trustForwardHeader": not legacy,
+            "authRequestHeaders": ["Cookie", "Accept", "User-Agent"] + ([] if legacy else ["X-Forwarded-Proto"]),
             "maxResponseBodySize": 4194304,
             "authResponseHeaders": identity,
         }}
     route = one(routes, "IngressRoute")
     require(len(routes) == len(expected) + 1 and
             all(r["apiVersion"] == "traefik.io/v1alpha1" and not r["metadata"].get("annotations") for r in routes)
-            and {r["metadata"]["name"]: r["spec"] for r in routes if r["kind"] == "Middleware"} == expected,
+            and actual == expected,
             "missing or altered JLP access control")
     require(route["metadata"]["name"] == ("jlp-auth" if callback else APP)
             and route["spec"] == {"entryPoints": ["web"], "routes": [{
@@ -297,7 +317,7 @@ BlueprintLoader.add_constructor("!Env", lambda loader, n: None)
 
 
 def check_auth(auth, private, active=False):
-    check_route(private)
+    check_route(private, dormant=not active)
     callback = [i for i in auth if i["kind"] in {"IngressRoute", "Middleware"}
                 and (i["metadata"]["name"].startswith("jlp-") or HOST in str(i.get("spec", {})))]
     if active:
