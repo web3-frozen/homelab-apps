@@ -13,6 +13,10 @@ The watcher ExternalSecret asks the Infisical provider for exactly two public JS
 
 The same single IP is required at both routes, including the Authentik callback. The proxy strips identity headers before forward auth and the application checks the origin, host, verified user, group and application slug. Only `akadmin` is assigned to `jlp-operators`. The named operator must still authenticate. Headless checks cannot certify a real authenticated session.
 
+Traefik receives HTTP from the tunnel. Both public paths require the original HTTPS and source checks before removing identity and forwarded headers. The next middleware sets the approved HTTPS origin and port 443. ForwardAuth uses those values and the actual request path and method to construct the return URL. Traefik 3.8 automatically adds its managed forwarded headers to the auth allowlist, so keep the full sanitizer and middleware order. The old route file is valid only while unmounted at zero replicas.
+
+JLP audit history stays on its private volume. Shared log shipping is intentionally excluded from this profile. Use the authenticated dashboard for operator history and the dedicated Prometheus rules for health alerts.
+
 ## Checks
 
 From the repository root, render to a fresh directory and run the guard with the release approval provided by the trusted environment.
