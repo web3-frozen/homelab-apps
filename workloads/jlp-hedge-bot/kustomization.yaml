@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: jlp-hedge-bot
+
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - configmap.yaml
+  - external-secret.yaml
+  - telegram-external-secret.yaml
+  - keystore-external-secret.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - network-policy.yaml
+  - servicemonitor.yaml
+  - prometheusrules.yaml
+
+images:
+  - name: ghcr.io/web3-frozen/jlp-hedge-bot
+    newName: ghcr.io/web3-frozen/jlp-hedge-bot
+    digest: sha256:817987a6dbac6bbcbab583d9171a641ef91ba1b2c131bf8e884d74f1d1dd5c53
