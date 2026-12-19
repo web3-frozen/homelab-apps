@@ -8,6 +8,8 @@ metadata:
     app.kubernetes.io/part-of: jlp-hedge-bot
 spec:
   type: ClusterIP
+  # Preserve probe visibility while the first account poll is failing.
+  publishNotReadyAddresses: true
   selector:
     app: jlp-hedge-bot
     app.kubernetes.io/name: jlp-hedge-bot

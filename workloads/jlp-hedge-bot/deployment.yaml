@@ -7,7 +7,8 @@ metadata:
     app.kubernetes.io/name: jlp-hedge-bot
     app.kubernetes.io/part-of: jlp-hedge-bot
 spec:
-  replicas: 1
+  # Deployment hold. Replace the image digest and validate public identities before starting PAPER.
+  replicas: 0
   revisionHistoryLimit: 3
   strategy:
     type: Recreate
@@ -27,6 +28,8 @@ spec:
       imagePullSecrets:
         - name: ghcr-pull-secret
       automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 100
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -39,10 +42,8 @@ spec:
         - name: init-state-dir
           image: ghcr.io/web3-frozen/jlp-hedge-bot
           imagePullPolicy: IfNotPresent
-          command:
-            - node
-            - -e
-            - "const fs = require('node:fs'); fs.mkdirSync('/var/lib/jlp-hedge-bot/state', { recursive: true, mode: 0o700 }); fs.chmodSync('/var/lib/jlp-hedge-bot/state', 0o700);"
+          command: ["node"]
+          args: ["dist/cli.js", "init-paper-volume"]
           resources:
             requests:
               cpu: 25m
@@ -74,9 +75,18 @@ spec:
           envFrom:
             - configMapRef:
                 name: jlp-hedge-bot-config
-            - secretRef:
-                name: jlp-hedge-bot-telegram
-                optional: true
+          env:
+            - name: SOLANA_WALLET_ADDRESS
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-watch-addresses
+                  key: SOLANA_WALLET_ADDRESS
+            - name: HL_MASTER_ADDRESS
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-watch-addresses
+                  key: HL_MASTER_ADDRESS
+
           resources:
             requests:
               cpu: 50m
@@ -99,7 +109,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /monitorz
               port: http
             initialDelaySeconds: 10
             periodSeconds: 15
@@ -108,20 +118,12 @@ spec:
           volumeMounts:
             - name: state
               mountPath: /var/lib/jlp-hedge-bot
-            - name: secrets
-              mountPath: /var/run/jlp-secrets
-              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: state
           persistentVolumeClaim:
             claimName: jlp-hedge-bot-state
-        - name: secrets
-          secret:
-            secretName: jlp-hedge-bot-secrets
-            defaultMode: 0440
-            optional: true
         - name: tmp
           emptyDir:
             sizeLimit: 32Mi

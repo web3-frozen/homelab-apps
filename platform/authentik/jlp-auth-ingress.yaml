@@ -21,7 +21,7 @@ spec:
     - web
   routes:
     - kind: Rule
-      match: Host(`jlp.dummysui.monster`) && PathPrefix(`/outpost.goauthentik.io/`)
+      match: Host(`jlp.dummysui.monster`) && Header(`X-Forwarded-Proto`, `https`) && Header(`CF-Connecting-IP`, `221.124.77.37`) && PathPrefix(`/outpost.goauthentik.io/`)
       priority: 100
       middlewares:
         - name: jlp-auth-ip-allowlist

@@ -1,37 +1,28 @@
-# JLP Hedge Bot (`jlp-hedge-bot`)
+# Restricted JLP monitoring
 
-Automated 1.7x JLP delta-neutral carry daemon combining **Jupiter Lend Vault #8 (`JLP/USDC`)** on Solana with **Hyperliquid perpetual shorts (`SOL`, `ETH`, `BTC`)**, real-time risk guardrails, Telegram alerts, and an Authentik-protected web dashboard.
+The PAPER monitor watches one Solana wallet and one Hyperliquid account. The application cannot sign, send transactions or switch into LIVE through the dashboard. The operator can adjust the validated strategy parameters and pause or resume observation-driven planning. The two automation flags remain disabled. PAPER and LIVE use different account-scoped state directories.
 
-Argo CD auto-discovers this workload from `workloads/jlp-hedge-bot` and deploys the private GHCR image (`ghcr.io/web3-frozen/jlp-hedge-bot`) pinned by immutable digest in `kustomization.yaml`.
+## Deployment and rollback
 
-## Real-time Dashboard & Control Plane (`https://jlp.dummysui.monster`)
+1. Install the protected policy on the target branch with zero replicas, controls disabled, and neither JLP ingress included. Keep this policy separate from the activation change. The retired digest is never runnable.
+2. Review the existing private package grants and the protected JLP tag. Check the build run, its SBOM and provenance, source revision, non-root runtime, private pull and anonymous denial. The repository variable `JLP_APPROVED_PAPER_RELEASE` must match `ghcr.io/web3-frozen/jlp-hedge-bot@sha256:<digest> <source-sha> <run-id>/<attempt>` exactly. Set it only for a verified release. Protect the workflow and approver access separately.
+3. Render the profiles below before applying. For activation, pin both containers to the same approved digest, record the source and build on the pod template, set one replica with `Recreate`, enable controls and include both JLP ingresses. Verify the application and outpost deny unlisted clients. Expose the Cloudflare hostname only for the restricted profile. Never open a direct service or widen the allowlist to debug access.
+4. To suspend, disable the JLP edge route, remove both ingress entries, turn off controls and return to zero replicas. Preserve the volume, journal and STOP state. A policy change also requires zero replicas. Review a replacement image and update its separate approval before restarting.
 
-- **Defense-in-depth access control**:
-  1. Traefik IP Allowlist (`221.124.77.37/32`) on both the app route and `/outpost.goauthentik.io/`.
-  2. Authentik SSO `ForwardAuth` (`jlp-forward` proxy provider in `platform/authentik/authentik-blueprints.yaml`).
-  3. Port isolation: unauthenticated probes & Prometheus `/metrics` live on port `8080` (reachable only from `monitoring` namespace), while the admin UI & `/api/*` live on port `8081` (reachable only from `kube-system/traefik`) and require `X-authentik-username`, `Origin: https://jlp.dummysui.monster`, and `X-Requested-With: jlp-dashboard`.
-- **Risk guardrails & priority engine**:
-  1. **Priority 1 (`EMERGENCY_HL_TRIM`)**: reduceOnly short trim if Hyperliquid leverage >= `3.5x` or min liquidation distance <= `22%`.
-  2. **Priority 2 (`EMERGENCY_SOL_DELEVERAGE`)**: chunked safe JLP withdraw + USDC repay staying below `CF - 5%` (`80%`) if Vault #8 LTV >= `65%` (liquidation threshold `90%`).
-  3. **Priority 3 (`REBALANCE_HL_DELTA`)**: maintains OI-adjusted `SOL/ETH/BTC` perp shorts within `±4%` drift band (`$15` minimum order).
-  4. **Priority 4 (`REBALANCE_SOL_LEVERAGE`)**: keeps JLP leverage in `[1.45x, 1.95x]` around `1.7x`, capped by Hyperliquid margin headroom.
+The watcher ExternalSecret asks the Infisical provider for exactly two public JSON properties. Its v2 template has replace-only output. Invalid data fails rendering. The daemon additionally validates both public addresses. If the source changes, verify the new pair independently and roll the pod deliberately, as environment variables do not hot-reload. The dedicated image pull secret stays with kubelet. Keep signing and Telegram secrets out of this workload.
 
-## Required Infisical Secrets (`homelab` / `prod` / `/`)
+The same single IP is required at both routes, including the Authentik callback. The proxy strips identity headers before forward auth and the application checks the origin, host, verified user, group and application slug. Only `akadmin` is assigned to `jlp-operators`. The named operator must still authenticate. Headless checks cannot certify a real authenticated session.
 
-- **Shared existing keys (reused)**:
-  - `BTC_TQQQ_GHCR_READ_TOKEN` → `ghcr-pull-secret`
-  - `INFRA_TELEGRAM_BOT_TOKEN` & `INFRA_TELEGRAM_BOT_CHAT_ID` → `jlp-hedge-bot-telegram`
-- **Dedicated strategy wallet encrypted keystores** (`keystore-external-secret.yaml` → `jlp-hedge-bot-secrets`, mounted read-only `0440`, optional in Paper mode):
-  - `JLP_SOLANA_KEYSTORE_JSON`: scrypt + AES-256-GCM encrypted Solana keystore (`node dist/cli.js import-solana` or `init-solana`)
-  - `JLP_SOLANA_KEYSTORE_PASSPHRASE`: passphrase for the Solana keystore (>=12 chars)
-  - `JLP_HL_KEYSTORE_JSON`: scrypt + AES-256-GCM encrypted **dedicated Hyperliquid strategy EVM wallet** keystore (`node dist/cli.js import-hl` or `init-hl`, no 180-day API expiry)
-  - `JLP_HL_KEYSTORE_PASSPHRASE`: passphrase for the Hyperliquid EVM keystore (>=12 chars)
+## Checks
 
-> **Security**: Use dedicated, isolated hot wallets created exclusively for this strategy. Never import a personal or hardware main wallet.
+From the repository root, render to a fresh directory and run the guard with the release approval provided by the trusted environment.
 
-## Default Safe Mode (`LIVE_ENABLED=false`) & Cutover
+```sh
+work=$(mktemp -d)
+kubectl kustomize workloads/jlp-hedge-bot > "$work/paper.yaml"
+kubectl kustomize platform/authentik > "$work/auth.yaml"
+python3 scripts/check_jlp_paper.py "$work/paper.yaml" "$work/auth.yaml" workloads/jlp-hedge-bot/ingress.yaml
+PYTHONPATH=scripts python3 -m pytest -q tests/test_jlp_paper.py
+```
 
-1. Deploy in `LIVE_ENABLED: "false"` (Paper/Monitor mode) and confirm `https://jlp.dummysui.monster` loads via Authentik SSO.
-2. Add the four `JLP_*` keys in Infisical and verify ExternalSecret `jlp-hedge-bot-secrets` syncs cleanly.
-3. Fill `SOLANA_WALLET_ADDRESS` and `HL_MASTER_ADDRESS` in `configmap.yaml` and confirm Paper telemetry displays your real positions.
-4. Flip `LIVE_ENABLED: "true"` (and `AUTO_OPEN: "true"` only if you want automated initial 1.7x loop entry) via PR.
+Prometheus alone can scrape port 8080. `/healthz` reports process liveness, `/monitorz` reports recent PAPER cycles even when an account is unavailable, and `/readyz` separately reports whether an account evaluation is fresh. A successful monitoring check does not imply the wallet is funded or execution is ready. Inspect the account, pending-order, transaction, STOP and stale-data alerts independently. Production trade enablement requires a separate deployment and explicit authorization.

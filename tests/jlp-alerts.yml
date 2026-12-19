@@ -1,0 +1,134 @@
+# Extract the spec of prometheusrules.yaml into a temporary rules.yml alongside this file.
+rule_files:
+  - rules.yml
+evaluation_interval: 30s
+tests:
+  - name: First poll failed while pod is reachable
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_last_poll_timestamp_seconds{namespace="jlp-hedge-bot"}'
+        values: '0x8'
+      - series: 'jlp_bot_account_ok{namespace="jlp-hedge-bot"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JlpHedgeBotPollStale
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: JLP account monitoring has no recent successful observation
+              description: Includes failures before the first observation and while trading is paused.
+      - eval_time: 3m
+        alertname: JlpAccountUnavailable
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: JLP balances or market checks are unavailable
+              description: Treat account health as unknown. Inspect source status and both public identity references.
+  - name: Deliberate zero replicas hold
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{namespace="jlp-hedge-bot",deployment="jlp-hedge-bot"}'
+        values: '0x14'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: JlpHedgeBotDown
+        exp_alerts: []
+  - name: Missing metrics when deployment ought to be running
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{namespace="jlp-hedge-bot",deployment="jlp-hedge-bot"}'
+        values: '1x14'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: JlpHedgeBotDown
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, deployment: jlp-hedge-bot, severity: warning}
+            exp_annotations:
+              summary: JLP hedge bot metrics target is unreachable
+              description: Prometheus cannot scrape jlp-hedge-bot in namespace jlp-hedge-bot for 5 minutes.
+  - name: Pending order and failed first Telegram delivery
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_pending{namespace="jlp-hedge-bot"}'
+        values: '1x6'
+      - series: 'jlp_bot_notification_failures_total{namespace="jlp-hedge-bot"}'
+        values: '1x6'
+      - series: 'jlp_bot_last_notification_timestamp_seconds{namespace="jlp-hedge-bot"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JlpPendingAction
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: JLP execution or recovery needs attention
+              description: Inspect receipts and remaining exposure before any manual action. Do not resend a pending transaction.
+      - eval_time: 3m
+        alertname: JlpNotificationFailure
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: warning}
+            exp_annotations:
+              summary: JLP Telegram alerts are unconfigured or failed
+              description: Check independent monitoring and notification delivery.
+  - name: Monitor with no signing or messaging capability
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot"}'
+        values: '0x8'
+      - series: 'jlp_bot_monitor_ready{namespace="jlp-hedge-bot"}'
+        values: '0x8'
+      - series: 'jlp_bot_notifier_configured{namespace="jlp-hedge-bot"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JlpNotificationFailure
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: JlpPaperMonitorStalled
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: JLP PAPER monitor has stopped updating
+              description: Inspect the monitor loop, storage and probe health.
+  - name: Live trading without required notifier
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot"}'
+        values: '1x8'
+      - series: 'jlp_bot_notifier_configured{namespace="jlp-hedge-bot"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JlpNotificationFailure
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: warning}
+            exp_annotations:
+              summary: JLP Telegram alerts are unconfigured or failed
+              description: Check independent monitoring and notification delivery.
+  - name: A live short reports the distance, never its USD notional
+    interval: 30s
+    input_series:
+      - series: 'jlp_hl_gross_short_usd{namespace="jlp-hedge-bot"}'
+        values: '1234x8'
+      - series: 'jlp_hl_min_liq_distance_pct{namespace="jlp-hedge-bot"}'
+        values: '22x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JlpHyperliquidLowLiqDistance
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: "Hyperliquid perp minimum liquidation distance <= 25%"
+              description: "Minimum perp liquidation distance dropped to 22.00%. Review actual margin and pending orders. PAPER cannot trim."
+  - name: An empty hedge has no liquidation distance alert
+    interval: 30s
+    input_series:
+      - series: 'jlp_hl_gross_short_usd{namespace="jlp-hedge-bot"}'
+        values: '0x8'
+      - series: 'jlp_hl_min_liq_distance_pct{namespace="jlp-hedge-bot"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JlpHyperliquidLowLiqDistance
+        exp_alerts: []
