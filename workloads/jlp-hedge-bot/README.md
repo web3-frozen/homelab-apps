@@ -21,14 +21,17 @@ Argo CD auto-discovers this workload from `workloads/jlp-hedge-bot` and deploys 
 - **Shared existing keys (reused)**:
   - `BTC_TQQQ_GHCR_READ_TOKEN` → `ghcr-pull-secret`
   - `INFRA_TELEGRAM_BOT_TOKEN` & `INFRA_TELEGRAM_BOT_CHAT_ID` → `jlp-hedge-bot-telegram`
-- **Dedicated wallet & API agent keys** (`keystore-external-secret.yaml` → `jlp-hedge-bot-secrets`, mounted read-only `0440`, optional in Paper mode):
-  - `JLP_SOLANA_KEYSTORE_JSON`: scrypt + AES-256-GCM encrypted Solana keystore generated via `node dist/cli.js import-solana`
+- **Dedicated strategy wallet encrypted keystores** (`keystore-external-secret.yaml` → `jlp-hedge-bot-secrets`, mounted read-only `0440`, optional in Paper mode):
+  - `JLP_SOLANA_KEYSTORE_JSON`: scrypt + AES-256-GCM encrypted Solana keystore (`node dist/cli.js import-solana` or `init-solana`)
   - `JLP_SOLANA_KEYSTORE_PASSPHRASE`: passphrase for the Solana keystore (>=12 chars)
-  - `JLP_HL_AGENT_PRIVATE_KEY`: Hyperliquid **non-withdrawing API Wallet (Agent)** private key (`0x...`, must differ from `HL_MASTER_ADDRESS`)
+  - `JLP_HL_KEYSTORE_JSON`: scrypt + AES-256-GCM encrypted **dedicated Hyperliquid strategy EVM wallet** keystore (`node dist/cli.js import-hl` or `init-hl`, no 180-day API expiry)
+  - `JLP_HL_KEYSTORE_PASSPHRASE`: passphrase for the Hyperliquid EVM keystore (>=12 chars)
+
+> **Security**: Use dedicated, isolated hot wallets created exclusively for this strategy. Never import a personal or hardware main wallet.
 
 ## Default Safe Mode (`LIVE_ENABLED=false`) & Cutover
 
 1. Deploy in `LIVE_ENABLED: "false"` (Paper/Monitor mode) and confirm `https://jlp.dummysui.monster` loads via Authentik SSO.
-2. Fill `SOLANA_WALLET_ADDRESS` and `HL_MASTER_ADDRESS` in `configmap.yaml` to monitor live Vault #8 and Hyperliquid positions.
-3. Add the three `JLP_*` keys in Infisical and verify ExternalSecret `jlp-hedge-bot-secrets` syncs cleanly.
+2. Add the four `JLP_*` keys in Infisical and verify ExternalSecret `jlp-hedge-bot-secrets` syncs cleanly.
+3. Fill `SOLANA_WALLET_ADDRESS` and `HL_MASTER_ADDRESS` in `configmap.yaml` and confirm Paper telemetry displays your real positions.
 4. Flip `LIVE_ENABLED: "true"` (and `AUTO_OPEN: "true"` only if you want automated initial 1.7x loop entry) via PR.

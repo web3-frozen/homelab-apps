@@ -9,17 +9,20 @@ metadata:
 data:
   # Safe default: Paper / live on-chain monitoring + Telegram alerts only.
   # Flip to "true" ONLY after:
-  # 1) Filling SOLANA_WALLET_ADDRESS and HL_MASTER_ADDRESS below
-  # 2) Provisioning JLP_SOLANA_KEYSTORE_JSON, JLP_SOLANA_KEYSTORE_PASSPHRASE,
-  #    and JLP_HL_AGENT_PRIVATE_KEY in Infisical
+  # 1) Provisioning JLP_SOLANA_KEYSTORE_JSON, JLP_SOLANA_KEYSTORE_PASSPHRASE,
+  #    JLP_HL_KEYSTORE_JSON, and JLP_HL_KEYSTORE_PASSPHRASE in Infisical
+  # 2) Filling SOLANA_WALLET_ADDRESS and HL_MASTER_ADDRESS below
   # 3) Verifying Paper telemetry on https://jlp.dummysui.monster
   LIVE_ENABLED: "false"
 
-  # Set these public addresses to monitor your real Jupiter Lend Vault #8
-  # and Hyperliquid perp positions even while LIVE_ENABLED="false".
-  # Both are required before enabling LIVE_ENABLED="true".
+  # Set these public addresses explicitly before enabling LIVE_ENABLED="true".
+  # In PAPER mode, if left blank and the encrypted keystores are synced, the
+  # daemon reads only their public addresses (never decrypting passphrases).
   SOLANA_WALLET_ADDRESS: ""
   HL_MASTER_ADDRESS: ""
+
+  # Dedicated strategy EVM wallet mode (encrypted keystore, no 180-day HL API expiry).
+  HL_ALLOW_MASTER_KEY: "true"
 
   # 1.7x JLP loop (Jupiter Lend Vault #8 JLP/USDC) + Hyperliquid Delta Hedge
   TARGET_LEVERAGE: "1.7"
@@ -45,11 +48,12 @@ data:
   MAX_SINGLE_TRADE_USD: "15000"
   MIN_ACTION_COOLDOWN_SEC: "90"
 
-  # Durable state on Longhorn PVC and read-only mounted secret paths
+  # Durable state on Longhorn PVC and read-only mounted encrypted keystore paths
   STATE_DIR: "/var/lib/jlp-hedge-bot/state"
   SOLANA_KEYSTORE_FILE: "/var/run/jlp-secrets/solana-keystore.json"
   SOLANA_PASSPHRASE_FILE: "/var/run/jlp-secrets/solana-passphrase"
-  HL_AGENT_KEY_FILE: "/var/run/jlp-secrets/hl-agent.key"
+  HL_KEYSTORE_FILE: "/var/run/jlp-secrets/hl-keystore.json"
+  HL_PASSPHRASE_FILE: "/var/run/jlp-secrets/hl-passphrase"
 
   # Observability (8080), isolated admin dashboard (8081), & Telegram alerts
   HTTP_PORT: "8080"

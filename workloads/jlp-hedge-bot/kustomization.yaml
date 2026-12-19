@@ -19,4 +19,4 @@ resources:
 images:
   - name: ghcr.io/web3-frozen/jlp-hedge-bot
     newName: ghcr.io/web3-frozen/jlp-hedge-bot
-    digest: sha256:817987a6dbac6bbcbab583d9171a641ef91ba1b2c131bf8e884d74f1d1dd5c53
+    digest: sha256:68ea0979823ee570d76bba1e8d962faf1d39012e41a15d28220d0cfc11916476
