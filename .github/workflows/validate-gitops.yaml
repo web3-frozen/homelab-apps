@@ -58,6 +58,14 @@ jobs:
       - name: Install validator dependencies
         run: python -m pip install --disable-pip-version-check PyYAML==6.0.3
 
+      - name: Verify the isolated JLP PAPER profile
+        env:
+          JLP_APPROVED_PAPER_RELEASE: ${{ vars.JLP_APPROVED_PAPER_RELEASE }}
+        run: |
+          kubectl kustomize workloads/jlp-hedge-bot > "$RUNNER_TEMP/jlp-render.yaml"
+          kubectl kustomize platform/authentik > "$RUNNER_TEMP/jlp-auth.yaml"
+          python scripts/check_jlp_paper.py "$RUNNER_TEMP/jlp-render.yaml" "$RUNNER_TEMP/jlp-auth.yaml" workloads/jlp-hedge-bot/ingress.yaml
+
       - name: Lint GitHub Actions workflows
         run: |
           curl -fsSLO \

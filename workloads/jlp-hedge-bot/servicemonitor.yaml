@@ -1,0 +1,16 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: jlp-hedge-bot
+  labels:
+    app: jlp-hedge-bot
+    app.kubernetes.io/part-of: jlp-hedge-bot
+spec:
+  selector:
+    matchLabels:
+      app: jlp-hedge-bot
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: jlp-hedge-bot
+
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - external-secret.yaml
+  - watch-external-secret.yaml
+  - deployment.yaml
+  - service.yaml
+  - network-policy.yaml
+  - servicemonitor.yaml
+  - prometheusrules.yaml
+
+# This profile is PAPER only. The original, unaccepted image is held
+# at zero replicas until a newly attested digest has passed the release gate.
+# Give settings changes an immutable name, so they roll the pod.
+configMapGenerator:
+  - name: jlp-hedge-bot-config
+    envs:
+      - paper.env
+    options:
+      immutable: true
+      labels:
+        app: jlp-hedge-bot
+        app.kubernetes.io/name: jlp-hedge-bot
+        app.kubernetes.io/part-of: jlp-hedge-bot
+
+images:
+  - name: ghcr.io/web3-frozen/jlp-hedge-bot
+    newName: ghcr.io/web3-frozen/jlp-hedge-bot
+    digest: sha256:68ea0979823ee570d76bba1e8d962faf1d39012e41a15d28220d0cfc11916476
