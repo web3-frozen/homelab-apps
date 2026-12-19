@@ -7,8 +7,8 @@ metadata:
     app.kubernetes.io/name: jlp-hedge-bot
     app.kubernetes.io/part-of: jlp-hedge-bot
 spec:
-  # Deployment hold. Replace the image digest and validate public identities before starting PAPER.
-  replicas: 0
+  # A single PAPER observer with one account-scoped SQLite writer.
+  replicas: 1
   revisionHistoryLimit: 3
   strategy:
     type: Recreate
@@ -24,6 +24,8 @@ spec:
         app.kubernetes.io/part-of: jlp-hedge-bot
       annotations:
         linkerd.io/inject: disabled
+        jlp.dummysui.monster/revision: "b4bcfa711d7c398138f839b3b2636a5e047c1fc5"
+        jlp.dummysui.monster/build: "50495329375/1"
     spec:
       imagePullSecrets:
         - name: ghcr-pull-secret

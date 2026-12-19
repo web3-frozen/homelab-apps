@@ -9,12 +9,12 @@ resources:
   - watch-external-secret.yaml
   - deployment.yaml
   - service.yaml
+  - ingress.yaml
   - network-policy.yaml
   - servicemonitor.yaml
   - prometheusrules.yaml
 
-# This profile is PAPER only. The original, unaccepted image is held
-# at zero replicas until a newly attested digest has passed the release gate.
+# PAPER only. Both containers use the approved private OCI index.
 # Give settings changes an immutable name, so they roll the pod.
 configMapGenerator:
   - name: jlp-hedge-bot-config
@@ -30,4 +30,4 @@ configMapGenerator:
 images:
   - name: ghcr.io/web3-frozen/jlp-hedge-bot
     newName: ghcr.io/web3-frozen/jlp-hedge-bot
-    digest: sha256:68ea0979823ee570d76bba1e8d962faf1d39012e41a15d28220d0cfc11916476
+    digest: sha256:e17c33e0d2ac607728d2a88b509227c8e382783f4afe4e2eac8b0e3d33c4e5dc
