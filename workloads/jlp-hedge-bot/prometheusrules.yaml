@@ -1,0 +1,79 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: jlp-hedge-bot-alerts
+  labels:
+    app.kubernetes.io/part-of: jlp-hedge-bot
+spec:
+  groups:
+    - name: jlp-hedge-bot.rules
+      rules:
+        - alert: JlpHedgeBotDown
+          expr: absent(up{namespace="jlp-hedge-bot",job="jlp-hedge-bot"}) or (up{namespace="jlp-hedge-bot",job="jlp-hedge-bot"} == 0)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "JLP hedge bot metrics target is unreachable"
+            description: "Prometheus cannot scrape jlp-hedge-bot in namespace jlp-hedge-bot for 5 minutes."
+
+        - alert: JlpHedgeBotHalted
+          expr: jlp_bot_halted{namespace="jlp-hedge-bot"} == 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "JLP hedge bot entered halted or paused state"
+            description: "jlp-hedge-bot halted or paused to prevent unsafe execution. Inspect dashboard and logs before resuming."
+
+        - alert: JlpHedgeBotPollStale
+          expr: |
+            (time() - jlp_bot_last_poll_timestamp_seconds{namespace="jlp-hedge-bot"}) > 300
+            and jlp_bot_last_poll_timestamp_seconds{namespace="jlp-hedge-bot"} > 0
+            and jlp_bot_halted{namespace="jlp-hedge-bot"} == 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "JLP hedge bot polling is stale"
+            description: "No successful Solana/Jupiter/Hyperliquid poll for over 5 minutes ({{ $value | humanizeDuration }})."
+
+        - alert: JlpVaultHighLtv
+          expr: jlp_vault_ltv_pct{namespace="jlp-hedge-bot"} >= 60
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Jupiter Lend Vault #8 LTV >= 60%"
+            description: "Solana JLP/USDC Vault #8 LTV reached {{ $value | printf \"%.2f\" }}% (emergency auto-deleverage at 65%, liquidation threshold 90%)."
+
+        - alert: JlpHyperliquidHighLeverage
+          expr: jlp_hl_leverage{namespace="jlp-hedge-bot"} >= 3.0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Hyperliquid hedge margin leverage >= 3.0x"
+            description: "Hyperliquid effective short leverage reached {{ $value | printf \"%.2f\" }}x (emergency reduceOnly trim at 3.5x)."
+
+        - alert: JlpHyperliquidLowLiqDistance
+          expr: |
+            jlp_hl_gross_short_usd{namespace="jlp-hedge-bot"} > 0
+            and jlp_hl_min_liq_distance_pct{namespace="jlp-hedge-bot"} <= 25
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Hyperliquid perp minimum liquidation distance <= 25%"
+            description: "Minimum perp liquidation distance dropped to {{ $value | printf \"%.2f\" }}%. Add USDC margin or verify reduceOnly trim."
+
+        - alert: JlpLowSolGasBalance
+          expr: |
+            jlp_sol_gas_balance{namespace="jlp-hedge-bot"} < 0.03
+            and jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "JLP hedge bot Solana SOL gas reserve below 0.03 SOL"
+            description: "Wallet SOL balance is {{ $value | printf \"%.4f\" }} SOL. Top up SOL so emergency deleveraging never fails."

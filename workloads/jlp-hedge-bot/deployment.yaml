@@ -1,0 +1,127 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jlp-hedge-bot
+  labels:
+    app: jlp-hedge-bot
+    app.kubernetes.io/name: jlp-hedge-bot
+    app.kubernetes.io/part-of: jlp-hedge-bot
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: jlp-hedge-bot
+      app.kubernetes.io/name: jlp-hedge-bot
+  template:
+    metadata:
+      labels:
+        app: jlp-hedge-bot
+        app.kubernetes.io/name: jlp-hedge-bot
+        app.kubernetes.io/part-of: jlp-hedge-bot
+      annotations:
+        linkerd.io/inject: disabled
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init-state-dir
+          image: ghcr.io/web3-frozen/jlp-hedge-bot
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - -e
+            - "const fs = require('node:fs'); fs.mkdirSync('/var/lib/jlp-hedge-bot/state', { recursive: true, mode: 0o700 }); fs.chmodSync('/var/lib/jlp-hedge-bot/state', 0o700);"
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/jlp-hedge-bot
+      containers:
+        - name: jlp-hedge-bot
+          image: ghcr.io/web3-frozen/jlp-hedge-bot
+          imagePullPolicy: IfNotPresent
+          command: ["node"]
+          args: ["dist/cli.js", "daemon"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 8081
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: jlp-hedge-bot-config
+            - secretRef:
+                name: jlp-hedge-bot-telegram
+                optional: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/jlp-hedge-bot
+            - name: secrets
+              mountPath: /var/run/jlp-secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: jlp-hedge-bot-state
+        - name: secrets
+          secret:
+            secretName: jlp-hedge-bot-secrets
+            defaultMode: 0440
+            optional: true
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi

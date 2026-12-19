@@ -192,6 +192,30 @@ data:
           meta_publisher: Homelab
           open_in_new_tab: true
 
+      - model: authentik_providers_proxy.proxyprovider
+        id: jlp-forward-provider
+        identifiers:
+          name: jlp-forward
+        attrs:
+          authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          external_host: https://jlp.dummysui.monster
+          mode: forward_single
+          intercept_header_auth: true
+
+      - model: authentik_core.application
+        id: jlp-application
+        identifiers:
+          slug: jlp-hedge-bot
+        attrs:
+          name: JLP Hedge Bot
+          provider: !KeyOf jlp-forward-provider
+          meta_launch_url: https://jlp.dummysui.monster/
+          meta_description: Real-time 1.7x JLP loop and Hyperliquid delta-hedge dashboard
+          meta_publisher: Homelab
+          open_in_new_tab: true
+
       - model: authentik_outposts.outpost
         id: embedded-outpost
         identifiers:
@@ -200,3 +224,4 @@ data:
           providers:
             - !KeyOf infisical-forward-provider
             - !KeyOf aero-forward-provider
+            - !KeyOf jlp-forward-provider

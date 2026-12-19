@@ -1,0 +1,64 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jlp-hedge-bot-config
+  labels:
+    app: jlp-hedge-bot
+    app.kubernetes.io/name: jlp-hedge-bot
+    app.kubernetes.io/part-of: jlp-hedge-bot
+data:
+  # Safe default: Paper / live on-chain monitoring + Telegram alerts only.
+  # Flip to "true" ONLY after:
+  # 1) Provisioning JLP_SOLANA_KEYSTORE_JSON, JLP_SOLANA_KEYSTORE_PASSPHRASE,
+  #    JLP_HL_KEYSTORE_JSON, and JLP_HL_KEYSTORE_PASSPHRASE in Infisical
+  # 2) Filling SOLANA_WALLET_ADDRESS and HL_MASTER_ADDRESS below
+  # 3) Verifying Paper telemetry on https://jlp.dummysui.monster
+  LIVE_ENABLED: "false"
+
+  # Set these public addresses explicitly before enabling LIVE_ENABLED="true".
+  # In PAPER mode, if left blank and the encrypted keystores are synced, the
+  # daemon reads only their public addresses (never decrypting passphrases).
+  SOLANA_WALLET_ADDRESS: ""
+  HL_MASTER_ADDRESS: ""
+
+  # Dedicated strategy EVM wallet mode (encrypted keystore, no 180-day HL API expiry).
+  HL_ALLOW_MASTER_KEY: "true"
+
+  # 1.7x JLP loop (Jupiter Lend Vault #8 JLP/USDC) + Hyperliquid Delta Hedge
+  TARGET_LEVERAGE: "1.7"
+  MIN_LEVERAGE: "1.45"
+  MAX_LEVERAGE: "1.95"
+  EMERGENCY_LTV_PCT: "65"
+  WARN_LTV_PCT: "55"
+  TARGET_HL_LEVERAGE: "2.2"
+  WARN_HL_LEVERAGE: "3.0"
+  MAX_HL_LEVERAGE: "3.5"
+  WARN_HL_LIQ_DIST_PCT: "30"
+  MIN_HL_LIQ_DIST_PCT: "22"
+  DELTA_DRIFT_PCT: "4"
+  MIN_REBALANCE_USD: "15"
+  DELTA_MODE: "oi-adjusted"
+  MAX_BORROW_APR_PCT: "25"
+  AUTO_OPEN: "false"
+  AUTO_LOOP_REBALANCE: "true"
+
+  # Execution safety budgets (live mode)
+  MAX_DAILY_TRADES: "24"
+  MAX_DAILY_TURNOVER_USD: "50000"
+  MAX_SINGLE_TRADE_USD: "15000"
+  MIN_ACTION_COOLDOWN_SEC: "90"
+
+  # Durable state on Longhorn PVC and read-only mounted encrypted keystore paths
+  STATE_DIR: "/var/lib/jlp-hedge-bot/state"
+  SOLANA_KEYSTORE_FILE: "/var/run/jlp-secrets/solana-keystore.json"
+  SOLANA_PASSPHRASE_FILE: "/var/run/jlp-secrets/solana-passphrase"
+  HL_KEYSTORE_FILE: "/var/run/jlp-secrets/hl-keystore.json"
+  HL_PASSPHRASE_FILE: "/var/run/jlp-secrets/hl-passphrase"
+
+  # Observability (8080), isolated admin dashboard (8081), & Telegram alerts
+  HTTP_PORT: "8080"
+  ADMIN_PORT: "8081"
+  ADMIN_ALLOWED_ORIGIN: "https://jlp.dummysui.monster"
+  ADMIN_REQUIRE_AUTH: "true"
+  POLL_INTERVAL_SEC: "30"
+  DAILY_DIGEST_HOUR_HKT: "9"

@@ -1,0 +1,30 @@
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: jlp-auth-ip-allowlist
+  namespace: authentik
+spec:
+  ipAllowList:
+    sourceRange:
+      - 221.124.77.37/32
+    ipStrategy:
+      depth: 1
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: jlp-auth
+  namespace: authentik
+spec:
+  entryPoints:
+    - web
+  routes:
+    - kind: Rule
+      match: Host(`jlp.dummysui.monster`) && PathPrefix(`/outpost.goauthentik.io/`)
+      priority: 100
+      middlewares:
+        - name: jlp-auth-ip-allowlist
+      services:
+        - name: authentik-server
+          port: 80
