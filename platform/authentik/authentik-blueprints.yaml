@@ -168,6 +168,74 @@ data:
           meta_publisher: Homelab
           open_in_new_tab: true
 
+      - model: authentik_providers_proxy.proxyprovider
+        id: aero-forward-provider
+        identifiers:
+          name: aero-forward
+        attrs:
+          authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          external_host: https://aero.dummysui.monster
+          mode: forward_single
+          intercept_header_auth: true
+
+      - model: authentik_core.application
+        id: aero-application
+        identifiers:
+          slug: aero-lp-bot
+        attrs:
+          name: Aero LP Bot
+          provider: !KeyOf aero-forward-provider
+          meta_launch_url: https://aero.dummysui.monster/
+          meta_description: Real-time Aero USDC/USDT LP monitor and parameter dashboard
+          meta_publisher: Homelab
+          open_in_new_tab: true
+
+      # Only the existing operator is enrolled for the JLP dashboard.
+      - model: authentik_core.group
+        id: jlp-operators
+        identifiers:
+          name: jlp-operators
+        attrs:
+          users:
+            - !Find [authentik_core.user, [username, akadmin]]
+
+      - model: authentik_providers_proxy.proxyprovider
+        id: jlp-forward-provider
+        identifiers:
+          name: jlp-forward
+        attrs:
+          authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          external_host: https://jlp.dummysui.monster
+          mode: forward_single
+          intercept_header_auth: false
+
+      - model: authentik_core.application
+        id: jlp-application
+        identifiers:
+          slug: jlp-hedge-bot
+        attrs:
+          name: JLP Hedge Bot
+          provider: !KeyOf jlp-forward-provider
+          policy_engine_mode: all
+          meta_launch_url: https://jlp.dummysui.monster/
+          meta_description: Real-time 1.7x JLP loop and Hyperliquid delta-hedge dashboard
+          meta_publisher: Homelab
+          open_in_new_tab: true
+
+      - model: authentik_policies.policybinding
+        identifiers:
+          target: !KeyOf jlp-application
+          group: !KeyOf jlp-operators
+          order: 10
+        attrs:
+          enabled: true
+          timeout: 10
+          failure_result: false
+
       - model: authentik_outposts.outpost
         id: embedded-outpost
         identifiers:
@@ -175,3 +243,5 @@ data:
         attrs:
           providers:
             - !KeyOf infisical-forward-provider
+            - !KeyOf aero-forward-provider
+            - !KeyOf jlp-forward-provider

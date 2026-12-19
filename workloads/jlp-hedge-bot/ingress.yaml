@@ -1,0 +1,90 @@
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: jlp-ip-allowlist
+  labels:
+    app: jlp-hedge-bot
+    app.kubernetes.io/name: jlp-hedge-bot
+    app.kubernetes.io/part-of: jlp-hedge-bot
+spec:
+  ipAllowList:
+    sourceRange:
+      - 221.124.77.37/32
+    ipStrategy:
+      depth: 1
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: jlp-strip-identity
+spec:
+  headers:
+    customRequestHeaders:
+      Authorization: ""
+      X-authentik-username: ""
+      X-authentik-groups: ""
+      X-authentik-meta-app: ""
+      # Discard forwarded data after the source check. Pin the verified public origin.
+      Forwarded: ""
+      X-Forwarded-For: ""
+      X-Forwarded-Uri: ""
+      X-Forwarded-Method: ""
+      X-Forwarded-Prefix: ""
+      X-Forwarded-Server: ""
+      X-Forwarded-Scheme: ""
+      X-Forwarded-Tls-Client-Cert: ""
+      X-Forwarded-Tls-Client-Cert-Info: ""
+      X-Real-Ip: ""
+      X-Scheme: ""
+      X-Original-Url: ""
+      X-Forwarded-Host: "jlp.dummysui.monster"
+      X-Forwarded-Proto: "https"
+      X-Forwarded-Port: "443"
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: jlp-forward-auth
+  labels:
+    app: jlp-hedge-bot
+    app.kubernetes.io/name: jlp-hedge-bot
+    app.kubernetes.io/part-of: jlp-hedge-bot
+spec:
+  forwardAuth:
+    address: http://authentik-server.authentik.svc.cluster.local/outpost.goauthentik.io/auth/traefik
+    # Traefik 3.8 also forwards its managed headers. The previous middleware sanitizes them.
+    trustForwardHeader: true
+    authRequestHeaders:
+      - Cookie
+      - Accept
+      - User-Agent
+      - X-Forwarded-Proto
+    maxResponseBodySize: 4194304
+    authResponseHeaders:
+      - X-authentik-username
+      - X-authentik-groups
+      - X-authentik-meta-app
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: jlp-hedge-bot
+  labels:
+    app: jlp-hedge-bot
+    app.kubernetes.io/name: jlp-hedge-bot
+    app.kubernetes.io/part-of: jlp-hedge-bot
+spec:
+  entryPoints:
+    - web
+  routes:
+    - kind: Rule
+      match: Host(`jlp.dummysui.monster`) && Header(`X-Forwarded-Proto`, `https`) && Header(`CF-Connecting-IP`, `221.124.77.37`)
+      priority: 10
+      middlewares:
+        - name: jlp-ip-allowlist
+        - name: jlp-strip-identity
+        - name: jlp-forward-auth
+      services:
+        - name: jlp-hedge-bot
+          port: 8081

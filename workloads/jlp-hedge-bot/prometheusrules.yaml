@@ -1,0 +1,129 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: jlp-hedge-bot-alerts
+  labels:
+    app.kubernetes.io/part-of: jlp-hedge-bot
+spec:
+  groups:
+    - name: jlp-hedge-bot.rules
+      rules:
+        - alert: JlpHedgeBotDown
+          expr: |
+            (kube_deployment_spec_replicas{namespace="jlp-hedge-bot",deployment="jlp-hedge-bot"} > 0)
+            unless on (namespace)
+            (up{namespace="jlp-hedge-bot",service="jlp-hedge-bot"} == 1)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "JLP hedge bot metrics target is unreachable"
+            description: "Prometheus cannot scrape jlp-hedge-bot in namespace jlp-hedge-bot for 5 minutes."
+
+        - alert: JlpHedgeBotHalted
+          expr: jlp_bot_halted{namespace="jlp-hedge-bot"} == 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "JLP hedge bot entered halted or paused state"
+            description: "jlp-hedge-bot halted or paused to prevent unsafe execution. Inspect dashboard and logs before resuming."
+
+        - alert: JlpHedgeBotPollStale
+          expr: |
+            (jlp_bot_last_poll_timestamp_seconds{namespace="jlp-hedge-bot"} == 0)
+            or
+            ((time() - jlp_bot_last_poll_timestamp_seconds{namespace="jlp-hedge-bot"})
+              > clamp_min(2 * jlp_bot_poll_interval_seconds{namespace="jlp-hedge-bot"}, 60))
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "JLP account monitoring has no recent successful observation"
+            description: "Includes failures before the first observation and while trading is paused."
+
+        - alert: JlpAccountUnavailable
+          expr: jlp_bot_account_ok{namespace="jlp-hedge-bot"} == 0
+          for: 90s
+          labels:
+            severity: critical
+          annotations:
+            summary: "JLP balances or market checks are unavailable"
+            description: "Treat account health as unknown. Inspect source status and both public identity references."
+
+        - alert: JlpPendingAction
+          expr: |
+            (jlp_bot_pending{namespace="jlp-hedge-bot"} > 0)
+            or (jlp_bot_recovering{namespace="jlp-hedge-bot"} == 1)
+            or (jlp_bot_action_fault{namespace="jlp-hedge-bot"} == 1)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "JLP execution or recovery needs attention"
+            description: "Inspect receipts and remaining exposure before any manual action. Do not resend a pending transaction."
+
+        - alert: JlpPaperMonitorStalled
+          expr: |
+            (jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 0)
+            and (jlp_bot_monitor_ready{namespace="jlp-hedge-bot"} == 0)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "JLP PAPER monitor has stopped updating"
+            description: "Inspect the monitor loop, storage and probe health."
+
+        - alert: JlpNotificationFailure
+          expr: |
+            ((jlp_bot_notifier_configured{namespace="jlp-hedge-bot"} == 0)
+              and (jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1))
+            or (increase(jlp_bot_notification_failures_total{namespace="jlp-hedge-bot"}[15m]) > 0)
+            or ((jlp_bot_notification_failures_total{namespace="jlp-hedge-bot"} > 0)
+                and (jlp_bot_last_notification_timestamp_seconds{namespace="jlp-hedge-bot"} == 0))
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "JLP Telegram alerts are unconfigured or failed"
+            description: "Check independent monitoring and notification delivery."
+
+        - alert: JlpVaultHighLtv
+          expr: jlp_vault_ltv_pct{namespace="jlp-hedge-bot"} >= 60
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Jupiter Lend Vault #8 LTV >= 60%"
+            description: "Solana JLP/USDC Vault #8 LTV reached {{ $value | printf \"%.2f\" }}% Check the current vault threshold and debt. PAPER cannot repay."
+
+        - alert: JlpHyperliquidHighLeverage
+          expr: jlp_hl_leverage{namespace="jlp-hedge-bot"} >= 3.0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Hyperliquid hedge margin leverage >= 3.0x"
+            description: "Hyperliquid effective short leverage reached {{ $value | printf \"%.2f\" }}x Verify margin and positions. PAPER cannot trim."
+
+        - alert: JlpHyperliquidLowLiqDistance
+          expr: |
+            jlp_hl_min_liq_distance_pct{namespace="jlp-hedge-bot"} <= 25
+            and jlp_hl_gross_short_usd{namespace="jlp-hedge-bot"} > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Hyperliquid perp minimum liquidation distance <= 25%"
+            description: "Minimum perp liquidation distance dropped to {{ $value | printf \"%.2f\" }}%. Review actual margin and pending orders. PAPER cannot trim."
+
+        - alert: JlpLowSolGasBalance
+          expr: |
+            jlp_sol_gas_balance{namespace="jlp-hedge-bot"} < 0.03
+            and jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "JLP hedge bot Solana SOL gas reserve below 0.03 SOL"
+            description: "Wallet SOL balance is {{ $value | printf \"%.4f\" }} SOL. Insufficient SOL can prevent emergency repayment."

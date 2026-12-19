@@ -1,0 +1,91 @@
+name: JLP protected PAPER policy
+
+# Require this workflow from a separately protected ref in the repository
+# ruleset. An ordinary PR check alone cannot protect its own definition.
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    name: Apply the target branch JLP policy to candidate data
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read protected policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          path: policy
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/check_jlp_paper.py
+      - name: Read candidate manifests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/check_jlp_paper.py
+            /workloads/jlp-hedge-bot/
+            /platform/authentik/
+      - name: Install isolated renderer and YAML reader
+        run: |
+          set -eu
+          curl -fsSL --retry 3 https://dl.k8s.io/release/v1.37.0/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/kubectl"
+          printf '%s  %s\n' 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f "$RUNNER_TEMP/kubectl" | sha256sum --check
+          chmod 0700 "$RUNNER_TEMP/kubectl"
+          python3 -I -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python" -I -m pip install --only-binary=:all: --disable-pip-version-check PyYAML==6.0.3
+      - name: Render candidate as data only
+        run: |
+          set -eu
+          test -z "$(find candidate/workloads candidate/platform candidate/scripts -type l -print -quit)"
+          "$RUNNER_TEMP/kubectl" kustomize candidate/workloads/jlp-hedge-bot > "$RUNNER_TEMP/paper.yaml"
+          "$RUNNER_TEMP/kubectl" kustomize candidate/platform/authentik > "$RUNNER_TEMP/auth.yaml"
+      - name: Enforce protected policy
+        env:
+          JLP_APPROVED_PAPER_RELEASE: ${{ vars.JLP_APPROVED_PAPER_RELEASE }}
+          BASE_REVISION: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -eu
+          test "$BASE_REVISION" = "$(git -C policy rev-parse HEAD)"
+          entry="$(git -C policy ls-tree HEAD -- scripts/check_jlp_paper.py)"
+          if [ -n "$entry" ]; then
+            [[ "$entry" == "100644 blob "* ]]
+            test -f policy/scripts/check_jlp_paper.py
+          else
+            test ! -e policy/scripts/check_jlp_paper.py
+          fi
+          "$RUNNER_TEMP/tools/bin/python" -I -B - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import yaml
+
+          base = Path("policy/scripts/check_jlp_paper.py")
+          candidate = Path("candidate/scripts/check_jlp_paper.py")
+          paper = Path(os.environ["RUNNER_TEMP"]) / "paper.yaml"
+          if not candidate.is_file() or candidate.is_symlink() or base.is_symlink():
+              sys.exit("Missing or invalid policy file")
+          if not base.exists() or base.read_bytes() != candidate.read_bytes():
+              docs = list(yaml.safe_load_all(paper.read_text()))
+              deployments = [r for r in docs if r["kind"] == "Deployment"]
+              if (len(deployments) != 1 or deployments[0]["spec"].get("replicas") != 0
+                      or any(r["kind"] not in {
+                          "Namespace", "Deployment", "Service", "ConfigMap", "PersistentVolumeClaim",
+                          "ExternalSecret", "ServiceMonitor", "NetworkPolicy", "PrometheusRule",
+                      } for r in docs)):
+                  sys.exit("Policy installation and changes are restricted to zero replicas")
+          if base.exists():
+              subprocess.run([sys.executable, "-I", "-B", str(base), str(paper),
+                              str(paper.with_name("auth.yaml")),
+                              "candidate/workloads/jlp-hedge-bot/ingress.yaml"], check=True)
+          else:
+              print("Initial policy installation at zero replicas only")
+          PY

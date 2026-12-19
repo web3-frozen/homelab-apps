@@ -77,9 +77,12 @@ spec:
   accessModes:
     - ReadWriteOnce
   storageClassName: longhorn-fast
+  # Agent scratch/worktrees and toolchain caches share this volume with
+  # /workspace; 30Gi filled up. 60Gi leaves room for active threads while
+  # cache maintenance keeps the regenerable caches bounded.
   resources:
     requests:
-      storage: 30Gi
+      storage: 60Gi
 ---
 # Legacy: /workspace now lives on t3code-fast. Kept so the pre-migration
 # checkouts remain available as a rollback copy; safe to delete once the fast

@@ -1,0 +1,363 @@
+"""Validate effective PAPER resources after Kustomize, before Argo CD sync."""
+from collections import Counter
+from pathlib import Path
+import os
+import re
+import sys
+
+import yaml
+
+
+RETIRED = "sha256:68ea0979823ee570d76bba1e8d962faf1d39012e41a15d28220d0cfc11916476"
+APP = "jlp-hedge-bot"
+HOST = "jlp.dummysui.monster"
+CLIENT = "221.124.77.37"
+RULE = f"Host(`{HOST}`) && Header(`X-Forwarded-Proto`, `https`) && Header(`CF-Connecting-IP`, `{CLIENT}`)"
+IP_POLICY = {"ipAllowList": {"sourceRange": [CLIENT + "/32"], "ipStrategy": {"depth": 1}}}
+WATCH = "jlp-watch-addresses"
+OWNER = {"kind": "ClusterSecretStore", "name": "infisical"}
+PAPER_FIELDS = frozenset("""
+    LIVE_ENABLED HL_ALLOW_MASTER_KEY SOLANA_RPC_URL SOLANA_RPC_FALLBACK_URL
+    TARGET_LEVERAGE MIN_LEVERAGE MAX_LEVERAGE EMERGENCY_LTV_PCT WARN_LTV_PCT
+    TARGET_HL_LEVERAGE WARN_HL_LEVERAGE MAX_HL_LEVERAGE WARN_HL_LIQ_DIST_PCT
+    MIN_HL_LIQ_DIST_PCT DELTA_DRIFT_PCT MIN_REBALANCE_USD DELTA_MODE MAX_BORROW_APR_PCT
+    AUTO_OPEN AUTO_LOOP_REBALANCE MAX_DAILY_TRADES MAX_DAILY_TURNOVER_USD
+    MAX_SINGLE_TRADE_USD MIN_ACTION_COOLDOWN_SEC STATE_DIR BIND_HOST ADMIN_CONTROL_ENABLED
+    HTTP_PORT ADMIN_PORT ADMIN_ALLOWED_ORIGIN ADMIN_REQUIRE_AUTH ADMIN_OPERATOR_USERNAME ADMIN_CLIENT_IP POLL_INTERVAL_SEC
+    DAILY_DIGEST_HOUR_HKT
+""".split())
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(f"JLP PAPER rejected — {message}")
+
+
+def one(items, kind):
+    found = [i for i in items if i["kind"] == kind]
+    require(len(found) == 1, f"expected one {kind}")
+    return found[0]
+
+
+def check_paper(items, approved_release=""):
+    approved = Counter([
+        "Namespace", "Deployment", "ConfigMap", "Service", "PersistentVolumeClaim",
+        "ExternalSecret", "ExternalSecret", "NetworkPolicy", "ServiceMonitor", "PrometheusRule",
+    ])
+    active = one(items, "Deployment")["spec"]["replicas"] == 1
+    if active:
+        approved.update(["IngressRoute", "Middleware", "Middleware", "Middleware"])
+    # Check provenance before accepting any new workload or ingress.
+    unexpected = Counter(i["kind"] for i in items) != approved
+    require(one(items, "Namespace")["metadata"]["name"] == APP and
+            all(i.get("metadata", {}).get("namespace") == APP for i in items if i["kind"] != "Namespace"),
+            "resource outside the isolated namespace")
+    deployment = one(items, "Deployment")
+    require(deployment["metadata"]["name"] == APP, "wrong deployment")
+    spec = deployment["spec"]
+    require(spec["strategy"]["type"] == "Recreate" and type(spec["replicas"]) is int and spec["replicas"] in (0, 1), "multiple writers")
+    pod = spec["template"]["spec"]
+    require(pod["automountServiceAccountToken"] is False and pod["enableServiceLinks"] is False,
+            "service account token or injected environment")
+    require(set(pod) == {
+        "automountServiceAccountToken", "enableServiceLinks", "terminationGracePeriodSeconds",
+        "securityContext", "containers", "initContainers", "imagePullSecrets", "volumes",
+    } and pod["imagePullSecrets"] == [{"name": "ghcr-pull-secret"}], "pod isolation")
+    annotations = spec["template"]["metadata"].get("annotations", {})
+    require(annotations.get("linkerd.io/inject") == "disabled" and
+            set(annotations) <= {"linkerd.io/inject", "jlp.dummysui.monster/revision",
+                                 "jlp.dummysui.monster/build"}, "unexpected pod annotations")
+    security = pod["securityContext"]
+    require(security == {
+        "runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001,
+        "fsGroup": 10001, "fsGroupChangePolicy": "OnRootMismatch",
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }, "pod security context")
+    common = {"name", "image", "imagePullPolicy", "command", "args",
+              "securityContext", "resources", "volumeMounts"}
+    for container in pod["containers"] + pod["initContainers"]:
+        require(container["securityContext"] == {
+            "allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+        } and container.get("imagePullPolicy") == "IfNotPresent", "container hardening")
+    require(len(pod["containers"]) == len(pod["initContainers"]) == 1, "unexpected container")
+    bot, init = pod["containers"][0], pod["initContainers"][0]
+    # No extra probes, restart policies, working directories or lifecycle
+    # hooks may supersede the tested entrypoints and probe schedule.
+    require(set(init) == common and init.get("name") == "init-state-dir"
+            and set(bot) == common | {"ports", "env", "envFrom", "livenessProbe", "readinessProbe"}
+            and bot.get("name") == APP, "container startup policy")
+    image = bot["image"]
+    require(init["image"] == image and re.fullmatch(
+        "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:[a-f0-9]{64}", image
+    ), "unverified or inconsistent image name")
+    # Receipt of human review is a repository variable outside this change.
+    # The source CI emits the candidate tuple after verifying the private image.
+    if spec["replicas"]:
+        require(not image.endswith(RETIRED), "unaccepted image")
+        revision = annotations.get("jlp.dummysui.monster/revision")
+        run = annotations.get("jlp.dummysui.monster/build")
+        require(isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision)
+                and isinstance(run, str) and re.fullmatch("[1-9][0-9]*/[1-9][0-9]*", run)
+                and approved_release == f"{image} {revision} {run}", "unapproved release")
+    require(not unexpected, "unexpected resources")
+    if active:
+        check_route([i for i in items if i["kind"] in {"IngressRoute", "Middleware"}])
+    require(bot.get("command") == ["node"] and bot.get("args") == ["dist/cli.js", "daemon"],
+            "unexpected command")
+    require(pod.get("terminationGracePeriodSeconds") == 100 and bot.get("ports") == [
+        {"name": "http", "containerPort": 8080, "protocol": "TCP"},
+        {"name": "admin", "containerPort": 8081, "protocol": "TCP"},
+    ], "invalid listeners or shutdown grace")
+    for probe, path, delay, period in [
+        ("livenessProbe", "/healthz", 20, 30), ("readinessProbe", "/monitorz", 10, 15),
+    ]:
+        require(bot.get(probe) == {
+            "httpGet": {"path": path, "port": "http"},
+            "initialDelaySeconds": delay, "periodSeconds": period,
+            "timeoutSeconds": 5, "failureThreshold": 3,
+        }, "invalid " + probe)
+    require(init.get("command") == ["node"]
+            and init.get("args") == ["dist/cli.js", "init-paper-volume"], "init environment or command")
+    mount = {"name": "state", "mountPath": "/var/lib/jlp-hedge-bot"}
+    claim = one(items, "PersistentVolumeClaim")
+    require(claim["metadata"]["name"] == APP + "-state"
+            and claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+            and init.get("volumeMounts") == [mount]
+            and bot.get("volumeMounts") == [mount, {"name": "tmp", "mountPath": "/tmp"}]
+            and pod["volumes"] == [
+                {"name": "state", "persistentVolumeClaim": {"claimName": APP + "-state"}},
+                {"name": "tmp", "emptyDir": {"sizeLimit": "32Mi"}},
+            ], "unexpected state volume or mount")
+    check_secrets(items)
+    cm = one(items, "ConfigMap")
+    name = cm["metadata"]["name"]
+    require(cm.get("immutable") and re.fullmatch(APP + r"-config-[a-z0-9]{10}", name), "mutable settings")
+    require(bot["envFrom"] == [{"configMapRef": {"name": name}}], "unsafe environment inheritance")
+    cfg = cm["data"]
+    for field in ("HL_ALLOW_MASTER_KEY", "LIVE_ENABLED", "AUTO_OPEN", "AUTO_LOOP_REBALANCE"):
+        require(cfg[field] == "false", field)
+    require(cfg["ADMIN_CONTROL_ENABLED"] == ("true" if active else "false") and
+            cfg["ADMIN_OPERATOR_USERNAME"] == "akadmin" and cfg["ADMIN_CLIENT_IP"] == CLIENT and
+            cfg["ADMIN_ALLOWED_ORIGIN"] == "https://" + HOST, "operator scope")
+    require(cfg["BIND_HOST"] == "0.0.0.0" and cfg["ADMIN_REQUIRE_AUTH"] == "true"
+            and cfg["HTTP_PORT"] == "8080" and cfg["ADMIN_PORT"] == "8081", "probe or auth configuration")
+    require(cfg["STATE_DIR"] == mount["mountPath"] + "/state", "incorrect state directory")
+    require(set(cfg) == PAPER_FIELDS, "unapproved or missing settings")
+    require(cfg["SOLANA_RPC_URL"] == "https://api.mainnet-beta.solana.com" and
+            cfg["SOLANA_RPC_FALLBACK_URL"] == "https://solana-rpc.publicnode.com", "unexpected public RPC")
+    require(0 < float(cfg["MAX_SINGLE_TRADE_USD"]) <= 10000 and
+            0 < float(cfg["MAX_DAILY_TURNOVER_USD"]) <= 20000 and
+            0 < int(cfg["MAX_DAILY_TRADES"]) <= 24, "budget exceeds PAPER envelope")
+    require(bot["env"] == [
+        {"name": key, "valueFrom": {"secretKeyRef": {"name": WATCH, "key": key}}}
+        for key in ("SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS")
+    ], "watch addresses only")
+    svc = one(items, "Service")["spec"]
+    require(svc["type"] == "ClusterIP" and svc.get("publishNotReadyAddresses") is True, "metrics unavailable")
+    match = {"app": APP, "app.kubernetes.io/name": APP}
+    labels = spec["template"]["metadata"]["labels"]
+    require(spec["selector"]["matchLabels"] == match and svc["selector"] == match
+            and all(labels.get(k) == v for k, v in match.items())
+            and svc["ports"] == [
+                {"name": "http", "port": 8080, "protocol": "TCP", "targetPort": "http"},
+                {"name": "admin", "port": 8081, "protocol": "TCP", "targetPort": "admin"},
+            ], "service isolation")
+    require(one(items, "Service")["metadata"]["labels"]["app"] == APP
+            and one(items, "ServiceMonitor")["spec"] == {
+                "selector": {"matchLabels": {"app": APP}},
+                "endpoints": [{"port": "http", "path": "/metrics", "interval": "30s", "scrapeTimeout": "10s"}],
+            }, "metrics endpoint")
+    net = one(items, "NetworkPolicy")["spec"]
+    require(net["podSelector"] == {"matchLabels": {"app.kubernetes.io/name": APP}},
+            "unmatched network policy")
+    require(set(net["policyTypes"]) == {"Ingress", "Egress"}, "network isolation")
+    dns, external = net["egress"]
+    peer, = dns["to"]
+    require(peer["namespaceSelector"]["matchLabels"] == {"kubernetes.io/metadata.name": "kube-system"}
+            and peer["podSelector"]["matchLabels"] == {"k8s-app": "kube-dns"} and
+            dns["ports"] == [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}], "DNS access")
+    block, = external["to"]
+    denied = {"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+              "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4"}
+    require(external["ports"] == [{"protocol": "TCP", "port": 443}] and
+            block["ipBlock"]["cidr"] == "0.0.0.0/0" and
+            Counter(block["ipBlock"]["except"]) == Counter(denied), "unsafe egress")
+    expected = {8080: ("monitoring", "prometheus"), 8081: ("kube-system", "traefik")}
+    for rule in net["ingress"]:
+        port, = rule["ports"]
+        peer, = rule["from"]
+        ns, app = expected.pop(port["port"])
+        require(peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == ns and
+                peer["podSelector"]["matchLabels"]["app.kubernetes.io/name"] == app and
+                port["protocol"] == "TCP" and "endPort" not in port, "unsafe peer")
+    require(not expected, "missing network rules")
+
+
+def base58_bound(byte_count):
+    """Minimum Base58 integer with byte_count + 1 nonzero-width bytes."""
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    key = ""
+    value = 1 << (8 * byte_count)
+    while value:
+        value, digit = divmod(value, 58)
+        key = alphabet[digit] + key
+    return key
+
+
+def solana_template():
+    # The ESO v2 function set has no Base58 decoder. Each leading '1' is
+    # one zero byte. Compare the remaining magnitude to the two bounding
+    # powers of 256, padded so bytewise order equals numeric order.
+    bounds = " ".join(f'"{base58_bound(n)}"' for n in range(33))
+    return (
+        '{{ $n := sub 32 (len (mustRegexFind "^1*" .sol)) }}'
+        '{{ $m := printf "%44s" (mustRegexReplaceAll "^1+" .sol "") }}'
+        '{{ $limits := list ' + bounds + ' }}'
+        '{{ if and (mustRegexMatch "^[1-9A-HJ-NP-Za-km-z]{32,44}$" .sol) '
+        '(gt $n 0) (ge $m (printf "%44s" (index $limits (sub $n 1)))) '
+        '(lt $m (printf "%44s" (index $limits $n))) }}'
+        '{{ .sol }}{{ else }}{{ .INVALID_PUBLIC_KEY }}{{ end }}'
+    )
+
+
+def check_secrets(items):
+    sources = [i for i in items if i["kind"] == "ExternalSecret"]
+    require(len(sources) == 2 and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
+            "unexpected secret provider")
+    by_name = {r["metadata"]["name"]: r["spec"] for r in sources}
+    # A template can otherwise copy source data into arbitrary keys.
+    require(by_name.get(APP + "-ghcr-pull") == {
+        "secretStoreRef": OWNER,
+        "target": {"name": "ghcr-pull-secret", "creationPolicy": "Owner",
+                   "template": {"type": "kubernetes.io/dockerconfigjson",
+                                "data": {".dockerconfigjson":
+                                    '{"auths":{"ghcr.io":{"auth":"{{ printf "web3-frozen:%s" .token | b64enc }}"}}}'}}},
+        "data": [{"secretKey": "token", "remoteRef": {"key": "BTC_TQQQ_GHCR_READ_TOKEN"}}],
+    }, "registry pull only")
+    data = {
+        "SOLANA_WALLET_ADDRESS": solana_template(),
+        "HL_MASTER_ADDRESS": '{{ if and (mustRegexMatch "^0x[0-9A-Fa-f]{40}$" .evm) '
+                             '(ne .evm "0x0000000000000000000000000000000000000000") }}{{ .evm }}{{ else }}'
+                             '{{ .INVALID_ADDRESS }}{{ end }}',
+    }
+    require(by_name.get(WATCH) == {
+        "secretStoreRef": OWNER,
+        "refreshInterval": "1h",
+        "target": {"name": WATCH, "creationPolicy": "Owner", "template": {
+            "type": "Opaque", "engineVersion": "v2", "mergePolicy": "Replace", "data": data}},
+        "data": [
+            {"secretKey": "sol", "remoteRef": {"key": "JLP_SOLANA_KEYSTORE_JSON", "property": "pubkey"}},
+            {"secretKey": "evm", "remoteRef": {"key": "JLP_HL_KEYSTORE_JSON", "property": "address"}},
+        ],
+    }, "only the two validated public JSON properties may be synchronized")
+
+
+def check_route(routes, callback=False, *, dormant=False):
+    allow = "jlp-auth-ip-allowlist" if callback else "jlp-ip-allowlist"
+    identity = ["X-authentik-username", "X-authentik-groups", "X-authentik-meta-app"]
+    actual = {r["metadata"]["name"]: r["spec"] for r in routes if r["kind"] == "Middleware"}
+    expected = {allow: IP_POLICY}
+    strip = "jlp-auth-strip-forwarded" if callback else "jlp-strip-identity"
+    fields = {k: "" for k in ["Authorization", *identity]}
+    # Traefik 3.8 expands the auth request allowlist when forwarded headers
+    # are trusted. Clear its entire managed set after the IP check. Rebuild
+    # the public origin and let Traefik derive method and URI from the request.
+    forwarded = [
+        "Forwarded", "X-Forwarded-For", "X-Forwarded-Uri", "X-Forwarded-Method",
+        "X-Forwarded-Prefix", "X-Forwarded-Server", "X-Forwarded-Scheme",
+        "X-Forwarded-Tls-Client-Cert", "X-Forwarded-Tls-Client-Cert-Info",
+        "X-Real-Ip", "X-Scheme", "X-Original-Url",
+    ]
+    # The base workflow checks the unmounted file even during policy installation.
+    # An active render always requires the complete HTTPS policy on both routes.
+    trust = actual.get("jlp-forward-auth", {}).get("forwardAuth", {}).get("trustForwardHeader")
+    legacy = dormant and not callback and trust is False
+    if not legacy:
+        fields.update({k: "" for k in forwarded})
+        fields.update({"X-Forwarded-Host": "jlp.dummysui.monster",
+                       "X-Forwarded-Proto": "https", "X-Forwarded-Port": "443"})
+    expected[strip] = {"headers": {"customRequestHeaders": fields}}
+    if not callback:
+        require(trust is True or legacy, "explicit forward auth protocol policy required")
+        expected["jlp-forward-auth"] = {"forwardAuth": {
+            "address": "http://authentik-server.authentik.svc.cluster.local/outpost.goauthentik.io/auth/traefik",
+            "trustForwardHeader": not legacy,
+            "authRequestHeaders": ["Cookie", "Accept", "User-Agent"] + ([] if legacy else ["X-Forwarded-Proto"]),
+            "maxResponseBodySize": 4194304,
+            "authResponseHeaders": identity,
+        }}
+    route = one(routes, "IngressRoute")
+    require(len(routes) == len(expected) + 1 and
+            all(r["apiVersion"] == "traefik.io/v1alpha1" and not r["metadata"].get("annotations") for r in routes)
+            and actual == expected,
+            "missing or altered JLP access control")
+    require(route["metadata"]["name"] == ("jlp-auth" if callback else APP)
+            and route["spec"] == {"entryPoints": ["web"], "routes": [{
+                "kind": "Rule",
+                "match": RULE + (" && PathPrefix(`/outpost.goauthentik.io/`)" if callback else ""),
+                "priority": 100 if callback else 10,
+                "middlewares": [{"name": m} for m in expected],
+                "services": [{"name": "authentik-server", "port": 80} if callback else
+                             {"name": APP, "port": 8081}],
+            }]}, "unexpected JLP route")
+
+
+class BlueprintLoader(yaml.SafeLoader):
+    """Treat Authentik references as data. Never resolve external values."""
+
+
+def key_ref(loader, node):
+    return ("KeyOf", loader.construct_scalar(node))
+
+
+BlueprintLoader.add_constructor("!KeyOf", key_ref)
+BlueprintLoader.add_constructor("!Find", lambda loader, n: ("Find", loader.construct_sequence(n, deep=True)))
+BlueprintLoader.add_constructor("!Env", lambda loader, n: None)
+
+
+def check_auth(auth, private, active=False):
+    check_route(private, dormant=not active)
+    callback = [i for i in auth if i["kind"] in {"IngressRoute", "Middleware"}
+                and (i["metadata"]["name"].startswith("jlp-") or HOST in str(i.get("spec", {})))]
+    if active:
+        check_route(callback, callback=True)
+        require(all(r["metadata"].get("namespace") == "authentik" for r in callback), "callback namespace")
+    else:
+        require(not callback, "public auth callback")
+    data = next(i["data"]["homelab-sso.yaml"] for i in auth if
+                i["kind"] == "ConfigMap" and "homelab-sso.yaml" in i.get("data", {}))
+    entries = yaml.load(data, Loader=BlueprintLoader)["entries"]
+    groups = {"jlp-operators"}
+    for group in groups:
+        record, = [e for e in entries if e.get("id") == group]
+        require(record["model"] == "authentik_core.group" and record["identifiers"]["name"] == group,
+                "wrong role group")
+        require(record.get("attrs") == {"users": [("Find", ["authentik_core.user", ["username", "akadmin"]])]},
+                "only akadmin may join the operator group")
+    app, = [e for e in entries if e.get("id") == "jlp-application"]
+    provider, = [e for e in entries if e.get("id") == "jlp-forward-provider"]
+    require(app["model"] == "authentik_core.application" and app["identifiers"]["slug"] == APP and
+            app["attrs"]["provider"] == ("KeyOf", "jlp-forward-provider") and
+            app["attrs"]["policy_engine_mode"] == "all", "application identity")
+    require(provider["model"] == "authentik_providers_proxy.proxyprovider" and
+            provider["attrs"]["intercept_header_auth"] is False and
+            provider["attrs"]["external_host"] == "https://jlp.dummysui.monster" and
+            provider["attrs"]["mode"] == "forward_single", "unsafe identity provider")
+    bindings = [e for e in entries if e["model"] == "authentik_policies.policybinding" and
+                e.get("identifiers", {}).get("target") == ("KeyOf", "jlp-application")]
+    require(len(bindings) == 1 and
+            {b["identifiers"]["group"] for b in bindings} == {("KeyOf", g) for g in groups},
+            "application bindings")
+    for binding in bindings:
+        attrs = binding["attrs"]
+        require(attrs["enabled"] is True and attrs["failure_result"] is False and
+                not attrs.get("negate") and not (set(attrs) & {"group", "policy", "user", "target"}),
+                "inactive or unsafe binding")
+
+
+if __name__ == "__main__":
+    paper, auth, private = [list(yaml.safe_load_all(Path(p).read_text())) for p in sys.argv[1:]]
+    check_paper(paper, os.environ.get("JLP_APPROVED_PAPER_RELEASE", ""))
+    check_auth(auth, private, active=bool(one(paper, "Deployment")["spec"]["replicas"]))
+    print("PAPER credentials, digest, one-writer policy, operator-only routes and probes passed")
