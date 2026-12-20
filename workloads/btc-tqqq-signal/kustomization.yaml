@@ -14,6 +14,6 @@ resources:
 - report-server.yaml
 - network-policy.yaml
 images:
-- digest: sha256:bf40aabe11b6279d41144ef7715d29f7111cd7ba5382eb85a669ee0186a0a2d4
+- digest: sha256:935d3c044760f3b766d082d9d6e978bddd5e7176362fa08d93fc7fc8e433654a
   name: ghcr.io/web3-frozen/btc-tqqq-signal
   newName: ghcr.io/web3-frozen/btc-tqqq-signal
