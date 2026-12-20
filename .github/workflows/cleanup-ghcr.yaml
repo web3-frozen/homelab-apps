@@ -23,8 +23,6 @@ jobs:
           - defi-lending-frontend
           - onchain-monitor
           - onchain-monitor-frontend
-          - sitesight-infra
-          - sitesight-hk
     steps:
       - name: Delete old versions of ${{ matrix.package }}
         uses: actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55 # v5
