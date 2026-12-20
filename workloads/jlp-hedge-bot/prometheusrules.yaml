@@ -49,7 +49,7 @@ spec:
             severity: critical
           annotations:
             summary: "JLP balances or market checks are unavailable"
-            description: "Treat account health as unknown. Inspect source status and both public identity references."
+            description: "Treat account health as unknown. Inspect source status and the public Solana identity and Pacifica account."
 
         - alert: JlpPendingAction
           expr: |
@@ -97,16 +97,16 @@ spec:
             summary: "Jupiter Lend Vault #8 LTV >= 60%"
             description: "Solana JLP/USDC Vault #8 LTV reached {{ $value | printf \"%.2f\" }}% Check the current vault threshold and debt. PAPER cannot repay."
 
-        - alert: JlpHyperliquidHighLeverage
+        - alert: JlpPacificaHighLeverage
           expr: jlp_hl_leverage{namespace="jlp-hedge-bot"} >= 3.0
           for: 2m
           labels:
             severity: critical
           annotations:
-            summary: "Hyperliquid hedge margin leverage >= 3.0x"
-            description: "Hyperliquid effective short leverage reached {{ $value | printf \"%.2f\" }}x Verify margin and positions. PAPER cannot trim."
+            summary: "Pacifica hedge margin leverage >= 3.0x"
+            description: "Pacifica effective short leverage reached {{ $value | printf \"%.2f\" }}x Verify margin and positions. PAPER cannot trim."
 
-        - alert: JlpHyperliquidLowLiqDistance
+        - alert: JlpPacificaLowLiqDistance
           expr: |
             jlp_hl_min_liq_distance_pct{namespace="jlp-hedge-bot"} <= 25
             and jlp_hl_gross_short_usd{namespace="jlp-hedge-bot"} > 0
@@ -114,16 +114,64 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "Hyperliquid perp minimum liquidation distance <= 25%"
+            summary: "Pacifica perp minimum liquidation distance <= 25%"
             description: "Minimum perp liquidation distance dropped to {{ $value | printf \"%.2f\" }}%. Review actual margin and pending orders. PAPER cannot trim."
 
         - alert: JlpLowSolGasBalance
           expr: |
-            jlp_sol_gas_balance{namespace="jlp-hedge-bot"} < 0.03
+            jlp_sol_gas_balance{namespace="jlp-hedge-bot"} < 0.05
             and jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "JLP hedge bot Solana SOL gas reserve below 0.03 SOL"
+            summary: "JLP hedge bot Solana SOL gas reserve below 0.05 SOL"
             description: "Wallet SOL balance is {{ $value | printf \"%.4f\" }} SOL. Insufficient SOL can prevent emergency repayment."
+
+        - alert: JlpPacificaCreditPending
+          expr: |
+            (jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1)
+            and (jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"} == 1)
+            and (jlp_bot_awaiting_perp_credit{namespace="jlp-hedge-bot"} == 1)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pacifica credit is still unconfirmed"
+            description: "Check the finalized debit and the matching venue entry. Do not send a second deposit."
+
+        - alert: JlpPacificaHedgeIncomplete
+          expr: |
+            (jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1)
+            and (jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"} == 1)
+            and (jlp_bot_initial_hedge_verified{namespace="jlp-hedge-bot"} == 0)
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pacifica opening hedge is incomplete"
+            description: "Verify the initial SOL, ETH and BTC fills, available margin and outstanding orders."
+
+        - alert: JlpPacificaDrift
+          expr: |
+            (jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1)
+            and (jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"} == 1)
+            and (jlp_bot_in_hedge_band{namespace="jlp-hedge-bot"} == 0)
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pacifica hedge is outside tolerance or unverifiable"
+            description: "Check current per-asset exposures and any pending orders before adjusting positions."
+
+        - alert: JlpPacificaMarkUnavailable
+          expr: |
+            (jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1)
+            and (jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"} == 1)
+            and (jlp_bot_nav_ready{namespace="jlp-hedge-bot"} == 0)
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "JLP performance cannot be marked"
+            description: "Inspect the ledger, price freshness and pending transfers. Treat performance as unavailable."

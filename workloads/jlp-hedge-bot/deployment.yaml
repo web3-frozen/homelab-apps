@@ -7,8 +7,8 @@ metadata:
     app.kubernetes.io/name: jlp-hedge-bot
     app.kubernetes.io/part-of: jlp-hedge-bot
 spec:
-  # The target-branch policy is installed with the strategy stopped.
-  replicas: 0
+  # A single PAPER observer with one account-scoped SQLite writer.
+  replicas: 1
   revisionHistoryLimit: 3
   strategy:
     type: Recreate
@@ -24,8 +24,8 @@ spec:
         app.kubernetes.io/part-of: jlp-hedge-bot
       annotations:
         linkerd.io/inject: disabled
-        jlp.dummysui.monster/revision: "b4bcfa711d7c398138f839b3b2636a5e047c1fc5"
-        jlp.dummysui.monster/build: "50495329375/1"
+        jlp.dummysui.monster/revision: "ef90d3e922b391e9cdf4b193e2a466acb82415a1"
+        jlp.dummysui.monster/build: "50613732927/1"
     spec:
       imagePullSecrets:
         - name: ghcr-pull-secret
@@ -45,7 +45,7 @@ spec:
           image: ghcr.io/web3-frozen/jlp-hedge-bot
           imagePullPolicy: IfNotPresent
           command: ["node"]
-          args: ["dist/cli.js", "init-paper-volume"]
+          args: ["dist/cli.js", "init-state-volume"]
           resources:
             requests:
               cpu: 25m
@@ -83,11 +83,6 @@ spec:
                 secretKeyRef:
                   name: jlp-watch-addresses
                   key: SOLANA_WALLET_ADDRESS
-            - name: HL_MASTER_ADDRESS
-              valueFrom:
-                secretKeyRef:
-                  name: jlp-watch-addresses
-                  key: HL_MASTER_ADDRESS
 
           resources:
             requests:

@@ -222,7 +222,7 @@ data:
           provider: !KeyOf jlp-forward-provider
           policy_engine_mode: all
           meta_launch_url: https://jlp.dummysui.monster/
-          meta_description: Real-time 1.7x JLP loop and Hyperliquid delta-hedge dashboard
+          meta_description: JLP and Pacifica Plan B positions, hedges and performance
           meta_publisher: Homelab
           open_in_new_tab: true
 

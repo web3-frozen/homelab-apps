@@ -24,7 +24,7 @@ tests:
           - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
             exp_annotations:
               summary: JLP balances or market checks are unavailable
-              description: Treat account health as unknown. Inspect source status and both public identity references.
+              description: Treat account health as unknown. Inspect source status and the public Solana identity and Pacifica account.
   - name: Deliberate zero replicas hold
     interval: 30s
     input_series:
@@ -115,11 +115,11 @@ tests:
         values: '22x8'
     alert_rule_test:
       - eval_time: 3m
-        alertname: JlpHyperliquidLowLiqDistance
+        alertname: JlpPacificaLowLiqDistance
         exp_alerts:
           - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
             exp_annotations:
-              summary: "Hyperliquid perp minimum liquidation distance <= 25%"
+              summary: "Pacifica perp minimum liquidation distance <= 25%"
               description: "Minimum perp liquidation distance dropped to 22.00%. Review actual margin and pending orders. PAPER cannot trim."
   - name: An empty hedge has no liquidation distance alert
     interval: 30s
@@ -130,5 +130,105 @@ tests:
         values: '0x8'
     alert_rule_test:
       - eval_time: 3m
-        alertname: JlpHyperliquidLowLiqDistance
+        alertname: JlpPacificaLowLiqDistance
+        exp_alerts: []
+  - name: Pacifica LIVE venue or telemetry needs attention
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_awaiting_perp_credit{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_initial_hedge_verified{namespace="jlp-hedge-bot"}'
+        values: '0x10'
+      - series: 'jlp_bot_in_hedge_band{namespace="jlp-hedge-bot"}'
+        values: '0x10'
+      - series: 'jlp_bot_nav_ready{namespace="jlp-hedge-bot"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: JlpPacificaCreditPending
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: "Pacifica credit is still unconfirmed"
+              description: "Check the finalized debit and the matching venue entry. Do not send a second deposit."
+      - eval_time: 4m
+        alertname: JlpPacificaHedgeIncomplete
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: "Pacifica opening hedge is incomplete"
+              description: "Verify the initial SOL, ETH and BTC fills, available margin and outstanding orders."
+      - eval_time: 4m
+        alertname: JlpPacificaDrift
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: "Pacifica hedge is outside tolerance or unverifiable"
+              description: "Check current per-asset exposures and any pending orders before adjusting positions."
+      - eval_time: 4m
+        alertname: JlpPacificaMarkUnavailable
+        exp_alerts:
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: "JLP performance cannot be marked"
+              description: "Inspect the ledger, price freshness and pending transfers. Treat performance as unavailable."
+  - name: Pacifica PAPER cannot page for unsettled live funds
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot"}'
+        values: '0x10'
+      - series: 'jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_awaiting_perp_credit{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_initial_hedge_verified{namespace="jlp-hedge-bot"}'
+        values: '0x10'
+      - series: 'jlp_bot_in_hedge_band{namespace="jlp-hedge-bot"}'
+        values: '0x10'
+      - series: 'jlp_bot_nav_ready{namespace="jlp-hedge-bot"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: JlpPacificaCreditPending
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: JlpPacificaHedgeIncomplete
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: JlpPacificaDrift
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: JlpPacificaMarkUnavailable
+        exp_alerts: []
+  - name: Pacifica LIVE healthy marks and hedge
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_awaiting_perp_credit{namespace="jlp-hedge-bot"}'
+        values: '0x10'
+      - series: 'jlp_bot_initial_hedge_verified{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_in_hedge_band{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+      - series: 'jlp_bot_nav_ready{namespace="jlp-hedge-bot"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: JlpPacificaCreditPending
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: JlpPacificaHedgeIncomplete
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: JlpPacificaDrift
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: JlpPacificaMarkUnavailable
         exp_alerts: []
