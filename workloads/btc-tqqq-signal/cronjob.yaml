@@ -312,9 +312,9 @@ kind: CronJob
 metadata:
   name: btc-tqqq-hype
 spec:
-  # Daily HYPE-only check. Runs five minutes before the snapshot job so the
-  # snapshot captures the post-trade HYPE position. BTC retains its Monday UTC clock.
-  # The separate equity job follows the New York exchange calendar.
+  # Keep the existing CronJob identity. Check HYPE in both directions every
+  # day and permit BTC risk exits Tuesday through Sunday. Monday BTC stays
+  # with the 14:35 UTC crypto job. The account snapshot runs ten minutes later.
   schedule: "0 8 * * *"
   timeZone: Asia/Hong_Kong
   concurrencyPolicy: Forbid
@@ -348,7 +348,7 @@ spec:
             - name: hype
               image: ghcr.io/web3-frozen/btc-tqqq-signal
               imagePullPolicy: Always
-              command: ["python", "-B", "-u", "/app/trade.py", "--flow", "B", "--brokers", "bitget", "--hype-only", "--state-dir", "/var/lib/btc-tqqq"]
+              command: ["python", "-B", "-u", "/app/trade.py", "--flow", "B", "--brokers", "bitget", "--bitget-scope", "daily", "--state-dir", "/var/lib/btc-tqqq"]
               envFrom:
                 - configMapRef:
                     name: btc-tqqq-broker-config

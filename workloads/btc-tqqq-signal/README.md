@@ -18,15 +18,21 @@ independently gated flows:
 - `btc-tqqq-webull` runs before each US regular-session open and also exits
   while Flow A is disabled. When enabled, the model skips days that are not its
   weekly execution window and uses credentials from Infisical.
-- `btc-tqqq-bitget` checks BTC and HYPE on Monday at 22:35 HKT.
-- `btc-tqqq-hype` checks the completed HYPE UTC candle daily at 08:00 HKT.
+- `btc-tqqq-bitget` runs the full BTC decision on Monday at 22:35 HKT
+  (14:35 UTC), including entries, trims, exits and weight adjustments. It
+  also rechecks HYPE with the same per-day order ID as the daily job.
+- `btc-tqqq-hype` keeps its existing name and uses `--bitget-scope daily`
+  at 08:00 HKT (00:00 UTC). HYPE can buy or sell back to target. Tuesday
+  through Sunday, BTC can only exit to zero on a fresh SMA200 or trailing
+  stop signal. The job uses completed UTC closes and never trades rTQQQ.
 - `btc-tqqq-bitget-equity` runs at 09:30 and 09:40 in `America/New_York` on
   weekdays. The executor accepts decisions on the first regular Nasdaq session
   of the week. The second run reconciles the original ticket and can submit
   the remaining quantity once after a confirmed IOC cancellation.
 
-The equity schedule requires an image that supports `--bitget-scope`. Coordinate
-the image digest and these job arguments in the same rollout.
+Deploy an image that supports `--bitget-scope daily` before enabling the
+daily command. Restore `--hype-only` before rolling back to an older image.
+Flow B covers all three assets without enabling Flow A.
 
 `BINANCE_MAX_*`, `WEBULL_MAX_*` and `BITGET_MAX_*` in `broker-config.yaml` are
 safety ceilings, not target allocations. Review them before enabling live
