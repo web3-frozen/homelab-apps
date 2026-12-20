@@ -9,7 +9,6 @@ resources:
   - watch-external-secret.yaml
   - deployment.yaml
   - service.yaml
-  - ingress.yaml
   - network-policy.yaml
   - servicemonitor.yaml
   - prometheusrules.yaml

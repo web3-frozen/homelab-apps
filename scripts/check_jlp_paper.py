@@ -1,6 +1,8 @@
-"""Validate effective PAPER resources after Kustomize, before Argo CD sync."""
+"""Validate the isolated JLP process and its explicit PAPER or LIVE authorization."""
 from collections import Counter
 from pathlib import Path
+import hashlib
+import json
 import os
 import re
 import sys
@@ -39,12 +41,69 @@ def one(items, kind):
     return found[0]
 
 
-def check_paper(items, approved_release=""):
+SIGNER = "jlp-pacifica-signer"
+SIGNER_DIR = "/run/secrets/jlp-pacifica"
+SIGNER_MOUNT = {"name": "solana-signer", "mountPath": SIGNER_DIR, "readOnly": True}
+SIGNER_VOLUME = {"name": "solana-signer", "secret": {
+    "secretName": SIGNER, "defaultMode": 0o440, "items": [
+        {"key": "solana-keystore.json", "path": "solana-keystore.json"},
+        {"key": "solana-passphrase", "path": "solana-passphrase"}]}}
+SIGNER_SPEC = {
+    "refreshPolicy": "CreatedOnce",
+    "secretStoreRef": OWNER,
+    "target": {"name": SIGNER, "creationPolicy": "Owner", "deletionPolicy": "Retain"},
+    "data": [
+        {"secretKey": "solana-keystore.json", "remoteRef": {"key": "JLP_SOLANA_KEYSTORE_JSON"}},
+        {"secretKey": "solana-passphrase", "remoteRef": {"key": "JLP_SOLANA_KEYSTORE_PASSPHRASE"}},
+    ],
+}
+SIGNER_FIELDS = {
+    "SOLANA_KEYSTORE_FILE": SIGNER_DIR + "/solana-keystore.json",
+    "SOLANA_PASSPHRASE_FILE": SIGNER_DIR + "/solana-passphrase",
+    "PACIFICA_ALLOW_OWNER_SIGNING": "true",
+}
+PLAN_B = {
+    "HEDGE_VENUE": "pacifica", "EXECUTION_CAPITAL_USD": "1000",
+    "PLAN_B_DEPLOYMENT": "true", "PLAN_B_PUBLIC_HISTORY": "true",
+    "PACIFICA_PREFUNDED_USDC": "0", "COMPARE_JLP_ROUTES": "true",
+    "TARGET_LEVERAGE": "1.6", "MIN_LEVERAGE": "1.45", "MAX_LEVERAGE": "1.95",
+    "MAX_SINGLE_TRADE_USD": "2000", "MAX_DAILY_TURNOVER_USD": "10000",
+    "MAX_DAILY_TRADES": "24", "MIN_ACTION_COOLDOWN_SEC": "90",
+    "WARN_LTV_PCT": "55", "EMERGENCY_LTV_PCT": "65", "MAX_BORROW_APR_PCT": "18",
+    "TARGET_HL_LEVERAGE": "2.2", "WARN_HL_LEVERAGE": "2.7", "MAX_HL_LEVERAGE": "3.5",
+    "WARN_HL_LIQ_DIST_PCT": "32", "MIN_HL_LIQ_DIST_PCT": "22",
+    "DELTA_DRIFT_PCT": "4", "MIN_REBALANCE_USD": "15", "DELTA_MODE": "neutral-28d",
+    "POLL_INTERVAL_SEC": "30", "DAILY_DIGEST_HOUR_HKT": "9",
+    "AUTO_LOOP_REBALANCE": "false",
+}
+
+
+def live_approval(items, release, auth_scope):
+    # A PAPER approval never authorizes signer access. Pin every rendered
+    # workload field as well as the verified private release tuple. Sorting
+    # object keys preserves the distinction between YAML bool and int.
+    require(auth_scope and len(auth_scope) == 8 and isinstance(auth_scope[7], list) and
+            len(auth_scope[7]) == 1 and
+            auth_scope[7][0]["metadata"]["name"] == "authentik-config" and
+            auth_scope[7][0]["metadata"]["namespace"] == "authentik",
+            "separate LIVE identity scope required")
+    rendered = json.dumps([items, auth_scope], sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+    return f"{release} sha256:{hashlib.sha256(rendered.encode()).hexdigest()}"
+
+
+def check_paper(items, approved_release="", approved_live="", auth_scope=None):
+    cm = one(items, "ConfigMap")
+    cfg = cm["data"]
+    pacifica = cfg.get("HEDGE_VENUE") == "pacifica"
+    live = cfg.get("LIVE_ENABLED") == "true"
     approved = Counter([
         "Namespace", "Deployment", "ConfigMap", "Service", "PersistentVolumeClaim",
         "ExternalSecret", "ExternalSecret", "NetworkPolicy", "ServiceMonitor", "PrometheusRule",
     ])
     active = one(items, "Deployment")["spec"]["replicas"] == 1
+    if live:
+        require(pacifica and active, "live requires one Pacifica keeper")
+        approved.update(["ExternalSecret"])
     if active:
         approved.update(["IngressRoute", "Middleware", "Middleware", "Middleware"])
     # Check provenance before accepting any new workload or ingress.
@@ -100,6 +159,9 @@ def check_paper(items, approved_release=""):
         require(isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision)
                 and isinstance(run, str) and re.fullmatch("[1-9][0-9]*/[1-9][0-9]*", run)
                 and approved_release == f"{image} {revision} {run}", "unapproved release")
+        if live:
+            require(approved_live == live_approval(items, approved_release, auth_scope),
+                    "separate LIVE manifest approval required")
     require(not unexpected, "unexpected resources")
     if active:
         check_route([i for i in items if i["kind"] in {"IngressRoute", "Middleware"}])
@@ -118,32 +180,42 @@ def check_paper(items, approved_release=""):
             "timeoutSeconds": 5, "failureThreshold": 3,
         }, "invalid " + probe)
     require(init.get("command") == ["node"]
-            and init.get("args") == ["dist/cli.js", "init-paper-volume"], "init environment or command")
+            and init.get("args") == ["dist/cli.js", "init-state-volume" if pacifica else "init-paper-volume"],
+            "init environment or command")
     mount = {"name": "state", "mountPath": "/var/lib/jlp-hedge-bot"}
     claim = one(items, "PersistentVolumeClaim")
     require(claim["metadata"]["name"] == APP + "-state"
             and claim["spec"]["accessModes"] == ["ReadWriteOnce"]
             and init.get("volumeMounts") == [mount]
             and bot.get("volumeMounts") == [mount, {"name": "tmp", "mountPath": "/tmp"}]
+                + ([SIGNER_MOUNT] if live else [])
             and pod["volumes"] == [
                 {"name": "state", "persistentVolumeClaim": {"claimName": APP + "-state"}},
                 {"name": "tmp", "emptyDir": {"sizeLimit": "32Mi"}},
-            ], "unexpected state volume or mount")
-    check_secrets(items)
-    cm = one(items, "ConfigMap")
+            ] + ([SIGNER_VOLUME] if live else []), "unexpected state volume or mount")
+    check_secrets(items, pacifica, live)
     name = cm["metadata"]["name"]
     require(cm.get("immutable") and re.fullmatch(APP + r"-config-[a-z0-9]{10}", name), "mutable settings")
     require(bot["envFrom"] == [{"configMapRef": {"name": name}}], "unsafe environment inheritance")
-    cfg = cm["data"]
-    for field in ("HL_ALLOW_MASTER_KEY", "LIVE_ENABLED", "AUTO_OPEN", "AUTO_LOOP_REBALANCE"):
-        require(cfg[field] == "false", field)
+    if pacifica:
+        pinned = {**PLAN_B, "PLAN_B_IMAGE_DIGEST": image.rsplit("@", 1)[1],
+                  "AUTO_OPEN": "true" if active else "false",
+                  "LIVE_ENABLED": "true" if live else "false"}
+        if live:
+            pinned.update(SIGNER_FIELDS)
+        require(all(cfg.get(k) == v for k, v in pinned.items()), "Plan B capital or runtime settings")
+        require(set(cfg) == (PAPER_FIELDS - {"HL_ALLOW_MASTER_KEY"}) | set(pinned),
+                "unknown Plan B settings")
+    else:
+        require(set(cfg) == PAPER_FIELDS, "unapproved or missing settings")
+        for field in ("HL_ALLOW_MASTER_KEY", "LIVE_ENABLED", "AUTO_OPEN", "AUTO_LOOP_REBALANCE"):
+            require(cfg[field] == "false", field)
     require(cfg["ADMIN_CONTROL_ENABLED"] == ("true" if active else "false") and
             cfg["ADMIN_OPERATOR_USERNAME"] == "akadmin" and cfg["ADMIN_CLIENT_IP"] == CLIENT and
             cfg["ADMIN_ALLOWED_ORIGIN"] == "https://" + HOST, "operator scope")
     require(cfg["BIND_HOST"] == "0.0.0.0" and cfg["ADMIN_REQUIRE_AUTH"] == "true"
             and cfg["HTTP_PORT"] == "8080" and cfg["ADMIN_PORT"] == "8081", "probe or auth configuration")
     require(cfg["STATE_DIR"] == mount["mountPath"] + "/state", "incorrect state directory")
-    require(set(cfg) == PAPER_FIELDS, "unapproved or missing settings")
     require(cfg["SOLANA_RPC_URL"] == "https://api.mainnet-beta.solana.com" and
             cfg["SOLANA_RPC_FALLBACK_URL"] == "https://solana-rpc.publicnode.com", "unexpected public RPC")
     require(0 < float(cfg["MAX_SINGLE_TRADE_USD"]) <= 10000 and
@@ -151,7 +223,7 @@ def check_paper(items, approved_release=""):
             0 < int(cfg["MAX_DAILY_TRADES"]) <= 24, "budget exceeds PAPER envelope")
     require(bot["env"] == [
         {"name": key, "valueFrom": {"secretKeyRef": {"name": WATCH, "key": key}}}
-        for key in ("SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS")
+        for key in (("SOLANA_WALLET_ADDRESS",) if pacifica else ("SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS"))
     ], "watch addresses only")
     svc = one(items, "Service")["spec"]
     require(svc["type"] == "ClusterIP" and svc.get("publishNotReadyAddresses") is True, "metrics unavailable")
@@ -221,11 +293,13 @@ def solana_template():
     )
 
 
-def check_secrets(items):
+def check_secrets(items, pacifica=False, live=False):
     sources = [i for i in items if i["kind"] == "ExternalSecret"]
-    require(len(sources) == 2 and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
+    require(len(sources) == 2 + int(live) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
             "unexpected secret provider")
     by_name = {r["metadata"]["name"]: r["spec"] for r in sources}
+    if live:
+        require(by_name.get(SIGNER) == SIGNER_SPEC, "Solana owner projection only")
     # A template can otherwise copy source data into arbitrary keys.
     require(by_name.get(APP + "-ghcr-pull") == {
         "secretStoreRef": OWNER,
@@ -241,16 +315,18 @@ def check_secrets(items):
                              '(ne .evm "0x0000000000000000000000000000000000000000") }}{{ .evm }}{{ else }}'
                              '{{ .INVALID_ADDRESS }}{{ end }}',
     }
+    public = [{"secretKey": "sol", "remoteRef": {"key": "JLP_SOLANA_KEYSTORE_JSON", "property": "pubkey"}}]
+    if pacifica:
+        del data["HL_MASTER_ADDRESS"]
+    else:
+        public.append({"secretKey": "evm", "remoteRef": {"key": "JLP_HL_KEYSTORE_JSON", "property": "address"}})
     require(by_name.get(WATCH) == {
         "secretStoreRef": OWNER,
         "refreshInterval": "1h",
         "target": {"name": WATCH, "creationPolicy": "Owner", "template": {
             "type": "Opaque", "engineVersion": "v2", "mergePolicy": "Replace", "data": data}},
-        "data": [
-            {"secretKey": "sol", "remoteRef": {"key": "JLP_SOLANA_KEYSTORE_JSON", "property": "pubkey"}},
-            {"secretKey": "evm", "remoteRef": {"key": "JLP_HL_KEYSTORE_JSON", "property": "address"}},
-        ],
-    }, "only the two validated public JSON properties may be synchronized")
+        "data": public,
+    }, "only the required public watch properties may be synchronized")
 
 
 def check_route(routes, callback=False, *, dormant=False):
@@ -313,7 +389,7 @@ def key_ref(loader, node):
 
 BlueprintLoader.add_constructor("!KeyOf", key_ref)
 BlueprintLoader.add_constructor("!Find", lambda loader, n: ("Find", loader.construct_sequence(n, deep=True)))
-BlueprintLoader.add_constructor("!Env", lambda loader, n: None)
+BlueprintLoader.add_constructor("!Env", lambda loader, n: ("Env", loader.construct_scalar(n)))
 
 
 def check_auth(auth, private, active=False):
@@ -325,8 +401,13 @@ def check_auth(auth, private, active=False):
         require(all(r["metadata"].get("namespace") == "authentik" for r in callback), "callback namespace")
     else:
         require(not callback, "public auth callback")
-    data = next(i["data"]["homelab-sso.yaml"] for i in auth if
-                i["kind"] == "ConfigMap" and "homelab-sso.yaml" in i.get("data", {}))
+    sources = [i for i in auth if i["kind"] == "ConfigMap" and
+               "homelab-sso.yaml" in i.get("data", {})]
+    require(len(sources) == 1, "unique operator blueprint")
+    source = sources[0]
+    require(source["metadata"]["name"] == "authentik-blueprints" and
+            source["metadata"]["namespace"] == "authentik", "operator blueprint source")
+    data = source["data"]["homelab-sso.yaml"]
     entries = yaml.load(data, Loader=BlueprintLoader)["entries"]
     groups = {"jlp-operators"}
     for group in groups:
@@ -354,10 +435,23 @@ def check_auth(auth, private, active=False):
         require(attrs["enabled"] is True and attrs["failure_result"] is False and
                 not attrs.get("negate") and not (set(attrs) & {"group", "policy", "user", "target"}),
                 "inactive or unsafe binding")
+    # Bind the callback, application, provider, operator group, policy binding
+    # and attachment to the outpost. Include the complete original shared
+    # blueprint and loader inputs so flow references and symbolic !Env names
+    # are part of the approval without ever resolving credentials.
+    outpost, = [e for e in entries if e.get("id") == "embedded-outpost"]
+    refs = [p for p in outpost["attrs"]["providers"] if p == ("KeyOf", "jlp-forward-provider")]
+    require(outpost["model"] == "authentik_outposts.outpost" and len(refs) == 1, "operator outpost")
+    scoped = {**outpost, "attrs": {**outpost["attrs"], "providers": refs}}
+    loaders = [i for i in auth if i["kind"] == "ExternalSecret" and
+               (i["metadata"]["name"] == "authentik-config" or
+                i["spec"].get("target", {}).get("name") == "authentik-config")]
+    return [callback, app, provider, record, bindings, scoped, source, loaders]
 
 
 if __name__ == "__main__":
     paper, auth, private = [list(yaml.safe_load_all(Path(p).read_text())) for p in sys.argv[1:]]
-    check_paper(paper, os.environ.get("JLP_APPROVED_PAPER_RELEASE", ""))
-    check_auth(auth, private, active=bool(one(paper, "Deployment")["spec"]["replicas"]))
-    print("PAPER credentials, digest, one-writer policy, operator-only routes and probes passed")
+    identity = check_auth(auth, private, active=bool(one(paper, "Deployment")["spec"]["replicas"]))
+    check_paper(paper, os.environ.get("JLP_APPROVED_PAPER_RELEASE", ""),
+                os.environ.get("JLP_APPROVED_LIVE_RELEASE", ""), identity)
+    print("JLP signer policy, private release, one-writer policy, operator-only routes and probes passed")

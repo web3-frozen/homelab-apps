@@ -50,6 +50,7 @@ jobs:
       - name: Enforce protected policy
         env:
           JLP_APPROVED_PAPER_RELEASE: ${{ vars.JLP_APPROVED_PAPER_RELEASE }}
+          JLP_APPROVED_LIVE_RELEASE: ${{ vars.JLP_APPROVED_LIVE_RELEASE }}
           BASE_REVISION: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -eu
