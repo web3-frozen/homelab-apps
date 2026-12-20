@@ -10,6 +10,13 @@ from check_jlp_paper import (
 )
 
 
+# Independent fixture for the activation runner. It signs at most one exact
+# 10 USDC deposit. The generic execution ceilings are the parser minima.
+ACTIVATION_LIMITS = {
+    "MAX_DAILY_TRADES": "1", "MAX_SINGLE_TRADE_USD": "20",
+    "MAX_DAILY_TURNOVER_USD": "100", "MAX_BORROW_APR_PCT": "18",
+}
+
 ROOT = Path(__file__).resolve().parents[1]
 JLP = ROOT / "workloads/jlp-hedge-bot"
 AUTH = ROOT / "platform/authentik"
@@ -48,7 +55,8 @@ def test_signer_only_for_an_explicit_pacifica_live_profile():
     assert cfg["AUTO_LOOP_REBALANCE"] == "false"
     if plan_b:
         assert cfg["PLAN_B_IMAGE_DIGEST"] == image["digest"]
-        assert all(cfg.get(key) == value for key, value in PLAN_B.items()
+        expected_plan = {**PLAN_B, **(ACTIVATION_LIMITS if activation else {})}
+        assert all(cfg.get(key) == value for key, value in expected_plan.items()
                    if key != "PACIFICA_PREFUNDED_USDC")
         if activation:
             assert replicas == 1 and cfg["PACIFICA_PREFUNDED_USDC"] == "10"
@@ -537,6 +545,7 @@ def pacifica_docs(live=False, prefunded="0", activation=False):
     config.pop("HL_ALLOW_MASTER_KEY", None)
     config.update(PLAN_B, ADMIN_CONTROL_ENABLED="true", PLAN_B_IMAGE_DIGEST=digest)
     if activation:
+        config.update(ACTIVATION_LIMITS)
         config.update({
             "PACIFICA_PREFUNDED_USDC": "10",
             "PACIFICA_ACTIVATION_ONLY": "true",
@@ -735,6 +744,7 @@ def test_activation_profile_renders_with_exact_cap_and_no_owner_signing(live):
     identity = approved_identity()
     assert config["PACIFICA_ACTIVATION_ONLY"] == "true"
     assert config["PACIFICA_PREFUNDED_USDC"] == "10"
+    assert all(config[key] == value for key, value in ACTIVATION_LIMITS.items())
     assert config["EXECUTION_CAPITAL_USD"] == "1000"
     assert config["AUTO_OPEN"] == "false"
     assert config["AUTO_LOOP_REBALANCE"] == "false"
@@ -775,6 +785,13 @@ def test_activation_profile_renders_with_exact_cap_and_no_owner_signing(live):
     ("HEDGE_VENUE", "hyperliquid"),
     ("MAX_SINGLE_TRADE_USD", "10000"),
     ("MAX_DAILY_TURNOVER_USD", "20000"),
+    ("MAX_DAILY_TRADES", "2"),
+    ("MAX_DAILY_TRADES", "24"),
+    ("MAX_SINGLE_TRADE_USD", "21"),
+    ("MAX_SINGLE_TRADE_USD", "2000"),
+    ("MAX_DAILY_TURNOVER_USD", "101"),
+    ("MAX_DAILY_TURNOVER_USD", "10000"),
+    ("MAX_BORROW_APR_PCT", "0"),
     ("MAX_DAILY_TRADES", "23"),
     ("MAX_DAILY_TRADES", "25"),
     ("MIN_ACTION_COOLDOWN_SEC", "0"),

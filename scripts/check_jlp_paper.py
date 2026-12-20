@@ -68,6 +68,20 @@ SIGNER_PATH_FIELDS = {
 }
 ACTIVATION_FIELD = "PACIFICA_ACTIVATION_ONLY"
 PREFUNDED_FIELD = "PACIFICA_PREFUNDED_USDC"
+
+# In the reviewed release, activation selects a deposit-only runner. There
+# is no trading executor, settings are locked, and the signer rejects any
+# vault intent. The 18% ceiling only checks the observed rate for a later
+# rollout. Zero is not a supported APR setting and cannot disable borrowing.
+# Keep the separate execution budget at the parser minima. Only the exact
+# 10 USDC deposit is authorized by the runner, even below those ceilings.
+ACTIVATION_POLICY = {
+    ACTIVATION_FIELD: "true", PREFUNDED_FIELD: "10",
+    "AUTO_OPEN": "false", "AUTO_LOOP_REBALANCE": "false",
+    "MAX_BORROW_APR_PCT": "18",
+    "MAX_DAILY_TRADES": "1", "MAX_SINGLE_TRADE_USD": "20",
+    "MAX_DAILY_TURNOVER_USD": "100",
+}
 PLAN_B = {
     "HEDGE_VENUE": "pacifica", "EXECUTION_CAPITAL_USD": "1000",
     "PLAN_B_DEPLOYMENT": "true", "PLAN_B_PUBLIC_HISTORY": "true",
@@ -216,9 +230,11 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
         pinned = {key: value for key, value in PLAN_B.items() if key != PREFUNDED_FIELD}
         pinned.update({
             "PLAN_B_IMAGE_DIGEST": image.rsplit("@", 1)[1],
-            "AUTO_OPEN": "true" if active and not activation else "false",
+            "AUTO_OPEN": "true" if active else "false",
             "LIVE_ENABLED": "true" if live else "false",
         })
+        if activation:
+            pinned.update(ACTIVATION_POLICY)
         if live:
             pinned.update(SIGNER_PATH_FIELDS if activation else SIGNER_FIELDS)
         require(all(cfg.get(key) == value for key, value in pinned.items()),
