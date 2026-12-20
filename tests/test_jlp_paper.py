@@ -243,6 +243,10 @@ def rendered_paper():
         values["PLAN_B_IMAGE_DIGEST"] = RETIRED
         values["PACIFICA_PREFUNDED_USDC"] = "0"
         values.pop("PACIFICA_ACTIVATION_ONLY", None)
+        # Reconstruct the dormant profile even when the checkout is rehearsing
+        # activation. The on-disk profile is checked separately, without edits.
+        for key in ("MAX_DAILY_TRADES", "MAX_SINGLE_TRADE_USD", "MAX_DAILY_TURNOVER_USD"):
+            values[key] = PLAN_B[key]
         for key in SIGNER_FIELDS:
             values.pop(key, None)
         pod["containers"][0]["volumeMounts"] = pod["containers"][0]["volumeMounts"][:2]
@@ -913,6 +917,16 @@ def test_regular_live_requires_exact_owner_signing_flag(prefunded, state):
     receipt = live_approval(docs, release, identity)
     with pytest.raises(ValueError):
         check_paper(docs, release, receipt, identity)
+
+
+@pytest.mark.parametrize("key", ["MAX_DAILY_TRADES", "MAX_SINGLE_TRADE_USD", "MAX_DAILY_TURNOVER_USD"])
+def test_dormant_pacifica_rejects_activation_budget(key):
+    docs, _, _, config = rendered_paper()
+    check_paper(docs)
+    assert config[key] == PLAN_B[key]
+    config[key] = ACTIVATION_LIMITS[key]
+    with pytest.raises(ValueError, match="Plan B capital or runtime settings"):
+        check_paper(docs)
 
 
 def test_dormant_pacifica_requires_zero_prefund_and_no_activation():
