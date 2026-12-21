@@ -1,0 +1,28 @@
+# Infra credential only. Keep the final endpoint out of ConfigMaps and all init containers.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: jlp-pacifica-history-rpc-a788fd658006205395ca40ab16a169a8
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: infisical
+  target:
+    name: jlp-pacifica-history-rpc-a788fd658006205395ca40ab16a169a8
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    immutable: true
+    template:
+      type: Opaque
+      engineVersion: v2
+      mergePolicy: Replace
+      data:
+        SOLANA_RPC_FALLBACK_URL: >-
+          {{ if mustRegexMatch "^[A-Za-z0-9_-]{16,128}$" .rpc }}https://mainnet.helius-rpc.com/?api-key={{ .rpc }}{{ else }}{{ .INVALID_HELIUS_KEY }}{{ end }}
+  data:
+    - secretKey: rpc
+      remoteRef:
+        key: JLP_HELIUS_API_KEY
