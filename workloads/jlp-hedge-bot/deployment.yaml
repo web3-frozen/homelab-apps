@@ -8,7 +8,7 @@ metadata:
     app.kubernetes.io/part-of: jlp-hedge-bot
 spec:
   # A single PAPER observer with one account-scoped SQLite writer.
-  replicas: 1
+  replicas: 0
   revisionHistoryLimit: 3
   strategy:
     type: Recreate
@@ -83,11 +83,6 @@ spec:
                 secretKeyRef:
                   name: jlp-watch-addresses
                   key: SOLANA_WALLET_ADDRESS
-            - name: SOLANA_RPC_FALLBACK_URL
-              valueFrom:
-                secretKeyRef:
-                  name: jlp-pacifica-history-rpc-a788fd658006205395ca40ab16a169a8
-                  key: SOLANA_RPC_FALLBACK_URL
 
           resources:
             requests:
