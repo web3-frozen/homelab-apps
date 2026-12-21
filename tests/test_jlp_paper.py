@@ -6,7 +6,8 @@ import yaml
 import pytest
 from check_jlp_paper import (
     check_auth, check_paper, check_route, live_approval, HOST, PLAN_B, RETIRED,
-    FALLBACK, HISTORY, HISTORY_ENV, HISTORY_SPEC, PRIMARY, ALCHEMY, ALCHEMY_ENV, ALCHEMY_SPEC, PAIR,
+    FALLBACK, HISTORY, HISTORY_ENV, HISTORY_SPEC, PRIMARY, ALCHEMY, ALCHEMY_ENV, ALCHEMY_SPEC,
+    ALCHEMY_SECOND, ALCHEMY_SECOND_ENV, ALCHEMY_SECOND_SPEC, SECOND, PAIR,
     SIGNER, SIGNER_FIELDS, SIGNER_MOUNT, SIGNER_PATH_FIELDS, SIGNER_SPEC, SIGNER_VOLUME, WATCH,
 )
 
@@ -51,11 +52,14 @@ def test_signer_only_for_an_explicit_pacifica_live_profile():
     history = plan_b and replicas == 1
     assert ("pacifica-history-rpc.yaml" in resources) is history
     assert ("pacifica-alchemy-rpc.yaml" in resources) is history
+    assert ("pacifica-alchemy-rpc-second.yaml" in resources) is history
     if history:
         assert cfg[PAIR] == "alchemy-helius"
         assert PRIMARY not in cfg and FALLBACK not in cfg
         assert refs.pop(PRIMARY) == {"secretKeyRef": {"name": ALCHEMY, "key": PRIMARY}}
         assert load(JLP / "pacifica-alchemy-rpc.yaml")["spec"] == ALCHEMY_SPEC
+        assert refs.pop(SECOND) == {"secretKeyRef": {"name": ALCHEMY_SECOND, "key": SECOND, "optional": True}}
+        assert load(JLP / "pacifica-alchemy-rpc-second.yaml")["spec"] == ALCHEMY_SECOND_SPEC
         assert refs.pop(FALLBACK) == {"secretKeyRef": {"name": HISTORY, "key": FALLBACK}}
         assert load(JLP / "pacifica-history-rpc.yaml")["spec"] == HISTORY_SPEC
     assert set(refs) == ({"SOLANA_WALLET_ADDRESS"} if plan_b else {"SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS"})
@@ -235,7 +239,7 @@ def test_sso_bindings_cannot_be_disabled_or_reassigned(old, new):
 def rendered_paper():
     # Keep the security assertions executable on machines without kubectl.
     profile = load(JLP / "kustomization.yaml")
-    docs = [load(JLP / name) for name in profile["resources"] if name not in ("ingress.yaml", "pacifica-signer.yaml", "pacifica-history-rpc.yaml", "pacifica-alchemy-rpc.yaml")]
+    docs = [load(JLP / name) for name in profile["resources"] if name not in ("ingress.yaml", "pacifica-signer.yaml", "pacifica-history-rpc.yaml", "pacifica-alchemy-rpc.yaml", "pacifica-alchemy-rpc-second.yaml")]
     name = "jlp-hedge-bot-config-1234567890"
     values = dict(
         row.split("=", 1) for row in (JLP / "paper.env").read_text().splitlines()
@@ -336,6 +340,12 @@ def with_history_rpc(docs, pod, config):
         "kind": "ExternalSecret", "apiVersion": "external-secrets.io/v1",
         "metadata": {"name": ALCHEMY, "namespace": "jlp-hedge-bot"},
         "spec": deepcopy(ALCHEMY_SPEC),
+    })
+    pod["containers"][0]["env"].append(deepcopy(ALCHEMY_SECOND_ENV))
+    docs.append({
+        "kind": "ExternalSecret", "apiVersion": "external-secrets.io/v1",
+        "metadata": {"name": ALCHEMY_SECOND, "namespace": "jlp-hedge-bot"},
+        "spec": deepcopy(ALCHEMY_SECOND_SPEC),
     })
 
 
@@ -1075,7 +1085,7 @@ def test_activation_cannot_bypass_existing_isolation_or_probe_rules(live, mutati
     "primary", "config", "optional", "signer", "url", "source", "scope", "projection", "refresh",
     "mutable", "type", "extra", "reference", "missing", "extra_input", "init", "extra_key", "merge",
 ])
-@pytest.mark.parametrize("name,key,index", [(HISTORY, FALLBACK, 1), (ALCHEMY, PRIMARY, 2)])
+@pytest.mark.parametrize("name,key,index", [(HISTORY, FALLBACK, 1), (ALCHEMY, PRIMARY, 2), (ALCHEMY_SECOND, SECOND, 3)])
 def test_archive_is_exact_and_isolated_even_with_approval(activation, live, change, name, key, index):
     docs, pod, config, release = pacifica_docs(live, "10", activation)
     bot, = pod["containers"]
@@ -1088,11 +1098,12 @@ def test_archive_is_exact_and_isolated_even_with_approval(activation, live, chan
     elif change == "config":
         config[FALLBACK] = "https://solana-rpc.publicnode.com"
     elif change == "optional":
-        ref["optional"] = True
+        ref["optional"] = False
     elif change == "signer":
         ref["name"] = SIGNER
     elif change == "url":
-        template["data"][key] = template["data"][key].replace("https://", "https://example.invalid/")
+        old = template["data"][key]
+        template["data"][key] = old.replace("https://", "https://example.invalid/") if "https://" in old else old + "!"
     elif change == "source":
         spec["data"][0]["remoteRef"]["key"] = "JLP_SOLANA_KEYSTORE_JSON"
     elif change == "scope":
@@ -1156,7 +1167,7 @@ def test_cannot_rebind_the_original_ledger_even_with_fresh_approval(activation, 
 
 @pytest.mark.parametrize("live", [True, False])
 @pytest.mark.parametrize("activation", [True, False])
-@pytest.mark.parametrize("change", ["order", "unselected", "swap", "wrong-origin", "duplicate-remote"])
+@pytest.mark.parametrize("change", ["order", "unselected", "swap", "wrong-origin", "duplicate-remote", "second-origin", "second-remote"])
 def test_pinned_provider_pair(live, activation, change):
     docs, pod, config, release = pacifica_docs(live, "10", activation)
     refs = pod["containers"][0]["env"]
@@ -1171,6 +1182,11 @@ def test_pinned_provider_pair(live, activation, change):
     elif change == "duplicate-remote":
         resource = next(r for r in docs if r["metadata"]["name"] == ALCHEMY)
         resource["spec"]["data"][0]["remoteRef"]["key"] = "JLP_HELIUS_API_KEY"
+    elif change == "second-origin":
+        refs[3]["valueFrom"]["secretKeyRef"]["name"] = ALCHEMY
+    elif change == "second-remote":
+        resource = next(r for r in docs if r["metadata"]["name"] == ALCHEMY_SECOND)
+        resource["spec"]["data"][0]["remoteRef"]["key"] = "JLP_ALCHEMY_API_KEY"
     identity = approved_identity() if live else None
     receipt = live_approval(docs, release, identity) if live else ""
     with pytest.raises(ValueError):
