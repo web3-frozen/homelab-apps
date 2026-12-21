@@ -6,6 +6,7 @@ import yaml
 import pytest
 from check_jlp_paper import (
     check_auth, check_paper, check_route, live_approval, HOST, PLAN_B, RETIRED,
+    FALLBACK, HISTORY, HISTORY_ENV, HISTORY_SPEC,
     SIGNER, SIGNER_FIELDS, SIGNER_MOUNT, SIGNER_PATH_FIELDS, SIGNER_SPEC, SIGNER_VOLUME, WATCH,
 )
 
@@ -47,6 +48,12 @@ def test_signer_only_for_an_explicit_pacifica_live_profile():
     assert {v["name"] for v in pod["volumes"]} == {"state", "tmp"} | ({"solana-signer"} if live else set())
     bot, = pod["containers"]
     refs = {e["name"]: e["valueFrom"] for e in bot["env"]}
+    history = plan_b and replicas == 1
+    assert ("pacifica-history-rpc.yaml" in resources) is history
+    if history:
+        assert FALLBACK not in cfg
+        assert refs.pop(FALLBACK) == {"secretKeyRef": {"name": HISTORY, "key": FALLBACK}}
+        assert load(JLP / "pacifica-history-rpc.yaml")["spec"] == HISTORY_SPEC
     assert set(refs) == ({"SOLANA_WALLET_ADDRESS"} if plan_b else {"SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS"})
     for name in refs:
         assert refs[name]["secretKeyRef"] == {"name": "jlp-watch-addresses", "key": name}
@@ -61,7 +68,7 @@ def test_signer_only_for_an_explicit_pacifica_live_profile():
         if activation:
             assert replicas == 1 and cfg["PACIFICA_PREFUNDED_USDC"] == "10"
         elif replicas:
-            assert cfg["PACIFICA_PREFUNDED_USDC"] in ("0", "10")
+            assert cfg["PACIFICA_PREFUNDED_USDC"] == "10"
         else:
             assert cfg["PACIFICA_PREFUNDED_USDC"] == "0"
     if live:
@@ -224,7 +231,7 @@ def test_sso_bindings_cannot_be_disabled_or_reassigned(old, new):
 def rendered_paper():
     # Keep the security assertions executable on machines without kubectl.
     profile = load(JLP / "kustomization.yaml")
-    docs = [load(JLP / name) for name in profile["resources"] if name not in ("ingress.yaml", "pacifica-signer.yaml")]
+    docs = [load(JLP / name) for name in profile["resources"] if name not in ("ingress.yaml", "pacifica-signer.yaml", "pacifica-history-rpc.yaml")]
     name = "jlp-hedge-bot-config-1234567890"
     values = dict(
         row.split("=", 1) for row in (JLP / "paper.env").read_text().splitlines()
@@ -240,6 +247,8 @@ def rendered_paper():
     values["ADMIN_CONTROL_ENABLED"] = "false"
     values.update(AUTO_OPEN="false", LIVE_ENABLED="false")
     if values.get("HEDGE_VENUE") == "pacifica":
+        values[FALLBACK] = "https://solana-rpc.publicnode.com"
+        pod["containers"][0]["env"] = pod["containers"][0]["env"][:1]
         values["PLAN_B_IMAGE_DIGEST"] = RETIRED
         values["PACIFICA_PREFUNDED_USDC"] = "0"
         values.pop("PACIFICA_ACTIVATION_ONLY", None)
@@ -307,6 +316,16 @@ def test_on_disk_manifest_is_accepted_with_its_exact_approvals():
         check_paper(docs)
 
 
+def with_history_rpc(docs, pod, config):
+    del config[FALLBACK]
+    pod["containers"][0]["env"].append(deepcopy(HISTORY_ENV))
+    docs.append({
+        "kind": "ExternalSecret", "apiVersion": "external-secrets.io/v1",
+        "metadata": {"name": HISTORY, "namespace": "jlp-hedge-bot"},
+        "spec": deepcopy(HISTORY_SPEC),
+    })
+
+
 def test_paper_gate_refuses_signing_material_and_old_runtime():
     docs, spec, pod, config = rendered_paper()
     check_paper(docs)
@@ -331,7 +350,8 @@ def test_paper_gate_refuses_signing_material_and_old_runtime():
             check_paper(docs, unapproved)
     config["ADMIN_CONTROL_ENABLED"] = "true"
     if config.get("HEDGE_VENUE") == "pacifica":
-        config.update(AUTO_OPEN="true", PLAN_B_IMAGE_DIGEST=image.split("@")[-1])
+        config.update(AUTO_OPEN="true", PLAN_B_IMAGE_DIGEST=image.split("@")[-1], PACIFICA_PREFUNDED_USDC="10")
+        with_history_rpc(docs, pod, config)
     for r in active_routes()[0]:
         r["metadata"]["namespace"] = "jlp-hedge-bot"
         docs.append(r)
@@ -534,7 +554,7 @@ def test_public_https_requires_every_excluded_network(index):
     with pytest.raises(ValueError, match="unsafe egress"):
         check_paper(docs)
 
-def pacifica_docs(live=False, prefunded="0", activation=False):
+def pacifica_docs(live=False, prefunded="10", activation=False):
     docs, spec, pod, config = rendered_paper()
     bot, = pod["containers"]
     spec["replicas"] = 1
@@ -560,6 +580,7 @@ def pacifica_docs(live=False, prefunded="0", activation=False):
         config.update(PACIFICA_PREFUNDED_USDC=prefunded, AUTO_OPEN="true")
         config.pop("PACIFICA_ACTIVATION_ONLY", None)
     bot["env"] = bot["env"][:1]
+    with_history_rpc(docs, pod, config)
     pod["initContainers"][0]["args"][-1] = "init-state-volume"
     watch = next(row["spec"] for row in docs if row["metadata"]["name"] == WATCH)
     watch["data"] = watch["data"][:1]
@@ -703,43 +724,30 @@ def test_rendered_blueprint_and_loader_must_match_live_approval(changed):
 
 
 @pytest.mark.parametrize("live", [False, True])
-@pytest.mark.parametrize("prefunded", ["0", "10"])
-def test_regular_pacifica_accepts_zero_or_ten_prefund(live, prefunded):
-    docs, _, config, release = pacifica_docs(live, prefunded=prefunded)
+def test_regular_pacifica_requires_ten_even_with_fresh_approval(live):
+    docs, _, config, release = pacifica_docs(live)
     identity = approved_identity()
-    assert config["PACIFICA_PREFUNDED_USDC"] == prefunded
+    assert config["PACIFICA_PREFUNDED_USDC"] == "10"
     assert "PACIFICA_ACTIVATION_ONLY" not in config
     assert config["AUTO_OPEN"] == "true"
-    if live:
-        receipt = live_approval(docs, release, identity)
-        check_paper(docs, release, receipt, identity)
-    else:
-        check_paper(docs, release)
+    receipt = live_approval(docs, release, identity) if live else ""
+    check_paper(docs, release, receipt, identity)
     with pytest.raises(ValueError):
         check_paper(docs, "", "", identity)
 
 
 @pytest.mark.parametrize("live", [False, True])
-def test_regular_profiles_transition_to_ten_usdc_prefund_with_bound_receipt(live):
-    docs, _, config, release = pacifica_docs(live, prefunded="0")
+@pytest.mark.parametrize("amount", ["0", "1", "9", "10.0", "11", None])
+def test_trading_profile_cannot_skip_initial_payment(live, amount):
+    docs, _, config, release = pacifica_docs(live)
     identity = approved_identity()
-    if live:
-        before = live_approval(docs, release, identity)
-        check_paper(docs, release, before, identity)
+    if amount is None:
+        del config["PACIFICA_PREFUNDED_USDC"]
     else:
-        check_paper(docs, release)
-    config["PACIFICA_PREFUNDED_USDC"] = "10"
-    if live:
-        after = live_approval(docs, release, identity)
-        assert after != before
-        check_paper(docs, release, after, identity)
-        with pytest.raises(ValueError, match="separate LIVE"):
-            check_paper(docs, release, before, identity)
-    else:
-        check_paper(docs, release)
-        config["PACIFICA_PREFUNDED_USDC"] = "11"
-        with pytest.raises(ValueError):
-            check_paper(docs, release)
+        config["PACIFICA_PREFUNDED_USDC"] = amount
+    approval = live_approval(docs, release, identity) if live else ""
+    with pytest.raises(ValueError, match="requires ten USDC"):
+        check_paper(docs, release, approval, identity)
 
 
 @pytest.mark.parametrize("live", [False, True])
@@ -955,7 +963,11 @@ def test_live_receipts_do_not_transfer_between_zero_ten_and_activation_profiles(
     for docs, _, _, release in profiles:
         receipt = live_approval(docs, release, identity)
         receipts.append(receipt)
-        check_paper(docs, release, receipt, identity)
+        if len(receipts) == 1:
+            with pytest.raises(ValueError, match="requires ten USDC"):
+                check_paper(docs, release, receipt, identity)
+        else:
+            check_paper(docs, release, receipt, identity)
     assert len(set(receipts)) == len(profiles)
     for index, (docs, _, _, release) in enumerate(profiles):
         for other, receipt in enumerate(receipts):
@@ -975,6 +987,29 @@ def test_activation_live_receipt_binds_each_identity_component(index):
     changed[index] = {"modified": True}
     with pytest.raises(ValueError, match="separate LIVE"):
         check_paper(docs, release, receipt, changed)
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("activation", [False, True])
+def test_prior_pacifica_grant_cannot_restart_a_keeper(live, activation):
+    # Recreate the actual .5 grant. Even an exact manifest receipt cannot
+    # authorize the retired image with the new archival projection.
+    docs, pod, config, _ = pacifica_docs(live, activation=activation)
+    digest = "sha256:f094b901820ba7a9799ad073fa7d1484a410350e17787551f2836d92d6700d03"
+    revision = "51a36bb9641df7894d15a8f1fcb033e4e5959d96"
+    run = "50644706172/1"
+    for container in pod["containers"] + pod["initContainers"]:
+        container["image"] = container["image"].split("@")[0] + "@" + digest
+    spec = next(doc["spec"] for doc in docs if doc["kind"] == "Deployment")
+    spec["template"]["metadata"]["annotations"].update({
+        HOST + "/revision": revision, HOST + "/build": run,
+    })
+    config["PLAN_B_IMAGE_DIGEST"] = digest
+    release = f'{pod["containers"][0]["image"]} {revision} {run}'
+    identity = approved_identity()
+    receipt = live_approval(docs, release, identity) if live else ""
+    with pytest.raises(ValueError, match="unaccepted image"):
+        check_paper(docs, release, receipt, identity)
 
 
 @pytest.mark.parametrize("live,activation", [
@@ -1017,6 +1052,90 @@ def test_activation_cannot_bypass_existing_isolation_or_probe_rules(live, mutati
     elif mutation == "role":
         config["ADMIN_OPERATOR_USERNAME"] = "other"
     identity = approved_identity()
+    receipt = live_approval(docs, release, identity) if live else ""
+    with pytest.raises(ValueError):
+        check_paper(docs, release, receipt, identity)
+
+@pytest.mark.parametrize("activation", [False, True])
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("change", [
+    "primary", "config", "optional", "signer", "url", "source", "scope", "projection", "refresh",
+    "mutable", "type", "extra", "reference", "missing", "extra_input", "init", "extra_key", "merge",
+])
+def test_archive_is_exact_and_isolated_even_with_approval(activation, live, change):
+    docs, pod, config, release = pacifica_docs(live, "10", activation)
+    bot, = pod["containers"]
+    resource = next(r for r in docs if r["metadata"]["name"] == HISTORY)
+    spec = resource["spec"]
+    template = spec["target"]["template"]
+    ref = bot["env"][1]["valueFrom"]["secretKeyRef"]
+    if change == "primary":
+        config["SOLANA_RPC_URL"] = "https://mainnet.helius-rpc.com"
+    elif change == "config":
+        config[FALLBACK] = "https://solana-rpc.publicnode.com"
+    elif change == "optional":
+        ref["optional"] = True
+    elif change == "signer":
+        ref["name"] = SIGNER
+    elif change == "url":
+        template["data"][FALLBACK] = template["data"][FALLBACK].replace("mainnet.helius-rpc.com", "example.invalid")
+    elif change == "source":
+        spec["data"][0]["remoteRef"]["key"] = "JLP_SOLANA_KEYSTORE_JSON"
+    elif change == "scope":
+        spec["secretStoreRef"]["name"] = "other"
+    elif change == "projection":
+        template["data"][FALLBACK] = "{{ .rpc }}"
+    elif change == "refresh":
+        spec["refreshPolicy"] = "Periodic"
+    elif change == "mutable":
+        spec["target"]["immutable"] = False
+    elif change == "type":
+        spec["target"]["immutable"] = 1
+    elif change == "extra":
+        docs.append(deepcopy(resource))
+    elif change == "reference":
+        bot["env"].pop()
+    elif change == "missing":
+        docs.remove(resource)
+    elif change == "extra_input":
+        spec["data"].append({"secretKey": "unrelated", "remoteRef": {"key": "other"}})
+    elif change == "init":
+        pod["initContainers"][0]["env"] = [deepcopy(HISTORY_ENV)]
+    elif change == "extra_key":
+        template["data"]["other"] = "{{ .rpc }}"
+    elif change == "merge":
+        template["mergePolicy"] = "Merge"
+    identity = approved_identity() if live else None
+    receipt = live_approval(docs, release, identity) if live else ""
+    with pytest.raises(ValueError):
+        check_paper(docs, release, receipt, identity)
+
+
+def test_dormant_profile_does_not_sync_history_credentials():
+    docs, _, pod, cfg = rendered_paper()
+    with_history_rpc(docs, pod, cfg)
+    with pytest.raises(ValueError):
+        check_paper(docs)
+
+@pytest.mark.parametrize("activation", [False, True])
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("change", ["volume", "clone", "class", "retention", "size", "owner"])
+def test_cannot_rebind_the_original_ledger_even_with_fresh_approval(activation, live, change):
+    docs, _, _, release = pacifica_docs(live, "10", activation)
+    claim, = [r for r in docs if r["kind"] == "PersistentVolumeClaim"]
+    if change == "volume":
+        claim["spec"]["volumeName"] = "other"
+    elif change == "clone":
+        claim["spec"]["dataSource"] = {"kind": "PersistentVolumeClaim", "name": "other"}
+    elif change == "class":
+        claim["spec"]["storageClassName"] = "other"
+    elif change == "retention":
+        del claim["metadata"]["annotations"]["argocd.argoproj.io/sync-options"]
+    elif change == "size":
+        claim["spec"]["resources"]["requests"]["storage"] = "2Gi"
+    elif change == "owner":
+        claim["metadata"]["ownerReferences"] = [{"kind": "ReplicaSet", "name": "other"}]
+    identity = approved_identity() if live else None
     receipt = live_approval(docs, release, identity) if live else ""
     with pytest.raises(ValueError):
         check_paper(docs, release, receipt, identity)

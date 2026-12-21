@@ -11,13 +11,39 @@ import yaml
 
 
 RETIRED = "sha256:68ea0979823ee570d76bba1e8d962faf1d39012e41a15d28220d0cfc11916476"
+# Keep paused manifests valid during a protected policy transition, but
+# refuse every pre-archive Pacifica image even with an old release receipt.
+RETIRED_IMAGES = (
+    RETIRED,
+    "sha256:7fbe5215d84cabf8c8d62d32a2f566db8b43c286fd6750e8c76678b3e58ed140",  # Pacifica .1
+    "sha256:b9bf6790cb0df9124e8f9a77093026907a0299e05613b7fb8f17ed8ad8c2d0a5",  # Pacifica .2
+    "sha256:0aaed7cbc43b96802c6b743a7265261f2a854a4cfc93a07d7d9dc59bee058e15",  # Pacifica .3
+    "sha256:43018ed8689023b3b51f13215be8b0a552f19ef850dd9f952c58a2b624e5f299",  # Pacifica .4
+    "sha256:f094b901820ba7a9799ad073fa7d1484a410350e17787551f2836d92d6700d03",  # Pacifica .5
+)
 APP = "jlp-hedge-bot"
 HOST = "jlp.dummysui.monster"
 CLIENT = "221.124.77.37"
 RULE = f"Host(`{HOST}`) && Header(`X-Forwarded-Proto`, `https`) && Header(`CF-Connecting-IP`, `{CLIENT}`)"
 IP_POLICY = {"ipAllowList": {"sourceRange": [CLIENT + "/32"], "ipStrategy": {"depth": 1}}}
 WATCH = "jlp-watch-addresses"
+HISTORY = "jlp-pacifica-history-rpc-a788fd658006205395ca40ab16a169a8"
+FALLBACK = "SOLANA_RPC_FALLBACK_URL"
 OWNER = {"kind": "ClusterSecretStore", "name": "infisical"}
+HISTORY_SPEC = {
+    "refreshPolicy": "CreatedOnce", "secretStoreRef": OWNER,
+    "target": {
+        "name": HISTORY, "creationPolicy": "Owner", "deletionPolicy": "Retain", "immutable": True,
+        "template": {"type": "Opaque", "engineVersion": "v2", "mergePolicy": "Replace",
+                     "data": {FALLBACK: (
+                         '{{ if mustRegexMatch "^[A-Za-z0-9_-]{16,128}$" .rpc }}'
+                         'https://mainnet.helius-rpc.com/?api-key={{ .rpc }}'
+                         '{{ else }}{{ .INVALID_HELIUS_KEY }}{{ end }}'
+                     )}},
+    },
+    "data": [{"secretKey": "rpc", "remoteRef": {"key": "JLP_HELIUS_API_KEY"}}],
+}
+HISTORY_ENV = {"name": FALLBACK, "valueFrom": {"secretKeyRef": {"name": HISTORY, "key": FALLBACK}}}
 PAPER_FIELDS = frozenset("""
     LIVE_ENABLED HL_ALLOW_MASTER_KEY SOLANA_RPC_URL SOLANA_RPC_FALLBACK_URL
     TARGET_LEVERAGE MIN_LEVERAGE MAX_LEVERAGE EMERGENCY_LTV_PCT WARN_LTV_PCT
@@ -41,7 +67,7 @@ def one(items, kind):
     return found[0]
 
 
-SIGNER = "jlp-pacifica-signer"
+SIGNER = "jlp-pacifica-signer-50812b4035fa1da86d1bea8a02257d48"
 SIGNER_DIR = "/run/secrets/jlp-pacifica"
 SIGNER_MOUNT = {"name": "solana-signer", "mountPath": SIGNER_DIR, "readOnly": True}
 SIGNER_VOLUME = {"name": "solana-signer", "secret": {
@@ -125,6 +151,9 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     ])
     replicas = one(items, "Deployment")["spec"]["replicas"]
     active = type(replicas) is int and replicas == 1
+    history = pacifica and active
+    if history:
+        approved.update(["ExternalSecret"])
     if activation:
         require(active, "activation requires one active Pacifica replica")
     if live:
@@ -179,7 +208,7 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     # Receipt of human review is a repository variable outside this change.
     # The source CI emits the candidate tuple after verifying the private image.
     if spec["replicas"]:
-        require(not image.endswith(RETIRED), "unaccepted image")
+        require(not image.endswith(RETIRED_IMAGES), "unaccepted image")
         revision = annotations.get("jlp.dummysui.monster/revision")
         run = annotations.get("jlp.dummysui.monster/build")
         require(isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision)
@@ -211,7 +240,13 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     mount = {"name": "state", "mountPath": "/var/lib/jlp-hedge-bot"}
     claim = one(items, "PersistentVolumeClaim")
     require(claim["metadata"]["name"] == APP + "-state"
-            and claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+            and claim["metadata"].get("annotations") == {"argocd.argoproj.io/sync-options": "Prune=false,Delete=false"}
+            and "ownerReferences" not in claim["metadata"]
+            and claim["spec"] == {
+                "accessModes": ["ReadWriteOnce"],
+                "storageClassName": "longhorn",
+                "resources": {"requests": {"storage": "1Gi"}},
+            }
             and init.get("volumeMounts") == [mount]
             and bot.get("volumeMounts") == [mount, {"name": "tmp", "mountPath": "/tmp"}]
                 + ([SIGNER_MOUNT] if live else [])
@@ -219,7 +254,7 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
                 {"name": "state", "persistentVolumeClaim": {"claimName": APP + "-state"}},
                 {"name": "tmp", "emptyDir": {"sizeLimit": "32Mi"}},
             ] + ([SIGNER_VOLUME] if live else []), "unexpected state volume or mount")
-    check_secrets(items, pacifica, live)
+    check_secrets(items, pacifica, live, history)
     name = cm["metadata"]["name"]
     require(cm.get("immutable") and re.fullmatch(APP + r"-config-[a-z0-9]{10}", name), "mutable settings")
     require(bot["envFrom"] == [{"configMapRef": {"name": name}}], "unsafe environment inheritance")
@@ -243,13 +278,16 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
         if activation:
             require(prefunded == "10", "activation requires ten USDC prefund")
         elif active:
-            require(prefunded in ("0", "10"), "unapproved Pacifica prefund")
+            # This dedicated account trades only after the reconciled first deposit.
+            require(prefunded == "10", "active Pacifica requires ten USDC prefund")
         else:
             require(prefunded == "0", "dormant Pacifica requires zero prefund")
         expected = (set(PAPER_FIELDS - {"HL_ALLOW_MASTER_KEY"}) | set(pinned)
                     | {PREFUNDED_FIELD})
         if activation:
             expected.add(ACTIVATION_FIELD)
+        if history:
+            expected.remove(FALLBACK)
         require(set(cfg) == expected, "unknown Plan B settings")
     else:
         require(set(cfg) == PAPER_FIELDS, "unapproved or missing settings")
@@ -262,14 +300,14 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
             and cfg["HTTP_PORT"] == "8080" and cfg["ADMIN_PORT"] == "8081", "probe or auth configuration")
     require(cfg["STATE_DIR"] == mount["mountPath"] + "/state", "incorrect state directory")
     require(cfg["SOLANA_RPC_URL"] == "https://api.mainnet-beta.solana.com" and
-            cfg["SOLANA_RPC_FALLBACK_URL"] == "https://solana-rpc.publicnode.com", "unexpected public RPC")
+            (history or cfg[FALLBACK] == "https://solana-rpc.publicnode.com"), "unexpected public RPC")
     require(0 < float(cfg["MAX_SINGLE_TRADE_USD"]) <= 10000 and
             0 < float(cfg["MAX_DAILY_TURNOVER_USD"]) <= 20000 and
             0 < int(cfg["MAX_DAILY_TRADES"]) <= 24, "budget exceeds PAPER envelope")
     require(bot["env"] == [
         {"name": key, "valueFrom": {"secretKeyRef": {"name": WATCH, "key": key}}}
         for key in (("SOLANA_WALLET_ADDRESS",) if pacifica else ("SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS"))
-    ], "watch addresses only")
+    ] + ([HISTORY_ENV] if history else []), "watch address or history RPC projection")
     svc = one(items, "Service")["spec"]
     require(svc["type"] == "ClusterIP" and svc.get("publishNotReadyAddresses") is True, "metrics unavailable")
     match = {"app": APP, "app.kubernetes.io/name": APP}
@@ -338,11 +376,16 @@ def solana_template():
     )
 
 
-def check_secrets(items, pacifica=False, live=False):
+def check_secrets(items, pacifica=False, live=False, history=False):
     sources = [i for i in items if i["kind"] == "ExternalSecret"]
-    require(len(sources) == 2 + int(live) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
+    require(len(sources) == 2 + int(live) + int(history) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
             "unexpected secret provider")
     by_name = {r["metadata"]["name"]: r["spec"] for r in sources}
+    if history:
+        # Match the entire projection, including the fixed origin and the
+        # only allowed query parameter. Reject lookalike JSON types.
+        require(json.dumps(by_name.get(HISTORY), sort_keys=True) == json.dumps(HISTORY_SPEC, sort_keys=True),
+                "dedicated historical RPC only")
     if live:
         require(by_name.get(SIGNER) == SIGNER_SPEC, "Solana owner projection only")
     # A template can otherwise copy source data into arbitrary keys.
