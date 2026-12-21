@@ -12,7 +12,7 @@ import yaml
 
 RETIRED = "sha256:68ea0979823ee570d76bba1e8d962faf1d39012e41a15d28220d0cfc11916476"
 # Keep paused manifests valid during a protected policy transition, but
-# refuse every pre-archive Pacifica image even with an old release receipt.
+# refuse every pre-pair Pacifica image even with an old release receipt.
 RETIRED_IMAGES = (
     RETIRED,
     "sha256:7fbe5215d84cabf8c8d62d32a2f566db8b43c286fd6750e8c76678b3e58ed140",  # Pacifica .1
@@ -20,6 +20,8 @@ RETIRED_IMAGES = (
     "sha256:0aaed7cbc43b96802c6b743a7265261f2a854a4cfc93a07d7d9dc59bee058e15",  # Pacifica .3
     "sha256:43018ed8689023b3b51f13215be8b0a552f19ef850dd9f952c58a2b624e5f299",  # Pacifica .4
     "sha256:f094b901820ba7a9799ad073fa7d1484a410350e17787551f2836d92d6700d03",  # Pacifica .5
+    "sha256:955151310774b2edb4c62e3515247d75c0ae0f45795cf44b8d6f0db3d493352c",  # Pacifica .6
+    "sha256:b467e2cdfb235831939e49a74de424385c1c7389eca099eb7e051c1537c72d47",  # Pacifica .7
 )
 APP = "jlp-hedge-bot"
 HOST = "jlp.dummysui.monster"
@@ -44,6 +46,23 @@ HISTORY_SPEC = {
     "data": [{"secretKey": "rpc", "remoteRef": {"key": "JLP_HELIUS_API_KEY"}}],
 }
 HISTORY_ENV = {"name": FALLBACK, "valueFrom": {"secretKeyRef": {"name": HISTORY, "key": FALLBACK}}}
+ALCHEMY = "jlp-pacifica-alchemy-rpc-05ee600197cd49e6b81e61c16628ed53"
+PRIMARY = "SOLANA_RPC_URL"
+PAIR = "PLAN_B_RPC_PAIR"
+ALCHEMY_SPEC = {
+    "refreshPolicy": "CreatedOnce", "secretStoreRef": OWNER,
+    "target": {
+        "name": ALCHEMY, "creationPolicy": "Owner", "deletionPolicy": "Retain", "immutable": True,
+        "template": {"type": "Opaque", "engineVersion": "v2", "mergePolicy": "Replace",
+                     "data": {PRIMARY: (
+                         '{{ if mustRegexMatch "^[A-Za-z0-9_-]{16,128}$" .rpc }}'
+                         'https://solana-mainnet.g.alchemy.com/v2/{{ .rpc }}'
+                         '{{ else }}{{ .INVALID_ALCHEMY_KEY }}{{ end }}'
+                     )}},
+    },
+    "data": [{"secretKey": "rpc", "remoteRef": {"key": "JLP_ALCHEMY_API_KEY"}}],
+}
+ALCHEMY_ENV = {"name": PRIMARY, "valueFrom": {"secretKeyRef": {"name": ALCHEMY, "key": PRIMARY}}}
 PAPER_FIELDS = frozenset("""
     LIVE_ENABLED HL_ALLOW_MASTER_KEY SOLANA_RPC_URL SOLANA_RPC_FALLBACK_URL
     TARGET_LEVERAGE MIN_LEVERAGE MAX_LEVERAGE EMERGENCY_LTV_PCT WARN_LTV_PCT
@@ -153,7 +172,7 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     active = type(replicas) is int and replicas == 1
     history = pacifica and active
     if history:
-        approved.update(["ExternalSecret"])
+        approved.update(["ExternalSecret", "ExternalSecret"])
     if activation:
         require(active, "activation requires one active Pacifica replica")
     if live:
@@ -268,6 +287,8 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
             "AUTO_OPEN": "true" if active else "false",
             "LIVE_ENABLED": "true" if live else "false",
         })
+        if history:
+            pinned[PAIR] = "alchemy-helius"
         if activation:
             pinned.update(ACTIVATION_POLICY)
         if live:
@@ -288,6 +309,7 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
             expected.add(ACTIVATION_FIELD)
         if history:
             expected.remove(FALLBACK)
+            expected.remove(PRIMARY)
         require(set(cfg) == expected, "unknown Plan B settings")
     else:
         require(set(cfg) == PAPER_FIELDS, "unapproved or missing settings")
@@ -299,15 +321,16 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     require(cfg["BIND_HOST"] == "0.0.0.0" and cfg["ADMIN_REQUIRE_AUTH"] == "true"
             and cfg["HTTP_PORT"] == "8080" and cfg["ADMIN_PORT"] == "8081", "probe or auth configuration")
     require(cfg["STATE_DIR"] == mount["mountPath"] + "/state", "incorrect state directory")
-    require(cfg["SOLANA_RPC_URL"] == "https://api.mainnet-beta.solana.com" and
-            (history or cfg[FALLBACK] == "https://solana-rpc.publicnode.com"), "unexpected public RPC")
+    if not history:
+        require(cfg[PRIMARY] == "https://api.mainnet-beta.solana.com" and
+                cfg[FALLBACK] == "https://solana-rpc.publicnode.com", "unexpected public RPC")
     require(0 < float(cfg["MAX_SINGLE_TRADE_USD"]) <= 10000 and
             0 < float(cfg["MAX_DAILY_TURNOVER_USD"]) <= 20000 and
             0 < int(cfg["MAX_DAILY_TRADES"]) <= 24, "budget exceeds PAPER envelope")
     require(bot["env"] == [
         {"name": key, "valueFrom": {"secretKeyRef": {"name": WATCH, "key": key}}}
         for key in (("SOLANA_WALLET_ADDRESS",) if pacifica else ("SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS"))
-    ] + ([HISTORY_ENV] if history else []), "watch address or history RPC projection")
+    ] + ([HISTORY_ENV, ALCHEMY_ENV] if history else []), "watch address or history RPC projection")
     svc = one(items, "Service")["spec"]
     require(svc["type"] == "ClusterIP" and svc.get("publishNotReadyAddresses") is True, "metrics unavailable")
     match = {"app": APP, "app.kubernetes.io/name": APP}
@@ -378,7 +401,7 @@ def solana_template():
 
 def check_secrets(items, pacifica=False, live=False, history=False):
     sources = [i for i in items if i["kind"] == "ExternalSecret"]
-    require(len(sources) == 2 + int(live) + int(history) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
+    require(len(sources) == 2 + int(live) + 2 * int(history) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
             "unexpected secret provider")
     by_name = {r["metadata"]["name"]: r["spec"] for r in sources}
     if history:
@@ -386,6 +409,8 @@ def check_secrets(items, pacifica=False, live=False, history=False):
         # only allowed query parameter. Reject lookalike JSON types.
         require(json.dumps(by_name.get(HISTORY), sort_keys=True) == json.dumps(HISTORY_SPEC, sort_keys=True),
                 "dedicated historical RPC only")
+        require(json.dumps(by_name.get(ALCHEMY), sort_keys=True) == json.dumps(ALCHEMY_SPEC, sort_keys=True),
+                "dedicated Alchemy RPC only")
     if live:
         require(by_name.get(SIGNER) == SIGNER_SPEC, "Solana owner projection only")
     # A template can otherwise copy source data into arbitrary keys.

@@ -1,0 +1,28 @@
+# Infra credential only. Keep the final endpoint out of ConfigMaps and all init containers.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: jlp-pacifica-alchemy-rpc-05ee600197cd49e6b81e61c16628ed53
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: infisical
+  target:
+    name: jlp-pacifica-alchemy-rpc-05ee600197cd49e6b81e61c16628ed53
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    immutable: true
+    template:
+      type: Opaque
+      engineVersion: v2
+      mergePolicy: Replace
+      data:
+        SOLANA_RPC_URL: >-
+          {{ if mustRegexMatch "^[A-Za-z0-9_-]{16,128}$" .rpc }}https://solana-mainnet.g.alchemy.com/v2/{{ .rpc }}{{ else }}{{ .INVALID_ALCHEMY_KEY }}{{ end }}
+  data:
+    - secretKey: rpc
+      remoteRef:
+        key: JLP_ALCHEMY_API_KEY
