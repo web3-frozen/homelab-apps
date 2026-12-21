@@ -10,3 +10,4 @@ resources:
   - ingress.yaml
   - infisical-ingress.yaml
   - aero-auth-ingress.yaml
+  - jlp-auth-ingress.yaml

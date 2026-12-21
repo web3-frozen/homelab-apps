@@ -7,8 +7,11 @@ resources:
   - storage.yaml
   - external-secret.yaml
   - watch-external-secret.yaml
+  - pacifica-history-rpc.yaml
+  - pacifica-alchemy-rpc.yaml
   - deployment.yaml
   - service.yaml
+  - ingress.yaml
   - network-policy.yaml
   - servicemonitor.yaml
   - prometheusrules.yaml
@@ -29,4 +32,4 @@ configMapGenerator:
 images:
   - name: ghcr.io/web3-frozen/jlp-hedge-bot
     newName: ghcr.io/web3-frozen/jlp-hedge-bot
-    digest: sha256:b467e2cdfb235831939e49a74de424385c1c7389eca099eb7e051c1537c72d47
+    digest: sha256:ccfcc90e478cf68ee91b00d785603e93e7a226af9171daa93ecb07cb4f7ab6dc
