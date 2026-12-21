@@ -10,6 +10,18 @@ data:
     metadata:
       name: Homelab SSO
     entries:
+      # Ensure the agent service account exists on clean imports without
+      # overwriting an existing instance's attributes or out-of-band app password.
+      - model: authentik_core.user
+        id: svc-t3-agent
+        state: created
+        identifiers:
+          username: svc-t3-agent
+        attrs:
+          name: svc-t3-agent
+          type: service_account
+          is_active: true
+
       - model: authentik_core.group
         id: homelab-admins
         identifiers:
@@ -17,7 +29,7 @@ data:
         attrs:
           users:
             - !Find [authentik_core.user, [username, akadmin]]
-            - !Find [authentik_core.user, [username, svc-t3-agent]]
+            - !KeyOf svc-t3-agent
 
       - model: authentik_providers_oauth2.oauth2provider
         id: argocd-provider
