@@ -17,6 +17,7 @@ data:
         attrs:
           users:
             - !Find [authentik_core.user, [username, akadmin]]
+            - !Find [authentik_core.user, [username, svc-t3-agent]]
 
       - model: authentik_providers_oauth2.oauth2provider
         id: argocd-provider
@@ -31,6 +32,7 @@ data:
           invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
           grant_types:
             - authorization_code
+            - client_credentials
             - refresh_token
           include_claims_in_id_token: true
           issuer_mode: per_provider
@@ -71,6 +73,7 @@ data:
           invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
           grant_types:
             - authorization_code
+            - client_credentials
             - refresh_token
           include_claims_in_id_token: true
           issuer_mode: per_provider

@@ -79,6 +79,17 @@ spec:
               role_attribute_path: contains(groups[*], 'homelab-admins') && 'Admin' || 'Viewer'
               role_attribute_strict: false
               use_pkce: true
+            auth.jwt:
+              enabled: true
+              header_name: X-JWT-Assertion
+              jwk_set_url: https://auth.dummysui.monster/application/o/grafana/jwks/
+              cache_ttl: 60m
+              username_claim: preferred_username
+              email_attribute_path: email || preferred_username
+              expect_claims: '{"iss": "https://auth.dummysui.monster/application/o/grafana/", "aud": "grafana"}'
+              role_attribute_path: contains(groups[*], 'homelab-admins') && 'Admin' || 'Viewer'
+              role_attribute_strict: false
+              auto_sign_up: true
         prometheus:
           prometheusSpec:
             enableRemoteWriteReceiver: true
