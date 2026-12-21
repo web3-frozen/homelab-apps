@@ -7,8 +7,8 @@ metadata:
     app.kubernetes.io/name: jlp-hedge-bot
     app.kubernetes.io/part-of: jlp-hedge-bot
 spec:
-  # Stopped during the protected policy transition. Retain all state.
-  replicas: 0
+  # A single PAPER observer with one account-scoped SQLite writer.
+  replicas: 1
   revisionHistoryLimit: 3
   strategy:
     type: Recreate
@@ -24,8 +24,8 @@ spec:
         app.kubernetes.io/part-of: jlp-hedge-bot
       annotations:
         linkerd.io/inject: disabled
-        jlp.dummysui.monster/revision: "0903ce2b231dd5855aa3dd47c67c0b5ca238979b"
-        jlp.dummysui.monster/build: "50807028309/1"
+        jlp.dummysui.monster/revision: "5b94d09017d9da9c39b24192899cf190c98d2f8a"
+        jlp.dummysui.monster/build: "50847917786/1"
     spec:
       imagePullSecrets:
         - name: ghcr-pull-secret
@@ -83,6 +83,22 @@ spec:
                 secretKeyRef:
                   name: jlp-watch-addresses
                   key: SOLANA_WALLET_ADDRESS
+            - name: SOLANA_RPC_FALLBACK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-pacifica-history-rpc-a788fd658006205395ca40ab16a169a8
+                  key: SOLANA_RPC_FALLBACK_URL
+            - name: SOLANA_RPC_URL
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-pacifica-alchemy-rpc-05ee600197cd49e6b81e61c16628ed53
+                  key: SOLANA_RPC_URL
+            - name: JLP_ALCHEMY_API_KEY_SECOND
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-pacifica-alchemy-rpc-second-0f0aa8ee604883618b3d6f87c06cf1c9
+                  key: JLP_ALCHEMY_API_KEY_SECOND
+                  optional: true
 
           resources:
             requests:
