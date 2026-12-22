@@ -8,6 +8,7 @@ from check_jlp_paper import (
     check_auth, check_paper, check_route, live_approval, HOST, PLAN_B, RETIRED,
     FALLBACK, HISTORY, HISTORY_ENV, HISTORY_SPEC, PRIMARY, ALCHEMY, ALCHEMY_ENV, ALCHEMY_SPEC,
     ALCHEMY_SECOND, ALCHEMY_SECOND_ENV, ALCHEMY_SECOND_SPEC, SECOND, PAIR,
+    TELEGRAM, TELEGRAM_SPEC, TELEGRAM_TOKEN_ENV, TELEGRAM_CHAT_ENV, TG_TOKEN, TG_CHAT,
     SIGNER, SIGNER_FIELDS, SIGNER_MOUNT, SIGNER_PATH_FIELDS, SIGNER_SPEC, SIGNER_VOLUME, WATCH,
 )
 
@@ -53,6 +54,7 @@ def test_signer_only_for_an_explicit_pacifica_live_profile():
     assert ("pacifica-history-rpc.yaml" in resources) is history
     assert ("pacifica-alchemy-rpc.yaml" in resources) is history
     assert ("pacifica-alchemy-rpc-second.yaml" in resources) is history
+    assert ("pacifica-telegram.yaml" in resources) is history
     if history:
         assert cfg[PAIR] == "alchemy-helius"
         assert PRIMARY not in cfg and FALLBACK not in cfg
@@ -62,6 +64,9 @@ def test_signer_only_for_an_explicit_pacifica_live_profile():
         assert load(JLP / "pacifica-alchemy-rpc-second.yaml")["spec"] == ALCHEMY_SECOND_SPEC
         assert refs.pop(FALLBACK) == {"secretKeyRef": {"name": HISTORY, "key": FALLBACK}}
         assert load(JLP / "pacifica-history-rpc.yaml")["spec"] == HISTORY_SPEC
+        assert refs.pop(TG_TOKEN) == {"secretKeyRef": {"name": TELEGRAM, "key": TG_TOKEN}}
+        assert refs.pop(TG_CHAT) == {"secretKeyRef": {"name": TELEGRAM, "key": TG_CHAT}}
+        assert load(JLP / "pacifica-telegram.yaml")["spec"] == TELEGRAM_SPEC
     assert set(refs) == ({"SOLANA_WALLET_ADDRESS"} if plan_b else {"SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS"})
     for name in refs:
         assert refs[name]["secretKeyRef"] == {"name": "jlp-watch-addresses", "key": name}
@@ -239,7 +244,7 @@ def test_sso_bindings_cannot_be_disabled_or_reassigned(old, new):
 def rendered_paper():
     # Keep the security assertions executable on machines without kubectl.
     profile = load(JLP / "kustomization.yaml")
-    docs = [load(JLP / name) for name in profile["resources"] if name not in ("ingress.yaml", "pacifica-signer.yaml", "pacifica-history-rpc.yaml", "pacifica-alchemy-rpc.yaml", "pacifica-alchemy-rpc-second.yaml")]
+    docs = [load(JLP / name) for name in profile["resources"] if name not in ("ingress.yaml", "pacifica-signer.yaml", "pacifica-history-rpc.yaml", "pacifica-alchemy-rpc.yaml", "pacifica-alchemy-rpc-second.yaml", "pacifica-telegram.yaml")]
     name = "jlp-hedge-bot-config-1234567890"
     values = dict(
         row.split("=", 1) for row in (JLP / "paper.env").read_text().splitlines()
@@ -346,6 +351,13 @@ def with_history_rpc(docs, pod, config):
         "kind": "ExternalSecret", "apiVersion": "external-secrets.io/v1",
         "metadata": {"name": ALCHEMY_SECOND, "namespace": "jlp-hedge-bot"},
         "spec": deepcopy(ALCHEMY_SECOND_SPEC),
+    })
+    pod["containers"][0]["env"].append(deepcopy(TELEGRAM_TOKEN_ENV))
+    pod["containers"][0]["env"].append(deepcopy(TELEGRAM_CHAT_ENV))
+    docs.append({
+        "kind": "ExternalSecret", "apiVersion": "external-secrets.io/v1",
+        "metadata": {"name": TELEGRAM, "namespace": "jlp-hedge-bot"},
+        "spec": deepcopy(TELEGRAM_SPEC),
     })
 
 
@@ -1187,6 +1199,63 @@ def test_pinned_provider_pair(live, activation, change):
     elif change == "second-remote":
         resource = next(r for r in docs if r["metadata"]["name"] == ALCHEMY_SECOND)
         resource["spec"]["data"][0]["remoteRef"]["key"] = "JLP_ALCHEMY_API_KEY"
+    identity = approved_identity() if live else None
+    receipt = live_approval(docs, release, identity) if live else ""
+    with pytest.raises(ValueError):
+        check_paper(docs, release, receipt, identity)
+
+
+@pytest.mark.parametrize("activation", [False, True])
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("change", [
+    "config_token", "config_chat", "optional", "signer", "template", "source_token", "source_chat",
+    "scope", "refresh", "mutable", "type", "extra", "missing_env", "missing_resource",
+    "extra_input", "init", "extra_key", "merge", "swap_env",
+])
+def test_telegram_projection_is_exact_and_isolated_even_with_approval(activation, live, change):
+    docs, pod, config, release = pacifica_docs(live, "10", activation)
+    bot, = pod["containers"]
+    resource = next(r for r in docs if r["metadata"]["name"] == TELEGRAM)
+    spec = resource["spec"]
+    template = spec["target"]["template"]
+    if change == "config_token":
+        config[TG_TOKEN] = "123456:invalid"
+    elif change == "config_chat":
+        config[TG_CHAT] = "123456"
+    elif change == "optional":
+        bot["env"][4]["valueFrom"]["secretKeyRef"]["optional"] = True
+    elif change == "signer":
+        bot["env"][4]["valueFrom"]["secretKeyRef"]["name"] = SIGNER
+    elif change == "template":
+        template["data"][TG_TOKEN] = "{{ .token }}"
+    elif change == "source_token":
+        spec["data"][0]["remoteRef"]["key"] = "JLP_SOLANA_KEYSTORE_JSON"
+    elif change == "source_chat":
+        spec["data"][1]["remoteRef"]["key"] = "JLP_SOLANA_KEYSTORE_PASSPHRASE"
+    elif change == "scope":
+        spec["secretStoreRef"]["name"] = "other"
+    elif change == "refresh":
+        spec["refreshPolicy"] = "Periodic"
+    elif change == "mutable":
+        spec["target"]["immutable"] = False
+    elif change == "type":
+        spec["target"]["immutable"] = 1
+    elif change == "extra":
+        docs.append(deepcopy(resource))
+    elif change == "missing_env":
+        bot["env"].pop(5)
+    elif change == "missing_resource":
+        docs.remove(resource)
+    elif change == "extra_input":
+        spec["data"].append({"secretKey": "unrelated", "remoteRef": {"key": "other"}})
+    elif change == "init":
+        pod["initContainers"][0]["env"] = [deepcopy(bot["env"][4])]
+    elif change == "extra_key":
+        template["data"]["other"] = "{{ .token }}"
+    elif change == "merge":
+        template["mergePolicy"] = "Merge"
+    elif change == "swap_env":
+        bot["env"][4], bot["env"][5] = bot["env"][5], bot["env"][4]
     identity = approved_identity() if live else None
     receipt = live_approval(docs, release, identity) if live else ""
     with pytest.raises(ValueError):

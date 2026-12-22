@@ -79,6 +79,34 @@ ALCHEMY_SECOND_SPEC = {
     "data": [{"secretKey": "rpc", "remoteRef": {"key": SECOND}}],
 }
 ALCHEMY_SECOND_ENV = {"name": SECOND, "valueFrom": {"secretKeyRef": {"name": ALCHEMY_SECOND, "key": SECOND, "optional": True}}}
+TELEGRAM = "jlp-pacifica-telegram-8db7fa62ca750ce6f0d735fc79896263"
+TG_TOKEN = "TELEGRAM_BOT_TOKEN"
+TG_CHAT = "TELEGRAM_CHAT_ID"
+TELEGRAM_SPEC = {
+    "refreshPolicy": "CreatedOnce", "secretStoreRef": OWNER,
+    "target": {
+        "name": TELEGRAM, "creationPolicy": "Owner", "deletionPolicy": "Retain", "immutable": True,
+        "template": {"type": "Opaque", "engineVersion": "v2", "mergePolicy": "Replace",
+                     "data": {
+                         TG_TOKEN: (
+                             '{{ $t := trim .token }}'
+                             '{{ if mustRegexMatch "^[0-9]{6,16}:[A-Za-z0-9_-]{20,128}$" $t }}{{ $t }}'
+                             '{{ else }}{{ .INVALID_TELEGRAM_BOT_TOKEN }}{{ end }}'
+                         ),
+                         TG_CHAT: (
+                             '{{ $c := trim .chat }}'
+                             '{{ if mustRegexMatch "^-?[0-9]{1,20}$" $c }}{{ $c }}'
+                             '{{ else }}{{ .INVALID_TELEGRAM_CHAT_ID }}{{ end }}'
+                         ),
+                     }},
+    },
+    "data": [
+        {"secretKey": "token", "remoteRef": {"key": "INFRA_TELEGRAM_BOT_TOKEN"}},
+        {"secretKey": "chat", "remoteRef": {"key": "INFRA_TELEGRAM_BOT_CHAT_ID"}},
+    ],
+}
+TELEGRAM_TOKEN_ENV = {"name": TG_TOKEN, "valueFrom": {"secretKeyRef": {"name": TELEGRAM, "key": TG_TOKEN}}}
+TELEGRAM_CHAT_ENV = {"name": TG_CHAT, "valueFrom": {"secretKeyRef": {"name": TELEGRAM, "key": TG_CHAT}}}
 PAPER_FIELDS = frozenset("""
     LIVE_ENABLED HL_ALLOW_MASTER_KEY SOLANA_RPC_URL SOLANA_RPC_FALLBACK_URL
     TARGET_LEVERAGE MIN_LEVERAGE MAX_LEVERAGE EMERGENCY_LTV_PCT WARN_LTV_PCT
@@ -188,7 +216,7 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     active = type(replicas) is int and replicas == 1
     history = pacifica and active
     if history:
-        approved.update(["ExternalSecret", "ExternalSecret", "ExternalSecret"])
+        approved.update(["ExternalSecret", "ExternalSecret", "ExternalSecret", "ExternalSecret"])
     if activation:
         require(active, "activation requires one active Pacifica replica")
     if live:
@@ -346,7 +374,8 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     require(bot["env"] == [
         {"name": key, "valueFrom": {"secretKeyRef": {"name": WATCH, "key": key}}}
         for key in (("SOLANA_WALLET_ADDRESS",) if pacifica else ("SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS"))
-    ] + ([HISTORY_ENV, ALCHEMY_ENV, ALCHEMY_SECOND_ENV] if history else []), "watch address or history RPC projection")
+    ] + ([HISTORY_ENV, ALCHEMY_ENV, ALCHEMY_SECOND_ENV, TELEGRAM_TOKEN_ENV, TELEGRAM_CHAT_ENV] if history else []),
+        "watch address, history RPC or Telegram projection")
     svc = one(items, "Service")["spec"]
     require(svc["type"] == "ClusterIP" and svc.get("publishNotReadyAddresses") is True, "metrics unavailable")
     match = {"app": APP, "app.kubernetes.io/name": APP}
@@ -417,7 +446,7 @@ def solana_template():
 
 def check_secrets(items, pacifica=False, live=False, history=False):
     sources = [i for i in items if i["kind"] == "ExternalSecret"]
-    require(len(sources) == 2 + int(live) + 3 * int(history) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
+    require(len(sources) == 2 + int(live) + 4 * int(history) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
             "unexpected secret provider")
     by_name = {r["metadata"]["name"]: r["spec"] for r in sources}
     if history:
@@ -429,6 +458,8 @@ def check_secrets(items, pacifica=False, live=False, history=False):
                 "dedicated Alchemy RPC only")
         require(json.dumps(by_name.get(ALCHEMY_SECOND), sort_keys=True) == json.dumps(ALCHEMY_SECOND_SPEC, sort_keys=True),
                 "dedicated secondary Alchemy RPC only")
+        require(json.dumps(by_name.get(TELEGRAM), sort_keys=True) == json.dumps(TELEGRAM_SPEC, sort_keys=True),
+                "dedicated Telegram notification secret only")
     if live:
         require(by_name.get(SIGNER) == SIGNER_SPEC, "Solana owner projection only")
     # A template can otherwise copy source data into arbitrary keys.
