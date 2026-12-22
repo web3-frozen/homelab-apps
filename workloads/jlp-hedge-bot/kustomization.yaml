@@ -11,6 +11,7 @@ resources:
   - pacifica-alchemy-rpc.yaml
   - pacifica-alchemy-rpc-second.yaml
   - pacifica-telegram.yaml
+  - pacifica-signer.yaml
   - deployment.yaml
   - service.yaml
   - ingress.yaml
@@ -18,7 +19,7 @@ resources:
   - servicemonitor.yaml
   - prometheusrules.yaml
 
-# PAPER only. Both containers use the approved private OCI index.
+# Explicit LIVE Pacifica Plan B. Both containers use the approved private OCI index.
 # Give settings changes an immutable name, so they roll the pod.
 configMapGenerator:
   - name: jlp-hedge-bot-config

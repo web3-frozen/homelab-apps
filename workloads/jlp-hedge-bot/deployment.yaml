@@ -7,7 +7,7 @@ metadata:
     app.kubernetes.io/name: jlp-hedge-bot
     app.kubernetes.io/part-of: jlp-hedge-bot
 spec:
-  # A single PAPER observer with one account-scoped SQLite writer.
+  # A single LIVE Pacifica keeper with one account-scoped SQLite writer.
   replicas: 1
   revisionHistoryLimit: 3
   strategy:
@@ -143,6 +143,9 @@ spec:
               mountPath: /var/lib/jlp-hedge-bot
             - name: tmp
               mountPath: /tmp
+            - name: solana-signer
+              mountPath: /run/secrets/jlp-pacifica
+              readOnly: true
       volumes:
         - name: state
           persistentVolumeClaim:
@@ -150,3 +153,12 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 32Mi
+        - name: solana-signer
+          secret:
+            secretName: jlp-pacifica-signer-50812b4035fa1da86d1bea8a02257d48
+            defaultMode: 288
+            items:
+              - key: solana-keystore.json
+                path: solana-keystore.json
+              - key: solana-passphrase
+                path: solana-passphrase
