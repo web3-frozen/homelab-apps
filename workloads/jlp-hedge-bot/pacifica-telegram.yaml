@@ -1,0 +1,33 @@
+# Infra notification credential only. Never project into ConfigMaps or init containers.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: jlp-pacifica-telegram-8db7fa62ca750ce6f0d735fc79896263
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: infisical
+  target:
+    name: jlp-pacifica-telegram-8db7fa62ca750ce6f0d735fc79896263
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    immutable: true
+    template:
+      type: Opaque
+      engineVersion: v2
+      mergePolicy: Replace
+      data:
+        TELEGRAM_BOT_TOKEN: >-
+          {{ $t := trim .token }}{{ if mustRegexMatch "^[0-9]{6,16}:[A-Za-z0-9_-]{20,128}$" $t }}{{ $t }}{{ else }}{{ .INVALID_TELEGRAM_BOT_TOKEN }}{{ end }}
+        TELEGRAM_CHAT_ID: >-
+          {{ $c := trim .chat }}{{ if mustRegexMatch "^-?[0-9]{1,20}$" $c }}{{ $c }}{{ else }}{{ .INVALID_TELEGRAM_CHAT_ID }}{{ end }}
+  data:
+    - secretKey: token
+      remoteRef:
+        key: INFRA_TELEGRAM_BOT_TOKEN
+    - secretKey: chat
+      remoteRef:
+        key: INFRA_TELEGRAM_BOT_CHAT_ID

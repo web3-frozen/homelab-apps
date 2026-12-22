@@ -24,7 +24,7 @@ Only rotate after reconciling all obligations, with separate review for any reta
 
 ### Wallet and access
 
-The Pacifica watcher projects only the Solana public field from Infisical. The legacy watcher also projects an EVM address. Their v2 output templates reject invalid input. The image pull credential stays with kubelet. Telegram credentials are excluded. Signing is enabled only in the distinct LIVE manifest. Any change in owner or secret identity requires a new review. Never print material from a Kubernetes Secret.
+The Pacifica watcher projects only the Solana public field from Infisical. The legacy watcher also projects an EVM address. Their v2 output templates reject invalid input. The image pull credential stays with kubelet. Active Pacifica deployments project `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` exclusively through a dedicated immutable ExternalSecret (`jlp-pacifica-telegram-8db7fa62ca750ce6f0d735fc79896263`) sourced from `INFRA_TELEGRAM_BOT_TOKEN` and `INFRA_TELEGRAM_BOT_CHAT_ID` with ESO v2 format validation, kept out of ConfigMaps and init containers. Signing is enabled only in the distinct LIVE manifest. Any change in owner or secret identity requires a new review. Never print material from a Kubernetes Secret.
 
 The same single IP is required at both routes, including the Authentik callback. The proxy strips identity headers before forward auth and the application checks the origin, host, verified user, group and application slug. Only `akadmin` is assigned to `jlp-operators`. The named operator must still authenticate. Headless checks cannot certify a real authenticated session.
 
