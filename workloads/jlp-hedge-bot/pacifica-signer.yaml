@@ -1,0 +1,24 @@
+# Dedicated Solana owner keystore and passphrase for explicit LIVE authorization only.
+# Never project into ConfigMaps, env vars or init containers.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: jlp-pacifica-signer-50812b4035fa1da86d1bea8a02257d48
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: infisical
+  target:
+    name: jlp-pacifica-signer-50812b4035fa1da86d1bea8a02257d48
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: solana-keystore.json
+      remoteRef:
+        key: JLP_SOLANA_KEYSTORE_JSON
+    - secretKey: solana-passphrase
+      remoteRef:
+        key: JLP_SOLANA_KEYSTORE_PASSPHRASE
