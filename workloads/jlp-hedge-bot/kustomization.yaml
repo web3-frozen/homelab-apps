@@ -11,6 +11,7 @@ resources:
   - pacifica-alchemy-rpc.yaml
   - pacifica-alchemy-rpc-second.yaml
   - pacifica-telegram.yaml
+  - pacifica-signer.yaml
   - deployment.yaml
   - service.yaml
   - ingress.yaml
