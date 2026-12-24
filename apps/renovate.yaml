@@ -57,7 +57,9 @@ spec:
         image:
           registry: docker.io
           repository: renovate/renovate
-          tag: "45.16.0"
+          # Follow the chart appVersion (suffixed with -full below) instead of
+          # pinning an old tag. Renovate bumps targetRevision; the runtime
+          # image then tracks the matching release instead of staying at 45.16.0.
           useFull: true
         pod:
           annotations:
