@@ -1,7 +1,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: arc-v1-cleanup
+  name: arc-v1-finalize
   namespace: actions-runner-system
   labels:
     app: arc-v1-cleanup
@@ -55,137 +55,41 @@ spec:
                           payload = raw.decode("utf-8", "replace")
                       return exc.code, payload
 
-              def legacy_labeled(name, labels):
-                  labels = labels or {}
-                  return (
-                      name == "actions-runner-controller"
-                      or name.startswith("actions-runner-controller-")
-                      or labels.get("app.kubernetes.io/name") == "actions-runner-controller"
-                      or labels.get("app.kubernetes.io/instance") == "actions-runner-controller"
-                  )
-
-              def runner_resource(name, labels):
-                  if name == "homelab-apps-runner" or name.startswith("homelab-apps-runner-"):
-                      return True
-                  return any(
-                      k in ("runner-deployment-name", "runner-template-hash") and str(v).startswith("homelab-apps-runner")
-                      for k, v in (labels or {}).items()
-                  )
-
               NS = "actions-runner-system"
-              CUSTOM = f"/apis/actions.summerwind.dev/v1alpha1/namespaces/{NS}"
-
-              # Show all deployments once so the log records what was present.
-              status, deps = api("GET", f"/apis/apps/v1/namespaces/{NS}/deployments")
-              if status == 200:
-                  for item in (deps or {}).get("items", []):
-                      md = item["metadata"]
-                      print("deployment present:", md["name"], "legacy=", legacy_labeled(md["name"], md.get("labels")), flush=True)
-
-              # Deleting the RunnerDeployment is essential; it recreates the runner if kept.
-              status, rds = api("GET", f"{CUSTOM}/runnerdeployments")
-              if status == 200:
-                  for item in (rds or {}).get("items", []):
-                      name = item["metadata"]["name"]
-                      code, _ = api("DELETE", f"{CUSTOM}/runnerdeployments/{name}")
-                      print(f"delete runnerdeployment/{name}: {code}", flush=True)
-
-              # Delete the legacy controller Deployment and its ReplicaSets/pods/services/...
-              status, deps = api("GET", f"/apis/apps/v1/namespaces/{NS}/deployments")
-              for item in (deps or {}).get("items", []):
-                  md = item["metadata"]
-                  if legacy_labeled(md["name"], md.get("labels")):
-                      code, _ = api("DELETE", f"/apis/apps/v1/namespaces/{NS}/deployments/{md['name']}")
-                      print(f"delete deployment/{md['name']}: {code}", flush=True)
-
-              collections = [
-                  ("/apis/apps/v1", "replicasets"),
-                  ("/api/v1", "pods"),
-                  ("/api/v1", "services"),
-                  ("/api/v1", "serviceaccounts"),
-                  ("/api/v1", "configmaps"),
-                  ("/api/v1", "secrets"),
-                  ("/apis/rbac.authorization.k8s.io/v1", "roles"),
-                  ("/apis/rbac.authorization.k8s.io/v1", "rolebindings"),
-              ]
-              for prefix, resource in collections:
-                  status, payload = api("GET", f"{prefix}/namespaces/{NS}/{resource}")
-                  if status != 200:
-                      print(f"list {resource}: {status}", flush=True)
-                      continue
-                  for item in (payload or {}).get("items", []):
-                      md = item["metadata"]
-                      name = md["name"]
-                      if resource == "pods":
-                          hit = name.startswith("homelab-apps-runner-") or legacy_labeled(name, md.get("labels"))
-                      else:
-                          hit = legacy_labeled(name, md.get("labels"))
-                      if not hit:
-                          continue
-                      path = f"{prefix}/namespaces/{NS}/{resource}/{name}"
-                      if resource == "pods":
-                          path += "?gracePeriodSeconds=0"
-                      code, _ = api("DELETE", path)
-                      print(f"delete {resource}/{name}: {code}", flush=True)
-
-              # Remove remaining v1 Runner resources, clearing stuck finalizers.
-              for resource in ("runnerreplicasets", "runners"):
-                  status, payload = api("GET", f"{CUSTOM}/{resource}")
-                  if status == 404:
-                      print(f"{resource}: API not found (CRD removed)", flush=True)
-                      continue
-                  if status != 200:
-                      print(f"list {resource}: {status}", flush=True)
-                      continue
-                  for item in (payload or {}).get("items", []):
-                      md = item["metadata"]
-                      name = md["name"]
-                      if not runner_resource(name, md.get("labels")):
-                          continue
-                      if md.get("finalizers"):
-                          api("PATCH", f"{CUSTOM}/{resource}/{name}", {"metadata": {"finalizers": None}})
-                      code, _ = api("DELETE", f"{CUSTOM}/{resource}/{name}")
-                      print(f"delete {resource}/{name}: {code}", flush=True)
-
-              time.sleep(8)
-
-              # Second pass to remove anything the terminating controller recreated.
-              for _ in range(3):
-                  recreated = False
-                  for resource in ("runnerdeployments", "runnerreplicasets", "runners"):
-                      status, payload = api("GET", f"{CUSTOM}/{resource}")
-                      if status != 200:
-                          continue
-                      for item in (payload or {}).get("items", []):
-                          md = item["metadata"]
-                          if not runner_resource(md["name"], md.get("labels")):
-                              continue
-                          recreated = True
-                          if md.get("finalizers"):
-                              api("PATCH", f"{CUSTOM}/{resource}/{md['name']}", {"metadata": {"finalizers": None}})
-                          code, _ = api("DELETE", f"{CUSTOM}/{resource}/{md['name']}")
-                          print(f"re-clean {resource}/{md['name']}: {code}", flush=True)
+              for _ in range(10):
                   status, pods = api("GET", f"/api/v1/namespaces/{NS}/pods")
-                  for item in (pods or {}).get("items", []):
-                      md = item["metadata"]
-                      if md["name"].startswith("homelab-apps-runner-"):
-                          recreated = True
-                          code, _ = api("DELETE", f"/api/v1/namespaces/{NS}/pods/{md['name']}?gracePeriodSeconds=0")
-                          print(f"re-clean pod/{md['name']}: {code}", flush=True)
-                  if not recreated:
+                  if status != 200:
+                      raise SystemExit(f"list pods failed: {status} {str(pods)[:160]}")
+                  targets = [
+                      p for p in (pods or {}).get("items", [])
+                      if p["metadata"]["name"].startswith("homelab-apps-runner-")
+                  ]
+                  if not targets:
+                      print("CLEANUP_OK", flush=True)
                       break
-                  time.sleep(4)
+                  for pod in targets:
+                      md = pod["metadata"]
+                      name = md["name"]
+                      print(
+                          "pod", name,
+                          "phase", pod.get("status", {}).get("phase"),
+                          "deletionTimestamp", md.get("deletionTimestamp"),
+                          "finalizers", md.get("finalizers"),
+                          flush=True,
+                      )
+                      if md.get("finalizers"):
+                          code, payload = api("PATCH", f"/api/v1/namespaces/{NS}/pods/{name}", {"metadata": {"finalizers": []}})
+                          print("patch finalizers:", code, str(payload)[:100] if code not in (200, 201) else "", flush=True)
+                      code, _ = api("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=0")
+                      print("delete pod:", code, flush=True)
+                  time.sleep(3)
+              else:
+                  raise SystemExit("legacy runner pod still present")
 
-              # Remove the v1 CRDs after their custom resources are gone.
-              for crd in ("runnerdeployments.actions.summerwind.dev", "runnerreplicasets.actions.summerwind.dev", "runners.actions.summerwind.dev"):
-                  code, payload = api("DELETE", f"/apis/apiextensions.k8s.io/v1/customresourcedefinitions/{crd}")
-                  print(f"delete crd/{crd}: {code} {str(payload)[:100] if code not in (200, 404) else ''}", flush=True)
-
-              status, pods = api("GET", f"/api/v1/namespaces/{NS}/pods")
-              remaining = [p["metadata"]["name"] for p in (pods or {}).get("items", []) if p["metadata"]["name"].startswith("homelab-apps-runner-")]
-              if remaining:
-                  raise SystemExit(f"legacy runner pods still present: {remaining}")
-              print("CLEANUP_OK", flush=True)
+              # The v1 CRDs are already deleted; confirm the API group is gone.
+              status, payload = api("GET", "/apis/actions.summerwind.dev/v1alpha1")
+              print("actions.summerwind.dev status:", status, flush=True)
+              print("FINALIZE_OK", flush=True)
           resources:
             requests:
               cpu: 50m

@@ -1,6 +1,5 @@
-# One-shot cleanup for the remaining ARC v1 resources after removing the
-# Applications: the legacy controller Deployment, RunnerDeployment and CRDs.
-# Scoped to actions-runner-system plus delete-only access to the three v1 CRDs.
+# Minimal identity for the final cleanup Job: patch/delete the orphaned
+# homelab-apps-runner Pod that remained terminating after the ARC v1 teardown.
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -15,16 +14,7 @@ metadata:
   namespace: actions-runner-system
 rules:
   - apiGroups: [""]
-    resources: ["pods", "services", "serviceaccounts", "configmaps", "secrets"]
-    verbs: ["get", "list", "delete"]
-  - apiGroups: ["apps"]
-    resources: ["deployments", "statefulsets", "replicasets"]
-    verbs: ["get", "list", "delete"]
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["roles", "rolebindings"]
-    verbs: ["get", "list", "delete"]
-  - apiGroups: ["actions.summerwind.dev"]
-    resources: ["runnerdeployments", "runnerreplicasets", "runners"]
+    resources: ["pods"]
     verbs: ["get", "list", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -35,32 +25,6 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: arc-v1-cleanup
-subjects:
-  - kind: ServiceAccount
-    name: arc-v1-cleanup
-    namespace: actions-runner-system
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: arc-v1-cleanup
-rules:
-  - apiGroups: ["apiextensions.k8s.io"]
-    resources: ["customresourcedefinitions"]
-    resourceNames:
-      - runners.actions.summerwind.dev
-      - runnerdeployments.actions.summerwind.dev
-      - runnerreplicasets.actions.summerwind.dev
-    verbs: ["delete"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: arc-v1-cleanup
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
   name: arc-v1-cleanup
 subjects:
   - kind: ServiceAccount
