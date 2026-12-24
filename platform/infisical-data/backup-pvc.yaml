@@ -1,0 +1,14 @@
+# Durable target for the pre-switch pg_dump. Kept after the migration job is
+# removed so the database can be restored independently of the old volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: infisical-db-backup
+  namespace: infisical
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 2Gi

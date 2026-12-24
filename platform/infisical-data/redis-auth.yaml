@@ -1,0 +1,30 @@
+# One-time random password for the dedicated Infisical Redis instance.
+# refreshInterval "0" disables periodic regeneration for the stateless
+# Password generator, keeping the Secret stable for the Redis lifetime.
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: infisical-redis-password
+  namespace: infisical
+spec:
+  length: 48
+  symbols: 0
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: infisical-redis-auth
+  namespace: infisical
+spec:
+  refreshInterval: "0"
+  target:
+    name: infisical-redis-auth
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: infisical-redis-password
