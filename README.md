@@ -52,6 +52,7 @@ homelab-apps/
 ├── platform/                    # Platform component manifests
 │   ├── linkerd/                 # Linkerd identity cert setup Job
 │   ├── authentik/               # Authentik database, OIDC blueprint, ingress
+│   ├── infisical-data/          # CloudNativePG + Redis for Infisical
 │   ├── cert-manager/            # DNS-01 credentials and issuers
 │   ├── kyverno/                 # Kyverno cluster policies
 │   └── monitoring/              # Grafana datasources, 3 dashboards, alerting
