@@ -44,8 +44,13 @@ spec:
             cidr: 10.43.0.1/32
       ports:
         - {protocol: TCP, port: 443}
+    # kubernetes.default.svc DNATs to every control-plane API server. The
+    # policy is evaluated after DNAT, so allow both endpoints created by the
+    # embedded-etcd HA topology (k3s-master .200 and k3s-master-1 .250).
     - to:
         - ipBlock:
             cidr: 192.168.0.200/32
+        - ipBlock:
+            cidr: 192.168.0.250/32
       ports:
         - {protocol: TCP, port: 6443}
