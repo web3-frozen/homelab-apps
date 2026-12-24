@@ -53,6 +53,12 @@ metadata:
     app: defi-lending-frontend
 spec:
   replicas: 2
+  strategy:
+    # Hashed Vite assets only exist in the current image. A rolling update
+    # briefly mixes old and new pods, so a new index.html can request an asset
+    # still served by an old pod; the resulting 404 gets cached by Cloudflare.
+    # Recreate removes old pods before new ones start.
+    type: Recreate
   selector:
     matchLabels:
       app: defi-lending-frontend
