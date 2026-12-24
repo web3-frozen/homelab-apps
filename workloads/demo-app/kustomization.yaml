@@ -28,7 +28,7 @@ images:
 - digest: sha256:5baa90273ae0800e9f40d84f095eaa6a63211868148858e3529bda0573524992
   name: ghcr.io/web3-frozen/demo-api
   newName: ghcr.io/web3-frozen/demo-api
-- digest: sha256:fb55a8c5f843df64ab55f8fd7719a26c2d62da0a48a645e3504abb74c3682b20
+- digest: sha256:a653f343d64861097f53f2c0815fa67391ec366ef61bd49c7509ef8d7251ee93
   name: ghcr.io/web3-frozen/demo-frontend
   newName: ghcr.io/web3-frozen/demo-frontend
 - digest: sha256:f693c30b1faf7f70920d7577eaa6ac218405327238a1c8b2d038ebab8e668c40

@@ -37,7 +37,7 @@ spec:
   source:
     repoURL: https://docs.renovatebot.com/helm-charts
     chart: renovate
-    targetRevision: "47.38.8"
+    targetRevision: "47.44.8"
     helm:
       valuesObject:
         fullnameOverride: renovate
@@ -185,8 +185,8 @@ spec:
                 {
                   "matchUpdateTypes": ["minor", "patch"],
                   "matchPackageNames": [
-                    "!longhorn", "!argo-cd", "!linkerd-control-plane", "!cert-manager",
-                    "!kyverno", "!cloudnative-pg", "!external-secrets"
+                    "!authentik", "!longhorn", "!argo-cd", "!linkerd-control-plane",
+                    "!cert-manager", "!kyverno", "!cloudnative-pg", "!external-secrets"
                   ],
                   "groupName": "non-major dependencies",
                   "automerge": true,
@@ -198,9 +198,29 @@ spec:
                   "dependencyDashboardApproval": true
                 },
                 {
+                  "description": "Separate Authentik patch updates from CalVer minor/major releases so in-line security patches are never blocked by a breaking release.",
                   "matchDatasources": ["helm"],
                   "matchPackageNames": ["authentik"],
-                  "allowedVersions": "<= 2026.8.7"
+                  "separateMinorPatch": true
+                },
+                {
+                  "description": "Auto-merge Authentik patch updates in a dedicated PR once required checks pass.",
+                  "matchDatasources": ["helm"],
+                  "matchPackageNames": ["authentik"],
+                  "matchUpdateTypes": ["patch"],
+                  "dependencyDashboardApproval": false,
+                  "automerge": true,
+                  "automergeType": "pr",
+                  "ignoreTests": false
+                },
+                {
+                  "description": "Always open a dedicated PR for Authentik CalVer minor/major releases without auto-merging so breaking changes can be fixed before merge.",
+                  "matchDatasources": ["helm"],
+                  "matchPackageNames": ["authentik"],
+                  "matchUpdateTypes": ["minor", "major"],
+                  "dependencyDashboardApproval": false,
+                  "automerge": false,
+                  "platformAutomerge": false
                 },
                 {
                   "matchDatasources": ["helm"],

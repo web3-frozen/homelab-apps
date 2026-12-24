@@ -7,6 +7,11 @@ resources:
   - storage.yaml
   - external-secret.yaml
   - watch-external-secret.yaml
+  - pacifica-history-rpc.yaml
+  - pacifica-alchemy-rpc.yaml
+  - pacifica-alchemy-rpc-second.yaml
+  - pacifica-telegram.yaml
+  - pacifica-signer.yaml
   - deployment.yaml
   - service.yaml
   - ingress.yaml
@@ -14,7 +19,7 @@ resources:
   - servicemonitor.yaml
   - prometheusrules.yaml
 
-# PAPER only. Both containers use the approved private OCI index.
+# Explicit LIVE Pacifica Plan B. Both containers use the approved private OCI index.
 # Give settings changes an immutable name, so they roll the pod.
 configMapGenerator:
   - name: jlp-hedge-bot-config
@@ -30,4 +35,4 @@ configMapGenerator:
 images:
   - name: ghcr.io/web3-frozen/jlp-hedge-bot
     newName: ghcr.io/web3-frozen/jlp-hedge-bot
-    digest: sha256:e17c33e0d2ac607728d2a88b509227c8e382783f4afe4e2eac8b0e3d33c4e5dc
+    digest: sha256:f68e961309cad33f081a97994a475ff1fafd38a82fba850b52c37aec64ae6f26

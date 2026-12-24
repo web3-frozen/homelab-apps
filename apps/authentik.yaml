@@ -14,13 +14,16 @@ spec:
   source:
     repoURL: https://charts.goauthentik.io
     chart: authentik
-    targetRevision: "2026.8.7"
+    targetRevision: "2026.11.1"
     helm:
       releaseName: authentik
       valuesObject:
         global:
           additionalLabels:
             app: authentik
+          env:
+            - name: AUTHENTIK_WEB__BASE_URL
+              value: "https://auth.dummysui.monster"
           affinity:
             podAntiAffinity: hard
             nodeAffinity:

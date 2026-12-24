@@ -7,7 +7,7 @@ metadata:
     app.kubernetes.io/name: jlp-hedge-bot
     app.kubernetes.io/part-of: jlp-hedge-bot
 spec:
-  # A single PAPER observer with one account-scoped SQLite writer.
+  # A single LIVE Pacifica keeper with one account-scoped SQLite writer.
   replicas: 1
   revisionHistoryLimit: 3
   strategy:
@@ -24,8 +24,8 @@ spec:
         app.kubernetes.io/part-of: jlp-hedge-bot
       annotations:
         linkerd.io/inject: disabled
-        jlp.dummysui.monster/revision: "b4bcfa711d7c398138f839b3b2636a5e047c1fc5"
-        jlp.dummysui.monster/build: "50495329375/1"
+        jlp.dummysui.monster/revision: "91e493a2b2a6ec1961fa746fe6ecd5e1d3dc13e4"
+        jlp.dummysui.monster/build: "51314001865/1"
     spec:
       imagePullSecrets:
         - name: ghcr-pull-secret
@@ -45,7 +45,7 @@ spec:
           image: ghcr.io/web3-frozen/jlp-hedge-bot
           imagePullPolicy: IfNotPresent
           command: ["node"]
-          args: ["dist/cli.js", "init-paper-volume"]
+          args: ["dist/cli.js", "init-state-volume"]
           resources:
             requests:
               cpu: 25m
@@ -83,11 +83,32 @@ spec:
                 secretKeyRef:
                   name: jlp-watch-addresses
                   key: SOLANA_WALLET_ADDRESS
-            - name: HL_MASTER_ADDRESS
+            - name: SOLANA_RPC_FALLBACK_URL
               valueFrom:
                 secretKeyRef:
-                  name: jlp-watch-addresses
-                  key: HL_MASTER_ADDRESS
+                  name: jlp-pacifica-history-rpc-a788fd658006205395ca40ab16a169a8
+                  key: SOLANA_RPC_FALLBACK_URL
+            - name: SOLANA_RPC_URL
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-pacifica-alchemy-rpc-05ee600197cd49e6b81e61c16628ed53
+                  key: SOLANA_RPC_URL
+            - name: JLP_ALCHEMY_API_KEY_SECOND
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-pacifica-alchemy-rpc-second-0f0aa8ee604883618b3d6f87c06cf1c9
+                  key: JLP_ALCHEMY_API_KEY_SECOND
+                  optional: true
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-pacifica-telegram-8db7fa62ca750ce6f0d735fc79896263
+                  key: TELEGRAM_BOT_TOKEN
+            - name: TELEGRAM_CHAT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-pacifica-telegram-8db7fa62ca750ce6f0d735fc79896263
+                  key: TELEGRAM_CHAT_ID
 
           resources:
             requests:
@@ -122,6 +143,9 @@ spec:
               mountPath: /var/lib/jlp-hedge-bot
             - name: tmp
               mountPath: /tmp
+            - name: solana-signer
+              mountPath: /run/secrets/jlp-pacifica
+              readOnly: true
       volumes:
         - name: state
           persistentVolumeClaim:
@@ -129,3 +153,12 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 32Mi
+        - name: solana-signer
+          secret:
+            secretName: jlp-pacifica-signer-50812b4035fa1da86d1bea8a02257d48
+            defaultMode: 288
+            items:
+              - key: solana-keystore.json
+                path: solana-keystore.json
+              - key: solana-passphrase
+                path: solana-passphrase

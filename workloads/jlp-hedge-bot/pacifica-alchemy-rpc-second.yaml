@@ -1,0 +1,29 @@
+# Optional second Alchemy credential for per-request rotation.
+# Infra credential only: never project it into ConfigMaps or init containers.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: jlp-pacifica-alchemy-rpc-second-0f0aa8ee604883618b3d6f87c06cf1c9
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: infisical
+  target:
+    name: jlp-pacifica-alchemy-rpc-second-0f0aa8ee604883618b3d6f87c06cf1c9
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    immutable: true
+    template:
+      type: Opaque
+      engineVersion: v2
+      mergePolicy: Replace
+      data:
+        JLP_ALCHEMY_API_KEY_SECOND: >-
+          {{ if .rpc }}{{ if or (eq (trim .rpc) "") (eq (lower (trim .rpc)) "null") }}{{ else if mustRegexMatch "^[A-Za-z0-9_-]{16,128}$" .rpc }}{{ .rpc }}{{ else }}{{ .INVALID_ALCHEMY_KEY_SECOND }}{{ end }}{{ end }}
+  data:
+    - secretKey: rpc
+      remoteRef:
+        key: JLP_ALCHEMY_API_KEY_SECOND
