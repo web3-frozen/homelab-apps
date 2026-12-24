@@ -1,0 +1,46 @@
+# Restrict the new data stores to in-namespace clients, the CloudNativePG
+# operator and Prometheus scraping.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: infisical-db
+  namespace: infisical
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: infisical-db
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - protocol: TCP
+          port: 8000
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: infisical-redis
+  namespace: infisical
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: infisical-redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 6379
