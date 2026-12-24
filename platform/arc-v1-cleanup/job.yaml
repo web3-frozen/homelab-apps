@@ -1,0 +1,118 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: arc-v1-cleanup
+  namespace: actions-runner-system
+  labels:
+    app: arc-v1-cleanup
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app: arc-v1-cleanup
+    spec:
+      restartPolicy: Never
+      serviceAccountName: arc-v1-cleanup
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cleanup
+          image: ghcr.io/cloudnative-pg/postgresql:17.11-system-bullseye
+          command: ["/usr/bin/python3", "-B", "-c"]
+          args:
+            - |
+              import json, ssl, time, urllib.error, urllib.request
+
+              HOST = "kubernetes.default.svc"
+              PORT = "443"
+              TOKEN = open("/var/run/secrets/kubernetes.io/serviceaccount/token").read().strip()
+              CONTEXT = ssl.create_default_context(cafile="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+
+              def api(method, path, body=None):
+                  data = None if body is None else json.dumps(body).encode()
+                  content_type = "application/merge-patch+json" if method == "PATCH" else "application/json"
+                  req = urllib.request.Request(
+                      f"https://{HOST}:{PORT}{path}",
+                      data=data,
+                      method=method,
+                      headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": content_type},
+                  )
+                  try:
+                      with urllib.request.urlopen(req, context=CONTEXT, timeout=15) as resp:
+                          raw = resp.read()
+                          return resp.status, json.loads(raw) if raw else None
+                  except urllib.error.HTTPError as exc:
+                      raw = exc.read()
+                      try:
+                          payload = json.loads(raw) if raw else None
+                      except Exception:
+                          payload = raw.decode("utf-8", "replace")
+                      return exc.code, payload
+
+              def matches(name, labels):
+                  if name.startswith("homelab-apps-runner-"):
+                      return True
+                  return any(
+                      k in ("runner-deployment-name", "runner-template-hash") and str(v).startswith("homelab-apps-runner")
+                      for k, v in (labels or {}).items()
+                  )
+
+              # Remove the orphaned runner Pod(s) left when ARC v1 was removed.
+              status, pods = api("GET", "/api/v1/namespaces/actions-runner-system/pods")
+              if status != 200:
+                  raise SystemExit(f"list pods failed: {status} {pods}")
+              targets = [p for p in (pods or {}).get("items", []) if matches(p["metadata"]["name"], p["metadata"].get("labels"))]
+              print("matching pods:", [p["metadata"]["name"] for p in targets], flush=True)
+              for pod in targets:
+                  name = pod["metadata"]["name"]
+                  code, payload = api("DELETE", f"/api/v1/namespaces/actions-runner-system/pods/{name}?gracePeriodSeconds=0")
+                  print(f"delete pod {name}: {code} {str(payload)[:120]}", flush=True)
+
+              # Clear finalizers on any stuck ARC v1 custom resources, then delete.
+              base = "/apis/actions.summerwind.dev/v1alpha1/namespaces/actions-runner-system"
+              for resource in ("runnerdeployments", "runnerreplicasets", "runners"):
+                  status, payload = api("GET", f"{base}/{resource}")
+                  if status == 404:
+                      print(f"{resource}: API not found (CRD removed)", flush=True)
+                      continue
+                  if status != 200:
+                      print(f"{resource}: list failed {status} {str(payload)[:120]}", flush=True)
+                      continue
+                  for item in (payload or {}).get("items", []):
+                      name = item["metadata"]["name"]
+                      if not matches(name, item["metadata"].get("labels")):
+                          continue
+                      if item["metadata"].get("finalizers"):
+                          api("PATCH", f"{base}/{resource}/{name}", {"metadata": {"finalizers": None}})
+                      code, _ = api("DELETE", f"{base}/{resource}/{name}")
+                      print(f"delete {resource}/{name}: {code}", flush=True)
+
+              # Wait briefly for the runner Pod to disappear.
+              for _ in range(20):
+                  status, pods = api("GET", "/api/v1/namespaces/actions-runner-system/pods")
+                  remaining = [p["metadata"]["name"] for p in (pods or {}).get("items", []) if matches(p["metadata"]["name"], p["metadata"].get("labels"))]
+                  if not remaining:
+                      print("CLEANUP_OK", flush=True)
+                      break
+                  print("remaining:", remaining, flush=True)
+                  time.sleep(3)
+              else:
+                  raise SystemExit(f"runner pods still present: {remaining}")
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
