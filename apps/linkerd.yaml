@@ -112,7 +112,7 @@ spec:
   source:
     repoURL: https://helm.linkerd.io/edge
     chart: linkerd-viz
-    targetRevision: "2026.12.4"
+    targetRevision: "2026.12.5"
     helm:
       valuesObject:
         # Keep Linkerd Viz installed for a quick recovery, but scale the
