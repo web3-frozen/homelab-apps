@@ -13,26 +13,24 @@ spec:
     targetRevision: "1.12.19"
     helm:
       valuesObject:
+        # Data stores live in platform/infisical-data:
+        #   PostgreSQL: CloudNativePG cluster infisical-db (secret infisical-db-app, key uri)
+        #   Redis: StatefulSet infisical-redis (secret infisical-redis-auth, key password)
         postgresql:
-          enabled: true
-          primary:
-            service:
-              annotations:
-                config.linkerd.io/opaque-ports: "5432"
+          enabled: false
+          useExistingPostgresSecret:
+            enabled: true
+            existingConnectionStringSecret:
+              name: infisical-db-app
+              key: uri
         redis:
-          enabled: true
-          master:
-            service:
-              annotations:
-                config.linkerd.io/opaque-ports: "6379"
+          enabled: false
         ingress:
           enabled: false
           nginx:
             enabled: false
         infisical:
-          # Quiesce the API while platform/infisical-migration copies the DB.
-          # Restored to 2 in the cutover PR after the migration Job succeeds.
-          replicaCount: 0
+          replicaCount: 2
           image:
             tag: "v0.167.17"
           extraEnv:
@@ -42,6 +40,13 @@ spec:
               value: "true"
             - name: TRUSTED_PROXY_CIDRS
               value: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,10.42.0.0/16
+            - name: INFISICAL_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: infisical-redis-auth
+                  key: password
+            - name: REDIS_URL
+              value: "redis://default:$(INFISICAL_REDIS_PASSWORD)@infisical-redis.infisical.svc.cluster.local:6379"
           # Argo CD already rolls the Deployment when the pod template changes.
           # Avoid an extra restart on every render.
           rolloutOnEveryRender: false
