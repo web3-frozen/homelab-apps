@@ -1,0 +1,144 @@
+# One-shot logical copy from the bundled bitnamilegacy PostgreSQL to the
+# CloudNativePG infisical-db cluster. The Job waits for Infisical to be scaled
+# to zero, dumps the source database to the backup PVC, and restores into the
+# empty target cluster.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: infisical-db-migrate
+  namespace: infisical
+  labels:
+    app: infisical-migration
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1200
+  template:
+    metadata:
+      labels:
+        app: infisical-migration
+    spec:
+      restartPolicy: Never
+      serviceAccountName: infisical-migration
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/cloudnative-pg/postgresql:17.11-system-bullseye
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              set -euo pipefail
+
+              # Wait until Argo CD has scaled the Infisical Deployment to zero.
+              python3 - <<'PY'
+              import json, os, ssl, time, urllib.request
+              host = "kubernetes.default.svc"
+              port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+              token = open("/var/run/secrets/kubernetes.io/serviceaccount/token").read().strip()
+              context = ssl.create_default_context(cafile="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+              url = (
+                  f"https://{host}:{port}/apis/apps/v1/namespaces/infisical/deployments/"
+                  "infisical-infisical-standalone-infisical"
+              )
+              deadline = time.time() + 300
+              while True:
+                  request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+                  with urllib.request.urlopen(request, context=context, timeout=10) as response:
+                      deployment = json.load(response)
+                  desired = deployment["spec"].get("replicas", 1)
+                  status = deployment.get("status", {})
+                  current = status.get("replicas", 0) or 0
+                  ready = status.get("readyReplicas", 0) or 0
+                  print(f"infisical replicas desired={desired} current={current} ready={ready}", flush=True)
+                  if desired == 0 and current == 0 and ready == 0:
+                      break
+                  if time.time() > deadline:
+                      raise SystemExit("timed out waiting for Infisical replicaCount=0")
+                  time.sleep(3)
+              PY
+
+              export PGPASSWORD="$OLD_PGPASSWORD"
+              SRC_HOST=postgresql.infisical.svc.cluster.local
+              for i in $(seq 1 60); do
+                pg_isready -h "$SRC_HOST" -p 5432 -U infisical -d infisicalDB && break
+                sleep 2
+              done
+              pg_isready -h "$SRC_HOST" -p 5432 -U infisical -d infisicalDB
+              for i in $(seq 1 90); do
+                pg_isready -d "$NEW_URI" && break
+                sleep 2
+              done
+              pg_isready -d "$NEW_URI"
+
+              # Ensure no old Infisical sessions remain before taking the dump.
+              for i in $(seq 1 30); do
+                sessions=$(psql -h "$SRC_HOST" -p 5432 -U infisical -d infisicalDB -v ON_ERROR_STOP=1 \
+                  -tAc "select count(*) from pg_stat_activity where datname='infisicalDB' and usename='infisical' and pid <> pg_backend_pid()")
+                echo "remaining source sessions: $sessions"
+                [ "$sessions" = "0" ] && break
+                sleep 2
+              done
+              if [ "${sessions:-1}" != "0" ]; then
+                psql -h "$SRC_HOST" -p 5432 -U infisical -d infisicalDB -v ON_ERROR_STOP=1 \
+                  -c "select pg_terminate_backend(pid) from pg_stat_activity where datname='infisicalDB' and usename='infisical' and pid <> pg_backend_pid()" >/dev/null
+                sleep 2
+              fi
+
+              existing=$(psql "$NEW_URI" -v ON_ERROR_STOP=1 -tAc \
+                "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")
+              test "$existing" = "0" || { echo "target database is not empty: $existing tables"; exit 1; }
+
+              src_tables=$(psql -h "$SRC_HOST" -p 5432 -U infisical -d infisicalDB -v ON_ERROR_STOP=1 -tAc \
+                "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")
+              echo "source tables: $src_tables"
+
+              pg_dump -h "$SRC_HOST" -p 5432 -U infisical -d infisicalDB \
+                --format=custom --no-owner --no-privileges \
+                -f /backup/infisical-db.dump
+              test -s /backup/infisical-db.dump
+              ls -l /backup/infisical-db.dump
+              sha256sum /backup/infisical-db.dump
+
+              pg_restore --no-owner --no-privileges --exit-on-error \
+                --dbname="$NEW_URI" /backup/infisical-db.dump
+
+              dst_tables=$(psql "$NEW_URI" -v ON_ERROR_STOP=1 -tAc \
+                "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")
+              echo "restored tables: $dst_tables"
+              test "$src_tables" = "$dst_tables"
+              echo "MIGRATION_OK"
+          env:
+            - name: OLD_PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql
+                  key: password
+            - name: NEW_URI
+              valueFrom:
+                secretKeyRef:
+                  name: infisical-db-app
+                  key: uri
+          volumeMounts:
+            - name: backup
+              mountPath: /backup
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: backup
+          persistentVolumeClaim:
+            claimName: infisical-db-backup
