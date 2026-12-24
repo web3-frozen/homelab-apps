@@ -30,6 +30,9 @@ spec:
           nginx:
             enabled: false
         infisical:
+          # Quiesce the API while platform/infisical-migration copies the DB.
+          # Restored to 2 in the cutover PR after the migration Job succeeds.
+          replicaCount: 0
           image:
             tag: "v0.167.17"
           extraEnv:
