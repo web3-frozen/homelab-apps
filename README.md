@@ -47,7 +47,6 @@ homelab-apps/
 │   ├── loki.yaml                # Log storage
 │   ├── tempo.yaml               # Trace storage (OTLP)
 │   ├── otel-collector.yaml      # Span normalization before Tempo
-│   ├── actions-runner.yaml      # ARC Helm chart + runner Application
 │   ├── renovate.yaml            # Renovate credentials + CronJob Applications
 │   └── reloader.yaml            # ConfigMap/Secret watcher
 ├── platform/                    # Platform component manifests
@@ -55,7 +54,6 @@ homelab-apps/
 │   ├── authentik/               # Authentik database, OIDC blueprint, ingress
 │   ├── cert-manager/            # DNS-01 credentials and issuers
 │   ├── kyverno/                 # Kyverno cluster policies
-│   ├── actions-runner/          # Repository-scoped RunnerDeployment
 │   └── monitoring/              # Grafana datasources, 3 dashboards, alerting
 └── workloads/                   # Application workloads
     ├── online-boutique/         # Google Online Boutique manifests
