@@ -7,8 +7,8 @@ metadata:
     app.kubernetes.io/name: current-usdc-bot
     app.kubernetes.io/part-of: current-usdc-bot
 data:
-  # Safe default: read-only PAPER/Monitor mode until Sui key is provisioned in Infisical and verified.
-  LIVE_ENABLED: "false"
+  # Live execution authorized after PAPER dashboard & mainnet dry-run verification.
+  LIVE_ENABLED: "true"
   HTTP_PORT: "8080"
   ADMIN_PORT: "8081"
   ADMIN_ORIGIN: "https://current.dummysui.monster"
