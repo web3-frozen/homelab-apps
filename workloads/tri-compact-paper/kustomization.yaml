@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tri-compact-paper
+
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - external-secret.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - network-policy.yaml
+
+images:
+  - name: ghcr.io/web3-frozen/tri-compact-paper
+    newName: ghcr.io/web3-frozen/tri-compact-paper
+    digest: sha256:6994c7f70bf03826cee4231df72df9dd610d7a10912807a1df5a0b6af5a601b8

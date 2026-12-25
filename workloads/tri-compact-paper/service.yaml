@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: tri-compact-paper
+  labels:
+    app: tri-compact-paper
+    app.kubernetes.io/name: tri-compact-paper
+    app.kubernetes.io/part-of: tri-compact-paper
+spec:
+  type: ClusterIP
+  selector:
+    app: tri-compact-paper
+    app.kubernetes.io/name: tri-compact-paper
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
