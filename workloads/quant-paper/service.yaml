@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: quant-paper
+  labels:
+    app: quant-paper
+    app.kubernetes.io/name: quant-paper
+    app.kubernetes.io/part-of: quant-paper
+spec:
+  type: ClusterIP
+  selector:
+    app: quant-paper
+    app.kubernetes.io/name: quant-paper
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
