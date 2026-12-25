@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: quant-paper
+
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - external-secret.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - network-policy.yaml
+
+images:
+  - name: ghcr.io/web3-frozen/quant-study
+    newName: ghcr.io/web3-frozen/quant-study
+    digest: sha256:be8de2b42b699c373ed1edc7c83278b9cc387bf42ae1212a49c6ba8d0cf91cd2
