@@ -51,6 +51,7 @@ spec:
         blueprints:
           configMaps:
             - authentik-blueprints
+            - current-authentik-blueprints
         postgresql:
           enabled: false
         server:

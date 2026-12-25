@@ -43,30 +43,6 @@ spec:
       X-Forwarded-Port: "443"
 ---
 apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: current-forward-auth
-  labels:
-    app: current-usdc-bot
-    app.kubernetes.io/name: current-usdc-bot
-    app.kubernetes.io/part-of: current-usdc-bot
-spec:
-  forwardAuth:
-    address: http://authentik-server.authentik.svc.cluster.local/outpost.goauthentik.io/auth/traefik
-    # Traefik 3.8 also forwards its managed headers. The previous middleware sanitizes them.
-    trustForwardHeader: true
-    authRequestHeaders:
-      - Cookie
-      - Accept
-      - User-Agent
-      - X-Forwarded-Proto
-    maxResponseBodySize: 4194304
-    authResponseHeaders:
-      - X-authentik-username
-      - X-authentik-groups
-      - X-authentik-meta-app
----
-apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   name: current-usdc-bot
@@ -84,7 +60,6 @@ spec:
       middlewares:
         - name: current-ip-allowlist
         - name: current-strip-identity
-        - name: current-forward-auth
       services:
         - name: current-usdc-bot
           port: 8081

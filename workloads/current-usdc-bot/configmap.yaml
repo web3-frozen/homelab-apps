@@ -13,6 +13,10 @@ data:
   ADMIN_PORT: "8081"
   ADMIN_ORIGIN: "https://current.dummysui.monster"
   ADMIN_REQUIRE_AUTH_HEADER: "true"
+  OIDC_ISSUER_URL: "https://auth.dummysui.monster/application/o/current-usdc-bot/"
+  OIDC_CLIENT_ID: "current-usdc-bot"
+  OIDC_REDIRECT_URI: "https://current.dummysui.monster/auth/callback"
+  OIDC_ALLOWED_USERS: "akadmin"
 
   CURRENT_STATE_DIR: "/var/lib/current-usdc-bot/state"
   CURRENT_KEYSTORE_FILE: "/var/run/current-keystore/keystore.json"

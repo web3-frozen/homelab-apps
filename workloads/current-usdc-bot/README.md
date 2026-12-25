@@ -7,10 +7,9 @@ Argo CD auto-discovers this workload from `workloads/current-usdc-bot` and deplo
 ## Real-Time Dashboard & Control Plane (`https://current.dummysui.monster`)
 
 - **Defense-in-depth access protection**:
-  1. Traefik IP allowlist (`221.124.77.37/32`) + `CF-Connecting-IP` check on both app and `/outpost.goauthentik.io/` routes.
-  2. Header sanitization (`current-strip-identity`) stripping forged `X-authentik-*` headers and pinning `X-Forwarded-Host: current.dummysui.monster`.
-  3. Operator-only Authentik SSO `ForwardAuth` (`current-operators` group containing `akadmin`, `intercept_header_auth: false`).
-  4. Port isolation: unauthenticated probes & Prometheus `/metrics` live on port `8080` (reachable only from `monitoring` namespace), while the admin UI & `/api/*` live on port `8081` (reachable only from `kube-system/traefik`) and require `X-authentik-username`, `Origin: https://current.dummysui.monster`, and `X-Requested-With: current-dashboard`.
+  1. Traefik IP allowlist (`221.124.77.37/32`) + `CF-Connecting-IP` check + header sanitization (`current-strip-identity`).
+  2. Native Authentik OIDC SSO (`Authorization Code + PKCE S256` + `RS256` JWKS signature verification + `__Host-current_session` `HttpOnly; Secure; SameSite=Lax` HMAC cookie), restricted to `current-operators` (`akadmin`) in an isolated Authentik blueprint (`platform/authentik/current-blueprints.yaml`) without touching the shared `homelab-sso.yaml` blueprint.
+  3. Port isolation: unauthenticated probes & Prometheus `/metrics` live on port `8080` (reachable only from `monitoring` namespace), while the admin UI & `/api/*` live on port `8081` (reachable only from `kube-system/traefik`) and require a verified OIDC session, `Origin: https://current.dummysui.monster`, and `X-Requested-With: current-dashboard`.
 
 ## Required Infisical Secrets (`homelab` / `prod` / `/`)
 
