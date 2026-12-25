@@ -14,4 +14,4 @@ resources:
 images:
   - name: ghcr.io/web3-frozen/tri-compact-paper
     newName: ghcr.io/web3-frozen/tri-compact-paper
-    digest: sha256:c94acd18298bd58628dd876654f0f82577cb753636d19c26781606322276795a
+    digest: sha256:078c4cc77e338530172d23179175bdde8e4b9fef2032753faad27c8dbd036cf0
