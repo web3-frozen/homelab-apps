@@ -11,3 +11,4 @@ resources:
   - infisical-ingress.yaml
   - aero-auth-ingress.yaml
   - jlp-auth-ingress.yaml
+  - current-auth-ingress.yaml

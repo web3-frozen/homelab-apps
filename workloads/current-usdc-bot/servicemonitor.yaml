@@ -1,0 +1,16 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: current-usdc-bot
+  labels:
+    app: current-usdc-bot
+    app.kubernetes.io/part-of: current-usdc-bot
+spec:
+  selector:
+    matchLabels:
+      app: current-usdc-bot
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

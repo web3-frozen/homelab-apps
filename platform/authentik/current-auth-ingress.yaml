@@ -1,0 +1,59 @@
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: current-auth-ip-allowlist
+  namespace: authentik
+spec:
+  ipAllowList:
+    sourceRange:
+      - 221.124.77.37/32
+    ipStrategy:
+      depth: 1
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: current-auth-strip-forwarded
+  namespace: authentik
+spec:
+  headers:
+    customRequestHeaders:
+      Authorization: ""
+      X-authentik-username: ""
+      X-authentik-groups: ""
+      X-authentik-meta-app: ""
+      Forwarded: ""
+      X-Forwarded-For: ""
+      X-Forwarded-Uri: ""
+      X-Forwarded-Method: ""
+      X-Forwarded-Prefix: ""
+      X-Forwarded-Server: ""
+      X-Forwarded-Scheme: ""
+      X-Forwarded-Tls-Client-Cert: ""
+      X-Forwarded-Tls-Client-Cert-Info: ""
+      X-Real-Ip: ""
+      X-Scheme: ""
+      X-Original-Url: ""
+      X-Forwarded-Host: "current.dummysui.monster"
+      X-Forwarded-Proto: "https"
+      X-Forwarded-Port: "443"
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: current-auth
+  namespace: authentik
+spec:
+  entryPoints:
+    - web
+  routes:
+    - kind: Rule
+      match: Host(`current.dummysui.monster`) && Header(`X-Forwarded-Proto`, `https`) && Header(`CF-Connecting-IP`, `221.124.77.37`) && PathPrefix(`/outpost.goauthentik.io/`)
+      priority: 100
+      middlewares:
+        - name: current-auth-ip-allowlist
+        - name: current-auth-strip-forwarded
+      services:
+        - name: authentik-server
+          port: 80

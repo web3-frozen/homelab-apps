@@ -251,6 +251,50 @@ data:
           timeout: 10
           failure_result: false
 
+      # Only the existing operator is enrolled for the Current USDC dashboard.
+      - model: authentik_core.group
+        id: current-operators
+        identifiers:
+          name: current-operators
+        attrs:
+          users:
+            - !Find [authentik_core.user, [username, akadmin]]
+
+      - model: authentik_providers_proxy.proxyprovider
+        id: current-forward-provider
+        identifiers:
+          name: current-forward
+        attrs:
+          authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          external_host: https://current.dummysui.monster
+          mode: forward_single
+          intercept_header_auth: false
+
+      - model: authentik_core.application
+        id: current-application
+        identifiers:
+          slug: current-usdc-bot
+        attrs:
+          name: Current USDC Bot
+          provider: !KeyOf current-forward-provider
+          policy_engine_mode: all
+          meta_launch_url: https://current.dummysui.monster/
+          meta_description: Current Finance 1x USDC lending, weekly SUI cashout and safety monitor
+          meta_publisher: Homelab
+          open_in_new_tab: true
+
+      - model: authentik_policies.policybinding
+        identifiers:
+          target: !KeyOf current-application
+          group: !KeyOf current-operators
+          order: 10
+        attrs:
+          enabled: true
+          timeout: 10
+          failure_result: false
+
       - model: authentik_outposts.outpost
         id: embedded-outpost
         identifiers:
@@ -260,3 +304,4 @@ data:
             - !KeyOf infisical-forward-provider
             - !KeyOf aero-forward-provider
             - !KeyOf jlp-forward-provider
+            - !KeyOf current-forward-provider

@@ -1,0 +1,134 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: current-usdc-bot
+  labels:
+    app: current-usdc-bot
+    app.kubernetes.io/name: current-usdc-bot
+    app.kubernetes.io/part-of: current-usdc-bot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: current-usdc-bot
+      app.kubernetes.io/name: current-usdc-bot
+  template:
+    metadata:
+      labels:
+        app: current-usdc-bot
+        app.kubernetes.io/name: current-usdc-bot
+        app.kubernetes.io/part-of: current-usdc-bot
+      annotations:
+        linkerd.io/inject: disabled
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init-state-dir
+          image: ghcr.io/web3-frozen/current-usdc-bot
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - -e
+            - "const fs = require('node:fs'); fs.mkdirSync('/var/lib/current-usdc-bot/state', { recursive: true, mode: 0o700 }); fs.chmodSync('/var/lib/current-usdc-bot/state', 0o700);"
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/current-usdc-bot
+      containers:
+        - name: current-usdc-bot
+          image: ghcr.io/web3-frozen/current-usdc-bot
+          imagePullPolicy: IfNotPresent
+          command: ["node"]
+          args: ["dist/cli.js", "daemon"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 8081
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: current-usdc-bot-config
+            - secretRef:
+                name: current-usdc-bot-telegram
+                optional: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/current-usdc-bot
+            - name: wallet
+              mountPath: /var/run/current-wallet
+              readOnly: true
+            - name: keystore
+              mountPath: /var/run/current-keystore
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: current-usdc-bot-state
+        - name: wallet
+          secret:
+            secretName: current-usdc-bot-wallet
+            defaultMode: 0440
+            optional: true
+        - name: keystore
+          secret:
+            secretName: current-usdc-bot-keystore
+            defaultMode: 0440
+            optional: true
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
