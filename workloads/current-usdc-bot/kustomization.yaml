@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: current-usdc-bot
+
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - configmap.yaml
+  - external-secret.yaml
+  - telegram-external-secret.yaml
+  - wallet-external-secret.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - network-policy.yaml
+  - servicemonitor.yaml
+  - prometheusrules.yaml
+
+images:
+  - name: ghcr.io/web3-frozen/current-usdc-bot
+    newName: ghcr.io/web3-frozen/current-usdc-bot
+    digest: sha256:4034c16fd09a731bf25bd5748ad1cddf4bca40e195fb14b6059ebd3823ea2b22

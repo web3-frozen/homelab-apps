@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: current-usdc-bot-config
+  labels:
+    app: current-usdc-bot
+    app.kubernetes.io/name: current-usdc-bot
+    app.kubernetes.io/part-of: current-usdc-bot
+data:
+  # Safe default: read-only PAPER/Monitor mode until Sui key is provisioned in Infisical and verified.
+  LIVE_ENABLED: "false"
+  HTTP_PORT: "8080"
+  ADMIN_PORT: "8081"
+  ADMIN_ORIGIN: "https://current.dummysui.monster"
+  ADMIN_REQUIRE_AUTH_HEADER: "true"
+  OIDC_ISSUER_URL: "https://auth.dummysui.monster/application/o/current-usdc-bot/"
+  OIDC_CLIENT_ID: "current-usdc-bot"
+  OIDC_REDIRECT_URI: "https://current.dummysui.monster/auth/callback"
+  OIDC_ALLOWED_USERS: "akadmin"
+
+  CURRENT_STATE_DIR: "/var/lib/current-usdc-bot/state"
+  CURRENT_KEYSTORE_FILE: "/var/run/current-keystore/keystore.json"
+  CURRENT_PASSPHRASE_FILE: "/var/run/current-keystore/passphrase"
+  CURRENT_PRIVATE_KEY_FILE: "/var/run/current-wallet/private.key"
+
+  SUI_GRPC_URL: "https://fullnode.mainnet.sui.io:443"
+  SUI_GRAPHQL_URL: "https://graphql.mainnet.sui.io/graphql"
+  CURRENT_API_URL: "https://api.current.finance"
+  CURRENT_ORACLE_URL: "https://oracle.current.finance"
+  PRICE_ORACLE_URL: "https://coins.llama.fi"
+
+  # Pure 1x USDC lending + weekly Sunday 10:00 HKT SUI harvest -> DeepBook sell -> auto-compound
+  AUTO_DEPOSIT_ENABLED: "true"
+  MIN_DEPOSIT_USDC: "25"
+  MAX_DEPOSIT_USDC: "250000"
+  MIN_DEPOSIT_APR_PCT: "4.0"
+
+  AUTO_HARVEST_ENABLED: "true"
+  AUTO_COMPOUND_ENABLED: "true"
+  HARVEST_DAY_HKT: "0"
+  HARVEST_HOUR_HKT: "10"
+  HARVEST_MIN_USD: "2"
+  HARVEST_IMMEDIATE_USD: "50"
+  HARVEST_MIN_INTERVAL_HOURS: "144"
+  MAX_SLIPPAGE_BPS: "75"
+
+  MIN_SUI_GAS_RESERVE: "0.5"
+  TARGET_SUI_GAS: "1.5"
+  MAX_GAS_PER_TX_SUI: "0.1"
+
+  # Anti-exploit emergency withdraw guard (withdraws to wallet and locks DISARMED)
+  EMERGENCY_WITHDRAW_ENABLED: "true"
+  EMERGENCY_CASH_DROP_PCT: "45"
+  EMERGENCY_TVL_DROP_PCT: "30"
+  EMERGENCY_UTILIZATION_PCT: "97"
+  EMERGENCY_CONFIRM_POLLS: "3"
+
+  POLL_INTERVAL_SEC: "60"
+  ALERT_MIN_APR_PCT: "5.0"
+  ALERT_LOW_SUI_GAS: "0.8"
+  ALERT_EPOCH_HOURS_REMAINING: "12"
+  DAILY_DIGEST_HOUR_HKT: "9"

@@ -1,0 +1,79 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: current-usdc-bot-alerts
+  labels:
+    app.kubernetes.io/part-of: current-usdc-bot
+spec:
+  groups:
+    - name: current-usdc-bot.rules
+      rules:
+        - alert: CurrentUsdcBotDown
+          expr: absent(up{namespace="current-usdc-bot",job="current-usdc-bot"}) or (up{namespace="current-usdc-bot",job="current-usdc-bot"} == 0)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Current USDC bot metrics target is unreachable"
+            description: "Prometheus cannot scrape current-usdc-bot in namespace current-usdc-bot for 5 minutes."
+
+        - alert: CurrentUsdcBotHalted
+          expr: current_bot_halted{namespace="current-usdc-bot"} == 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Current USDC bot entered fail-closed halted state"
+            description: "current-usdc-bot halted to prevent unsafe execution. Review the dashboard or SQLite ledger before resuming."
+
+        - alert: CurrentUsdcBotDisarmed
+          expr: current_bot_disarmed{namespace="current-usdc-bot"} == 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Current USDC bot is DISARMED after emergency withdraw"
+            description: "Auto-deposit is locked off after an emergency or manual withdraw. Verify Current Finance MainMarket safety before re-arming."
+
+        - alert: CurrentUsdcBotPollStale
+          expr: |
+            (time() - current_bot_last_poll_timestamp_seconds{namespace="current-usdc-bot"}) > 300
+            and current_bot_last_poll_timestamp_seconds{namespace="current-usdc-bot"} > 0
+            and current_bot_halted{namespace="current-usdc-bot"} == 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Current USDC bot Sui RPC polling is stale"
+            description: "No successful Sui Mainnet poll for over 5 minutes ({{ $value | humanizeDuration }})."
+
+        - alert: CurrentUsdcBotLowApr
+          expr: |
+            current_bot_pool_total_apr_pct{namespace="current-usdc-bot"} > 0
+            and current_bot_pool_total_apr_pct{namespace="current-usdc-bot"} < 5
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Current MainMarket USDC total APR below 5%"
+            description: "Combined base + SUI incentive APR dropped to {{ $value | printf \"%.2f\" }}%."
+
+        - alert: CurrentUsdcBotLowGas
+          expr: |
+            current_bot_wallet_sui{namespace="current-usdc-bot"} > 0
+            and current_bot_wallet_sui{namespace="current-usdc-bot"} < 0.8
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Current USDC bot Sui gas reserve below 0.8 SUI"
+            description: "Strategy wallet SUI balance is {{ $value | printf \"%.4f\" }} SUI. Top up SUI so weekly harvests and emergency withdraws do not fail."
+
+        - alert: CurrentUsdcBotUnreviewedFailure
+          expr: current_bot_unreviewed_failures{namespace="current-usdc-bot"} > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Current USDC bot has unacknowledged transaction failures"
+            description: "Inspect the failed transaction in the dashboard ledger and acknowledge it after confirming on-chain state."
