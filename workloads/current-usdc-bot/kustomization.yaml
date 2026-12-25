@@ -19,4 +19,4 @@ resources:
 images:
   - name: ghcr.io/web3-frozen/current-usdc-bot
     newName: ghcr.io/web3-frozen/current-usdc-bot
-    digest: sha256:4fa998c164ac4933a6d397e156e672856e7dabaa208394dbe668948a5eb64c48
+    digest: sha256:caeeb04aaf1b56c1ea7a08552c8d474c0836c609e78be9ecfcb711ab7828ec51
