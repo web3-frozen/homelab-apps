@@ -25,7 +25,7 @@ replicas:
   name: demo-pricing
 
 images:
-- digest: sha256:5baa90273ae0800e9f40d84f095eaa6a63211868148858e3529bda0573524992
+- digest: sha256:88fa69dad29d364435d97f6d8595f6d7ea37130ee66ffe92a3c2ac7f589fdc5e
   name: ghcr.io/web3-frozen/demo-api
   newName: ghcr.io/web3-frozen/demo-api
 - digest: sha256:aa89ae6676efbff3e45b7400fdd900aa1b7fe0db55f742fc6c86a17e8945cf50
