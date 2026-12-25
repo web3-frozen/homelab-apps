@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: current-usdc-bot
+  annotations:
+    reloader.stakater.com/auto: "true"
   labels:
     app: current-usdc-bot
     app.kubernetes.io/name: current-usdc-bot
