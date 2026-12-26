@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-HK">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#122e33">
+    <title>打金觀察室 · 8591 台港市場</title>
+    <link rel="stylesheet" href="/style.css">
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="brand">
+          <svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
+            <path fill="#bff4ca" d="M1 18 18 1l17 17-17 17Z"/>
+            <path fill="#153f40" d="M9 19h4v5H9zm7-5h4v10h-4zm7-5h4v15h-4z"/>
+          </svg>
+          打金觀察室
+        </div>
+        <div class="region"><b id="region">8591 香港站</b><span>HKD</span></div>
+      </div>
+    </header>
+    <main class="wrap">
+      <section class="top">
+        <div>
+          <div class="kicker">MARKET WATCH</div>
+          <h1 id="heading">港幣行情</h1>
+          <p id="subtitle">每小時更新香港站的港幣叫價。台灣代售另有標記。</p>
+        </div>
+        <div class="sync">
+          <div><b id="last" aria-live="polite">正在載入市場資料</b><span id="next">香港時間 · 每 30 秒檢查新資料</span></div>
+          <button type="button" id="refresh" title="更新看板，不會重新採集 8591"
+            aria-label="檢查最新快照">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path
+                d="M20 5v6h-6M4 19v-6h6M4.6 8a8 8 0 0 1 15 2M19.4 16a8 8 0 0 1-15-2" />
+            </svg>
+          </button>
+        </div>
+      </section>
+      <div id="warning" role="status" hidden></div>
+      <div class="views" role="group" aria-label="看板模式">
+        <a href="/" id="hkdView" aria-current="page">港幣行情</a>
+        <a href="/?view=all" id="allView">完整看板</a>
+      </div>
+      <details class="bank" id="bank" hidden>
+        <summary><span class="tag">港幣收款</span><strong>香港站本土訂單才列入收款試算</strong><span>查看提款條件</span></summary>
+        <p>先完成香港 8591 賣家實名認證，設定與實名相符的本人香港銀行帳戶。在「會員中心 › 帳戶管理 › 款項相關」選「退款／收款至銀行帳戶」，移交前再核對一次。積分不能提到銀行。</p>
+        <p>看板沒有登入你的帳戶，無法核實提款資格或實際到帳。台站換算、台灣代售、代幣行情和未核實來源只作比較。即使香港站標示 HK$，亦不代表有買家收購。</p>
+        <div class="links">
+          <a target="_blank" rel="noopener noreferrer"
+            href="https://www.8591.com.hk/help/detail?id=32">實名認證</a>
+          <a target="_blank" rel="noopener noreferrer"
+            href="https://www.8591.com.hk/help/detail?id=196">銀行收款設定</a>
+          <a target="_blank" rel="noopener noreferrer"
+            href="https://www.8591.com.hk/help/detail?id=76">台灣商品說明</a>
+        </div>
+      </details>
+      <div id="data" hidden>
+        <div class="metrics" id="metrics"></div>
+        <div class="desk">
+          <nav aria-label="選擇遊戲">
+            <div
+              class="navhead"><h2>追蹤清單</h2><span>每單位參考價</span></div>
+            <div id="tabs"></div>
+          </nav>
+          <section class="card" aria-label="已選遊戲市場" id="detail">
+            <div id="intro"></div>
+            <div id="quotes"></div>
+            <details class="estimate" id="estimate" hidden>
+              <summary>試算本地訂單的港幣收款</summary>
+              <p>只適用於自己在香港站出售的香港本土商品。按每單 10% 服務費、上限 HK$2,000 試算，未計其他支出或平台取整。</p>
+              <div class="calculator">
+                <label>訂單售價 (HK$)<input id="gross" type="number" placeholder="輸入整單價格" min="0.01" max="10000000" step="0.01"></label>
+                <div><span>預計服務費</span><output id="charge">—</output></div>
+                <div><span>扣費後估算</span><output id="result">—</output></div>
+              </div>
+              <a href="https://www.8591.com.hk/notice/detail?id=2827"
+                target="_blank" rel="noopener noreferrer">香港站服務費公告</a>
+            </details>
+          </section>
+        </div>
+        <section class="rates" id="conversions" hidden>
+          <h2>換算依據</h2>
+          <div id="rates"></div>
+        </section>
+        <footer
+          id="footnote">每款遊戲只抽查指定公開頁。已售增量按同一商品前後兩次讀數計算，不能代表全站成交量。庫存與瀏覽量不列入。</footer>
+      </div>
+    </main>
+  </body>
+</html>

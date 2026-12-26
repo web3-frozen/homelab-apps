@@ -1,0 +1,53 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: gamefi
+
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - deployment.yaml
+  - service.yaml
+  - network-policy.yaml
+  - ingress.yaml
+
+configMapGenerator:
+  - name: gamefi-web
+    files:
+      - app/index.html
+      - app/style.css
+      - app/app.js
+      - app/schema.mjs
+      - app/server.mjs
+  - name: gamefi-collector
+    files:
+      - app/package.json
+      - app/package-lock.json
+      - app/schema.mjs
+      - app/8591-browser.mjs
+      - app/live-browser.mjs
+      - app/run.mjs
+      - app/board.ts
+      - app/checked.ts
+      - app/collect8591.ts
+      - app/data.ts
+      - app/poe.ts
+      - app/rates.ts
+      - app/supplement.ts
+
+# Keep the server's own check tied to the same operator as the router.
+replacements:
+  - source:
+      kind: Middleware
+      name: gamefi-ip-allowlist
+      fieldPath: spec.ipAllowList.sourceRange.0
+    targets:
+      - select:
+          kind: Deployment
+          name: gamefi
+        fieldPaths:
+          - spec.template.spec.containers.[name=web].env.[name=OPERATOR_CIDR].value
+
+images:
+  - name: mcr.microsoft.com/playwright
+    newTag: v1.66.0-noble
+    digest: sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe

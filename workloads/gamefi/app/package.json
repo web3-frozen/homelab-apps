@@ -1,0 +1,7 @@
+{
+  "name": "gamefi-collector",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "playwright-core": "1.66.0" }
+}
