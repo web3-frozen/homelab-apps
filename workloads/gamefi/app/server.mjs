@@ -84,7 +84,9 @@ export async function handler({ cidr, hostname, path }) {
         const trades = await gensoSnapshot(join(dirname(path), "genso.json"));
         const etag = '"polygon-' + trades.through + "-" +
           (trades.rate?.at ?? 0) + '"';
-        return req.headers["if-none-match"] === etag
+        // The dashboard sends one tag. Cloudflare may weaken it on compression.
+        const previous = req.headers["if-none-match"];
+        return previous === etag || previous === "W/" + etag
           ? reply(304, "", "application/json", { ETag: etag })
           : reply(200, JSON.stringify(trades), "application/json", {
             ETag: etag,
