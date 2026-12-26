@@ -1,0 +1,16 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tri-compact-paper
+  labels:
+    app: tri-compact-paper
+    app.kubernetes.io/part-of: tri-compact-paper
+spec:
+  selector:
+    matchLabels:
+      app: tri-compact-paper
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
