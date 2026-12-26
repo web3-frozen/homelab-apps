@@ -1,0 +1,149 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gamefi
+  labels:
+    app: gamefi
+    app.kubernetes.io/name: gamefi
+    app.kubernetes.io/part-of: gamefi
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: gamefi
+      app.kubernetes.io/name: gamefi
+  template:
+    metadata:
+      labels:
+        app: gamefi
+        app.kubernetes.io/name: gamefi
+        app.kubernetes.io/part-of: gamefi
+      annotations:
+        linkerd.io/inject: disabled
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: browser-dependency
+          image: mcr.microsoft.com/playwright
+          imagePullPolicy: IfNotPresent
+          workingDir: /runtime
+          command: ["/bin/sh", "-eu", "-c"]
+          args:
+            - |
+              cp /app/package.json /app/package-lock.json /runtime/
+              npm ci --ignore-scripts --no-audit --no-fund --cache=/tmp/npm-cache --registry=https://registry.npmjs.org
+              node -e "require('node:fs').accessSync(require('playwright-core').firefox.executablePath(), 1)"
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NPM_CONFIG_UPDATE_NOTIFIER
+              value: "false"
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: 500m, memory: 384Mi}
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: collector
+              mountPath: /app
+              readOnly: true
+            - name: runtime
+              mountPath: /runtime
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: web
+          image: mcr.microsoft.com/playwright
+          imagePullPolicy: IfNotPresent
+          command: ["node", "/app/server.mjs"]
+          env:
+            - name: OPERATOR_CIDR
+              value: ""
+            - name: DASHBOARD_HOST
+              value: gamefi.example.com
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {cpu: 250m, memory: 192Mi}
+          securityContext: *locked
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 3
+          readinessProbe:
+            exec:
+              command: ["node", "/app/server.mjs", "--ready"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: web
+              mountPath: /app
+              readOnly: true
+            - name: data
+              mountPath: /data
+              readOnly: true
+        - name: collector
+          image: mcr.microsoft.com/playwright
+          imagePullPolicy: IfNotPresent
+          command: ["node", "--experimental-strip-types", "/app/run.mjs"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NODE_PATH
+              value: /runtime/node_modules
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1536Mi}
+          securityContext: *locked
+          volumeMounts:
+            - name: collector
+              mountPath: /app
+              readOnly: true
+            - name: runtime
+              mountPath: /runtime
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: web
+          configMap:
+            name: gamefi-web
+        - name: collector
+          configMap:
+            name: gamefi-collector
+        - name: data
+          persistentVolumeClaim:
+            claimName: gamefi-state
+        - name: runtime
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 384Mi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi
