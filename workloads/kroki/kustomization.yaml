@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: kroki
+
+resources:
+  - namespace.yaml
+  - gateway.yaml
+  - mermaid.yaml
+  - ingress.yaml
+  - network-policy.yaml
+
+images:
+  - name: yuzutech/kroki
+    newName: yuzutech/kroki
+    digest: sha256:2ebd139d7bde4d8f03529b67f3e5aca4eb890245820713b4883b7bf9fa73caf2
+  - name: yuzutech/kroki-mermaid
+    newName: yuzutech/kroki-mermaid
+    digest: sha256:c529f315dc70959887511016b48f4e0a4a593aa5af5e5ae76226fe92187611ff

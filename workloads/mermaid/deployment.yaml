@@ -24,6 +24,8 @@ spec:
       annotations:
         linkerd.io/inject: disabled
     spec:
+      imagePullSecrets:
+        - name: ghcr-pull-secret
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -35,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: mermaid
-          image: ghcr.io/mermaid-js/mermaid-live-editor
+          image: ghcr.io/web3-frozen/mermaid-live-editor
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

@@ -1,0 +1,38 @@
+# Base domain (example.com) is replaced by the Argo CD domain-replace CMP plugin.
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: diagrams-ip-allowlist
+  labels:
+    app: diagrams
+    app.kubernetes.io/name: diagrams
+    app.kubernetes.io/part-of: diagrams
+spec:
+  ipAllowList:
+    sourceRange:
+      - 221.124.77.37/32
+    ipStrategy:
+      depth: 1
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: diagrams
+  labels:
+    app: diagrams
+    app.kubernetes.io/name: diagrams
+    app.kubernetes.io/part-of: diagrams
+    homelab.dev/subdomain: diagrams
+spec:
+  entryPoints:
+    - web
+  routes:
+    - kind: Rule
+      match: Host(`diagrams.example.com`) && Header(`X-Forwarded-Proto`, `https`) && Header(`CF-Connecting-IP`, `221.124.77.37`)
+      priority: 10
+      middlewares:
+        - name: diagrams-ip-allowlist
+      services:
+        - name: diagrams
+          port: 80

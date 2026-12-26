@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: diagrams
+  labels:
+    app: diagrams
+    app.kubernetes.io/name: diagrams
+    app.kubernetes.io/part-of: diagrams
+spec:
+  type: ClusterIP
+  selector:
+    app: diagrams
+    app.kubernetes.io/name: diagrams
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

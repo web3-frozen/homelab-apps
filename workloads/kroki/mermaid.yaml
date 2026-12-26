@@ -1,0 +1,112 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kroki-mermaid
+  labels:
+    app: kroki-mermaid
+    app.kubernetes.io/name: kroki-mermaid
+    app.kubernetes.io/part-of: kroki
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kroki-mermaid
+      app.kubernetes.io/name: kroki-mermaid
+  template:
+    metadata:
+      labels:
+        app: kroki-mermaid
+        app.kubernetes.io/name: kroki-mermaid
+        app.kubernetes.io/part-of: kroki
+      annotations:
+        linkerd.io/inject: disabled
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kroki-mermaid
+          image: yuzutech/kroki-mermaid
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: KROKI_MERMAID_MAX_CONCURRENCY
+              value: "2"
+            - name: KROKI_MERMAID_MAX_QUEUE_SIZE
+              value: "20"
+            - name: KROKI_MERMAID_CONVERT_TIMEOUT
+              value: "20000"
+          ports:
+            - name: http
+              containerPort: 8002
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 10
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kroki-mermaid
+  labels:
+    app: kroki-mermaid
+    app.kubernetes.io/name: kroki-mermaid
+    app.kubernetes.io/part-of: kroki
+spec:
+  type: ClusterIP
+  selector:
+    app: kroki-mermaid
+    app.kubernetes.io/name: kroki-mermaid
+  ports:
+    - name: http
+      port: 8002
+      targetPort: http
+      protocol: TCP
