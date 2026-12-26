@@ -41,9 +41,11 @@ spec:
           imagePullPolicy: IfNotPresent
           command:
             - python
+            - -I
+            - -S
             - -B
-            - -c
-            - "import os; [os.makedirs(p, exist_ok=True) for p in ('/var/lib/tricompact/data', '/var/lib/tricompact/state', '/var/lib/tricompact/results', '/var/lib/tricompact/logs')]"
+            - /opt/upgrade/upgrade.py
+            - /var/lib/tricompact
           resources:
             requests:
               cpu: 25m
@@ -57,6 +59,9 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
+            - name: upgrade
+              mountPath: /opt/upgrade
+              readOnly: true
             - name: state
               mountPath: /var/lib/tricompact
       containers:
@@ -110,9 +115,11 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 5
             failureThreshold: 5
+          # Keep the read-only dashboard and diagnostics reachable during feed outages.
+          # /readyz and the paper metrics separately report trading-loop health.
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /healthz
               port: http
             initialDelaySeconds: 15
             periodSeconds: 15
@@ -124,6 +131,9 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: upgrade
+          configMap:
+            name: tri-compact-paper-upgrade
         - name: state
           persistentVolumeClaim:
             claimName: tri-compact-paper-state

@@ -8,10 +8,20 @@ resources:
   - external-secret.yaml
   - deployment.yaml
   - service.yaml
+  - servicemonitor.yaml
   - ingress.yaml
   - network-policy.yaml
+
+configMapGenerator:
+  - name: tri-compact-paper-upgrade
+    files:
+      - upgrade.py
+    options:
+      immutable: true
+      labels:
+        app: tri-compact-paper
 
 images:
   - name: ghcr.io/web3-frozen/tri-compact-paper
     newName: ghcr.io/web3-frozen/tri-compact-paper
-    digest: sha256:078c4cc77e338530172d23179175bdde8e4b9fef2032753faad27c8dbd036cf0
+    digest: sha256:d0d6fbce08f082b14c1ce7410f87e4f770c334bb249b1b2a8ca0a2be653fd2cc
