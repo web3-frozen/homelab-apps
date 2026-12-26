@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: diagrams
+
+resources:
+  - namespace.yaml
+  - external-secret.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - network-policy.yaml
+
+images:
+  - name: ghcr.io/web3-frozen/mermaid-diagrams
+    newName: ghcr.io/web3-frozen/mermaid-diagrams
+    digest: sha256:bda5c3e411dac07a75e5a119ea92ad95e495f9db6728112bff2081b1d0019705

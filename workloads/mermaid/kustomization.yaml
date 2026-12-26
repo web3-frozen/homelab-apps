@@ -4,12 +4,13 @@ namespace: mermaid
 
 resources:
   - namespace.yaml
+  - external-secret.yaml
   - deployment.yaml
   - service.yaml
   - ingress.yaml
   - network-policy.yaml
 
 images:
-  - name: ghcr.io/mermaid-js/mermaid-live-editor
-    newName: ghcr.io/mermaid-js/mermaid-live-editor
-    digest: sha256:95b1f5bdbae396291ebce4ad227c80b4cd62fae7eb52ddc78c08bae3a619e68c
+  - name: ghcr.io/web3-frozen/mermaid-live-editor
+    newName: ghcr.io/web3-frozen/mermaid-live-editor
+    digest: sha256:e748ff5f3d6db80723fa797f8423431ef4f4e08d84c829c48d0e34a34df45964
