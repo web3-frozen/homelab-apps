@@ -9,6 +9,8 @@ import { assemble, fromBrowser } from "./board.ts";
 import { hour } from "./data.ts";
 import { fetchPoe } from "./poe.ts";
 import { fetchRates, validRate } from "./rates.ts";
+import { collectGenso } from "./genso.mjs";
+import { validGenso } from "./genso-schema.mjs";
 
 async function read(path, fallback) {
   try {
@@ -42,8 +44,8 @@ async function collect() {
 
 // Claim the rolling one-hour window before any outbound request. One durable
 // row serializes all starters, including restarts either side of a UTC boundary.
-function claim(dir, clock) {
-  const db = new DatabaseSync(join(dir, "collector.sqlite"));
+function claim(dir, clock, file = "collector.sqlite") {
+  const db = new DatabaseSync(join(dir, file));
   try {
     db.exec("PRAGMA busy_timeout = 5000");
     db.exec("BEGIN IMMEDIATE");
@@ -66,6 +68,26 @@ function claim(dir, clock) {
     // Closing also rolls back any uncommitted transaction after a failure.
     db.close();
   }
+}
+
+// Independent slots let an upgrade bootstrap Polygon without repeating any
+// browser request, even if the latest 8591 observation is only minutes old.
+export async function runGenso(
+  dir,
+  { clock = Date.now, load = collectGenso } = {},
+) {
+  const { start, next } = claim(dir, clock, "genso.sqlite");
+  if (start < next) return next;
+  const path = join(dir, "genso.json");
+  const previous = await read(path, null);
+  const value = await load(previous, { clock });
+  if (
+    !validGenso(value, clock()) || value.at < start - 600000 ||
+    (previous && value.at <= previous.at)
+  ) throw new Error("Unusable Polygon snapshot");
+  await publish(path, value);
+  console.info("Polygon", value.through, "USDT trades", value.rows.length);
+  return start + hour;
 }
 
 export async function runOnce(dir, {
@@ -142,7 +164,18 @@ if (import.meta.main) {
       process.exit(1);
     }, 8 * 60 * 1000);
     try {
-      const next = await runOnce("/data");
+      const [market, polygon] = await Promise.allSettled([
+        runOnce("/data"),
+        runGenso("/data"),
+      ]);
+      if (market.status === "rejected") throw market.reason;
+      if (polygon.status === "rejected") {
+        console.warn("Polygon unavailable. Keeping the last verified trades.");
+      }
+      const next = Math.min(
+        market.value,
+        polygon.status === "fulfilled" ? polygon.value : Infinity,
+      );
       clearTimeout(timeout);
       await sleep(Math.max(1000, next - Date.now()));
     } catch {

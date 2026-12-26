@@ -713,3 +713,205 @@ footer {
   line-height: 1.55;
   margin: -9px 0 17px;
 }
+
+/* Polygon transactions share the dashboard's layout, typography and filters. */
+.gGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(370px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+#genso .row, .gPeriod, .gPicks {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.gTools, #gSides, .gInputs, .gFinal {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  margin-top: 15px;
+}
+.gTools {
+  grid-template-columns: minmax(0,1fr) max-content;
+  margin-bottom: 12px;
+}
+.gTools input, .gTools select {
+  font: inherit;
+  font-size: .88rem;
+  margin: 0;
+  background: #fff;
+  border: 1px solid #bdd4cf;
+  color: var(--ink);
+  padding: 9px;
+  border-radius: 8px;
+  min-width: 0;
+}
+.gPicks .filter {
+  padding: 5px 9px;
+  border-radius: 20px;
+}
+#genso .note {
+  color: var(--muted);
+  line-height: 1.6;
+}
+#gList {
+  max-height: 480px;
+  margin-top: 10px;
+}
+#gList td, #gList th {
+  padding: 10px 8px;
+}
+#gList tr:has([aria-pressed=true]) {
+  background: var(--mint);
+}
+#gList .filter {
+  border: none;
+  padding: 2px 3px;
+  text-align: left;
+  background: transparent;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 145px;
+  font-weight: 650;
+  font-size: .9rem;
+  color: var(--accent);
+}
+#gList td:nth-child(2) {
+  font-weight: 650;
+}
+#gList td:nth-child(3) {
+  font-weight: 400;
+}
+#gName, #gLogTitle {
+  overflow-wrap: anywhere;
+}
+#gSides .filter {
+  padding: 11px;
+  text-align: left;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+#gSides strong, #gSides small, .gResult span, .gResult strong {
+  display: block;
+}
+#gSides strong {
+  font-size: 1.05rem;
+  margin: 4px 0;
+}
+#gSides small {
+  font-size: .77rem;
+}
+#genso button:disabled {
+  opacity: .6;
+  cursor: default;
+}
+.gInputs > div { align-self: center; overflow-wrap: anywhere; }
+.gResult {
+  background: #143f43;
+  border-radius: 10px;
+  color: #e2fbf4;
+  padding: 15px 18px;
+  margin-top: 14px;
+  font-size: .84rem;
+  overflow-wrap: anywhere;
+}
+.gResult strong {
+  color: #bff4ca;
+  font-size: 1.9rem;
+  margin: 2px 0;
+}
+.gResult .loss {
+  color: #ffcfb3;
+}
+.gInputs label, .gInputs span, .gFinal span {
+  font-size: .83rem;
+  color: var(--muted);
+}
+.gInputs input {
+  font-size: .95rem;
+  color: var(--ink);
+  min-width: 0;
+}
+.gInputs input:invalid {
+  border-color: #b44923;
+}
+.gFinal {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  overflow-wrap: anywhere;
+}
+#gNet {
+  color: var(--accent);
+}
+#gNet.loss, #gHourly.loss {
+  color: #a23216;
+}
+.gLog {
+  margin-top: 18px;
+}
+.gLog .frame {
+  max-height: none;
+  margin: 15px 0;
+}
+.gPages .note {
+  margin: 0;
+}
+#genso .links {
+  flex-wrap: wrap;
+}
+@media (max-width: 1090px) {
+  .gGrid {
+    grid-template-columns: minmax(0,1fr);
+    gap: 14px;
+  }
+  #gList {
+    max-height: 300px;
+  }
+}
+@media (max-width: 680px) {
+  .views {
+    display: flex;
+    text-align: center;
+    gap: 2px;
+  }
+  .views a {
+    flex-grow: 1;
+    font-size: .8rem;
+    padding: 8px 3px;
+  }
+  #gMetrics .metric strong {
+    font-size: 1.23rem;
+    overflow-wrap: anywhere;
+  }
+  #gList {
+    max-height: 239px;
+  }
+  #gList .filter {
+    min-width: 102px;
+    max-width: 135px;
+    font-size: .82rem;
+  }
+  #gList td, #gList th {
+    padding: 8px 6px;
+    font-size: .8rem;
+  }
+  #gSides .filter {
+    padding: 9px;
+  }
+  .gInputs input {
+    font-size: 1rem;
+  }
+  .gInputs label {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .gTools select {
+    max-width: 115px;
+  }
+  .gPicks .filter {
+    padding: 5px 8px;
+  }
+}
