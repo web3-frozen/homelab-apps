@@ -1,4 +1,4 @@
-"""Deployment safety invariants for the operator-only GameFi dashboard."""
+"""Deployment safety invariants for the GameFi dashboard."""
 
 import shutil
 import subprocess
@@ -15,7 +15,7 @@ def docs(name):
     return {d["kind"]: d["spec"] for d in yaml.safe_load_all((ROOT / name).read_text())}
 
 
-def test_only_the_existing_operator_can_reach_gamefi():
+def test_existing_operator_gate_is_unchanged():
     ingress = (ROOT / "ingress.yaml").read_text()
     reference = (WORKLOADS / "mermaid" / "ingress.yaml").read_text()
     if ingress != reference.replace("mermaid", "gamefi"):
@@ -75,6 +75,23 @@ def test_rendered_environment_and_locked_playwright():
     server = next(c for c in spec["containers"] if c["name"] == "web")
     env = {e["name"]: e["value"] for e in server["env"]}
     assert env["DASHBOARD_HOST"] == "gamefi.example.com"
+    assert env["PUBLIC_TEST_UNTIL"] == "2026-12-26T14:00:00.000Z"
+    ingresses = {
+        obj["metadata"]["name"]: obj["spec"]
+        for obj in objects if obj["kind"] == "IngressRoute"
+    }
+    assert set(ingresses) == {"gamefi", "gamefi-public-test"}
+    assert ingresses["gamefi-public-test"]["entryPoints"] == ["web"]
+    public, = ingresses["gamefi-public-test"]["routes"]
+    original, = ingresses["gamefi"]["routes"]
+    assert 0 < public["priority"] < original["priority"]
+    assert public["services"] == [{"name": "gamefi", "port": 80}]
+    assert public["match"] == (
+        'Host(`gamefi.example.com`) && Header(`X-Forwarded-Proto`, `https`) && '
+        'HeaderRegexp(`CF-Connecting-IP`, `^[0-9A-Fa-f:.]+$`) && '
+        '(Method(`GET`) || Method(`HEAD`)) && '
+        '(Path(`/`) || Path(`/style.css`) || Path(`/app.js`) || Path(`/api/market`))'
+    )
     if [env["OPERATOR_CIDR"]] != kinds["Middleware"]["spec"]["ipAllowList"]["sourceRange"]:
         raise AssertionError("Server and middleware must require the same operator")
     configs = {obj["metadata"]["name"]: obj["data"] for obj in objects if obj["kind"] == "ConfigMap"}

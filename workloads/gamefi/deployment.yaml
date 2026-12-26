@@ -76,6 +76,8 @@ spec:
               value: ""
             - name: DASHBOARD_HOST
               value: gamefi.example.com
+            - name: PUBLIC_TEST_UNTIL
+              value: "2026-12-26T14:00:00.000Z"
           ports:
             - name: http
               containerPort: 8080

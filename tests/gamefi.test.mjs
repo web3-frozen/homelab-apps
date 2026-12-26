@@ -294,3 +294,82 @@ test("unit-price suffixes cannot enter a lot-total median", async () => {
     );
   }
 });
+
+test("the public connectivity test expires on the same process and after a restart", async (t) => {
+  const dir = await workspace(t);
+  await runOnce(dir, defaults);
+  const host = "gamefi.example.com";
+  const until = "2026-12-26T14:00:00.000Z";
+  const end = Date.parse(until);
+  let now = end - 1;
+  const config = {
+    cidr: "192.0.2.17/32",
+    hostname: host,
+    path: join(dir, "latest.json"),
+    publicTestUntil: until,
+    clock: () => now,
+  };
+  const serve = await handler(config);
+  const headers = {
+    host,
+    "cf-connecting-ip": "2001:db8::4",
+    "x-forwarded-proto": "https",
+  };
+  async function send(server, url = "/", overrides = {}, method = "GET") {
+    const out = {};
+    await server({ url, method, headers: { ...headers, ...overrides } }, {
+      writeHead(status, responseHeaders) {
+        out.status = status;
+        out.headers = responseHeaders;
+      },
+      end(body) {
+        out.body = body;
+      },
+    });
+    return out;
+  }
+  for (const ip of ["192.0.2.18", "2001:db8::4"]) {
+    for (
+      const url of ["/", "/?view=all", "/app.js", "/style.css", "/api/market"]
+    ) {
+      const result = await send(serve, url, { "cf-connecting-ip": ip });
+      assert.equal(result.status, 200);
+      assert.match(result.headers["Cache-Control"], /no-store/);
+    }
+  }
+  assert.equal((await send(serve, "/", {}, "HEAD")).body, undefined);
+  for (
+    const change of [
+      { host: "wrong.example.com" },
+      { "x-forwarded-proto": "http" },
+      { "cf-connecting-ip": undefined },
+      { "cf-connecting-ip": "bad" },
+      { "cf-connecting-ip": "192.0.2.1, 192.0.2.2" },
+    ]
+  ) {
+    assert.equal((await send(serve, "/", change)).status, 403);
+  }
+  assert.equal((await send(serve, "/api/sync", {}, "POST")).status, 405);
+  assert.equal((await send(serve, "/history.json")).status, 404);
+  for (const setting of [undefined, "", "invalid", "2026-12-26"]) {
+    const locked = await handler({ ...config, publicTestUntil: setting });
+    assert.equal((await send(locked)).status, 403);
+  }
+  now = end - hour - 1;
+  assert.equal((await send(serve)).status, 403);
+  now = end - hour;
+  assert.equal((await send(serve)).status, 200);
+  now = end;
+  for (const instance of [serve, await handler(config)]) {
+    for (const url of ["/", "/api/market", "/style.css", "/app.js"]) {
+      const denied = await send(instance, url);
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body, "");
+      assert.equal(
+        (await send(instance, url, { "cf-connecting-ip": "192.0.2.17" }))
+          .status,
+        200,
+      );
+    }
+  }
+});

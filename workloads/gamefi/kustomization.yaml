@@ -9,6 +9,7 @@ resources:
   - service.yaml
   - network-policy.yaml
   - ingress.yaml
+  - public-test.yaml
 
 configMapGenerator:
   - name: gamefi-web

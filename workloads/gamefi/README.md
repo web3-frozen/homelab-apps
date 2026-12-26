@@ -5,6 +5,15 @@ HKD board at the root and all eight market sections at `/?view=all`. These are
 public asking prices and changes to labelled cumulative counters. They do not
 establish realized proceeds, withdrawal eligibility or trade volume.
 
+## Temporary connectivity test
+
+From 21:00 until 22:00 Hong Kong time on 26 December 2026, the four read-only
+dashboard paths also accept other Cloudflare visitors over HTTPS. The server
+enforces the fixed UTC deadline on each request, including after restarts.
+The original operator route retains priority. The lower-priority test route
+cannot access additional paths or trigger collection. Revert this change to
+remove the temporary route and setting after testing, or to end the test early.
+
 ## Access and publishing
 
 The existing Cloudflare Tunnel routes one hostname to Traefik. The existing

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { isIPv4 } from "node:net";
+import { isIP, isIPv4 } from "node:net";
 import process from "node:process";
 import { publishable } from "./schema.mjs";
 
@@ -28,7 +28,18 @@ export async function snapshot(path) {
   return JSON.stringify(board);
 }
 
-export async function handler({ cidr, hostname, path }) {
+// Use an absolute UTC deadline so a restart never restarts the public test.
+// Omitted or non-canonical settings leave the operator-only policy in place.
+function inTestWindow(until, now) {
+  if (!until || !Number.isSafeInteger(now)) return false;
+  const end = Date.parse(until);
+  return Number.isFinite(end) && new Date(end).toISOString() === until &&
+    now >= end - 3600000 && now < end;
+}
+
+export async function handler(
+  { cidr, hostname, path, publicTestUntil, clock = Date.now },
+) {
   const ip = cidr?.split("/")[0];
   if (!isIPv4(ip) || cidr !== ip + "/32" || !hostname) {
     throw new Error("Missing operator or host");
@@ -45,9 +56,12 @@ export async function handler({ cidr, hostname, path }) {
       });
       res.end(req.method === "HEAD" ? undefined : body);
     };
+    const client = req.headers["cf-connecting-ip"];
     if (
-      req.headers.host !== hostname || req.headers["cf-connecting-ip"] !== ip ||
-      req.headers["x-forwarded-proto"] !== "https"
+      req.headers.host !== hostname ||
+      req.headers["x-forwarded-proto"] !== "https" ||
+      !isIP(client) ||
+      (client !== ip && !inTestWindow(publicTestUntil, clock()))
     ) return reply(403);
     if (!["GET", "HEAD"].includes(req.method)) return reply(405);
     const route = req.url.split("?", 1)[0];
@@ -73,6 +87,7 @@ if (import.meta.main) {
     const serve = await handler({
       cidr: process.env.OPERATOR_CIDR,
       hostname: process.env.DASHBOARD_HOST,
+      publicTestUntil: process.env.PUBLIC_TEST_UNTIL,
       path,
     });
     createServer({ headersTimeout: 10000, requestTimeout: 15000 }, serve)
