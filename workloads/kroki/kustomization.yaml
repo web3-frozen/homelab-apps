@@ -15,4 +15,4 @@ images:
     digest: sha256:e40675e9f13d4b2b6c3ba6bffbd5c1f0228a1518f1823b6568b2561db9885ca4
   - name: yuzutech/kroki-mermaid
     newName: yuzutech/kroki-mermaid
-    digest: sha256:c529f315dc70959887511016b48f4e0a4a593aa5af5e5ae76226fe92187611ff
+    digest: sha256:5cf8ffb5b9012869471f1eb6c985a772943211c1987f12f7cdd20e6dceceb3fa
