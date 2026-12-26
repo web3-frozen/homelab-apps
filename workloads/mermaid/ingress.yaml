@@ -1,0 +1,38 @@
+# Base domain (example.com) is replaced by the Argo CD domain-replace CMP plugin.
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: mermaid-ip-allowlist
+  labels:
+    app: mermaid
+    app.kubernetes.io/name: mermaid
+    app.kubernetes.io/part-of: mermaid
+spec:
+  ipAllowList:
+    sourceRange:
+      - 221.124.77.37/32
+    ipStrategy:
+      depth: 1
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: mermaid
+  labels:
+    app: mermaid
+    app.kubernetes.io/name: mermaid
+    app.kubernetes.io/part-of: mermaid
+    homelab.dev/subdomain: mermaid
+spec:
+  entryPoints:
+    - web
+  routes:
+    - kind: Rule
+      match: Host(`mermaid.example.com`) && Header(`X-Forwarded-Proto`, `https`) && Header(`CF-Connecting-IP`, `221.124.77.37`)
+      priority: 10
+      middlewares:
+        - name: mermaid-ip-allowlist
+      services:
+        - name: mermaid
+          port: 80

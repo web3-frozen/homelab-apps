@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: mermaid
+
+resources:
+  - namespace.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - network-policy.yaml
+
+images:
+  - name: ghcr.io/mermaid-js/mermaid-live-editor
+    newName: ghcr.io/mermaid-js/mermaid-live-editor
+    digest: sha256:95b1f5bdbae396291ebce4ad227c80b4cd62fae7eb52ddc78c08bae3a619e68c
