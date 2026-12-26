@@ -452,6 +452,20 @@ test("the protected endpoint never serves raw cache fields, unrelated paths, or 
   );
   const tag = { "if-none-match": r.headers.ETag };
   assert.equal((await call("/api/genso", tag)).status, 304);
+  const compressed = { "if-none-match": "W/" + r.headers.ETag };
+  const unchanged = await call("/api/genso", compressed);
+  assert.equal(unchanged.status, 304);
+  assert.equal(unchanged.body, "");
+  assert.equal(unchanged.headers.ETag, r.headers.ETag);
+  assert.match(unchanged.headers["Cache-Control"], /no-store/);
+  assert.equal((await call("/api/genso", compressed, "HEAD")).status, 304);
+  assert.equal(
+    (await call("/api/genso", {
+      ...compressed,
+      "cf-connecting-ip": "192.0.2.2",
+    })).status,
+    403,
+  );
   const now = Date.now();
   const empty = {
     ...snap(),
@@ -463,6 +477,7 @@ test("the protected endpoint never serves raw cache fields, unrelated paths, or 
   await writeFile(path, JSON.stringify(empty));
   const fresh = await call("/api/genso", tag);
   assert.equal(fresh.status, 200);
+  assert.equal((await call("/api/genso", compressed)).status, 200);
   assert.deepEqual(JSON.parse(fresh.body).rows, []);
   assert.deepEqual(JSON.parse(fresh.body).rate, empty.rate);
   assert.notEqual(fresh.headers.ETag, r.headers.ETag);
@@ -493,6 +508,7 @@ test("the protected endpoint never serves raw cache fields, unrelated paths, or 
   await writeFile(path, JSON.stringify({ ...snap(), privateData: true }));
   await assert.rejects(gensoSnapshot(path));
   assert.equal((await call("/api/genso", tag)).status, 503);
+  assert.equal((await call("/api/genso", compressed)).status, 503);
 });
 
 test("the browser withholds expired HKD even while the API is unavailable", () => {
