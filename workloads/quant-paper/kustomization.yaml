@@ -14,4 +14,4 @@ resources:
 images:
   - name: ghcr.io/web3-frozen/quant-study
     newName: ghcr.io/web3-frozen/quant-study
-    digest: sha256:be8de2b42b699c373ed1edc7c83278b9cc387bf42ae1212a49c6ba8d0cf91cd2
+    digest: sha256:d1542c0c8e668de547dd33a5d22eedc0caa5b3ae372dab7261b93158c4a1a24b
