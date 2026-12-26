@@ -13,4 +13,4 @@ resources:
 images:
   - name: ghcr.io/web3-frozen/mermaid-diagrams
     newName: ghcr.io/web3-frozen/mermaid-diagrams
-    digest: sha256:bda5c3e411dac07a75e5a119ea92ad95e495f9db6728112bff2081b1d0019705
+    digest: sha256:755ea8d26266d0b23e1870c7db498bdcb7b98d268af0c8617ed76e67be22e93a
