@@ -4,9 +4,9 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#122e33">
-    <title>打金觀察室 · 8591 台港市場</title>
+    <title>打金觀察室 · 台港放盤與元素騎士成交</title>
     <link rel="stylesheet" href="/style.css">
-    <script defer src="/app.js"></script>
+    <script type="module" src="/app.js"></script>
   </head>
   <body>
     <header>
@@ -18,7 +18,7 @@
           </svg>
           打金觀察室
         </div>
-        <div class="region"><b id="region">8591 香港站</b><span>HKD</span></div>
+        <div class="region"><b id="region">8591 香港站</b><span id="currency">HKD</span></div>
       </div>
     </header>
     <main class="wrap">
@@ -30,7 +30,7 @@
         </div>
         <div class="sync">
           <div><b id="last" aria-live="polite">正在載入市場資料</b><span id="next">香港時間 · 每 30 秒檢查新資料</span></div>
-          <button type="button" id="refresh" title="更新看板，不會重新採集 8591"
+          <button type="button" id="refresh" title="只讀取已儲存的快照"
             aria-label="檢查最新快照">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
               stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -44,6 +44,7 @@
       <div class="views" role="group" aria-label="看板模式">
         <a href="/" id="hkdView" aria-current="page">港幣行情</a>
         <a href="/?view=all" id="allView">完整看板</a>
+        <a href="/?view=genso" id="gensoView">元素騎士成交</a>
       </div>
       <details class="bank" id="bank" hidden>
         <summary><span class="tag">港幣收款</span><strong>香港站本土訂單才列入收款試算</strong><span>查看提款條件</span></summary>
@@ -58,6 +59,78 @@
             href="https://www.8591.com.hk/help/detail?id=76">台灣商品說明</a>
         </div>
       </details>
+      <section id="genso" hidden aria-label="元素騎士公開交易">
+        <div id="gMetrics" class="metrics"></div>
+        <div class="gGrid">
+          <section class="card gMarket">
+            <div class="row">
+              <h2>物品成交</h2>
+              <div role="group" class="gPeriod" aria-label="成交時間範圍">
+                <button class="filter" type="button" id="g24" aria-pressed="false">24 小時</button>
+                <button class="filter" type="button" id="g72" aria-pressed="true">72 小時</button>
+              </div>
+            </div>
+            <div class="gTools">
+              <input id="gSearch" aria-label="搜尋物品" type="search" maxlength="80"
+                placeholder="搜尋中文、英文或編號" autocomplete="off">
+              <select id="gSort" aria-label="物品排序">
+                <option value="count">成交筆數</option>
+                <option value="buyers">收貨地址數</option>
+                <option value="volume">成交金額</option>
+                <option value="price">收購單價</option>
+                <option value="recent">最近成交</option>
+              </select>
+            </div>
+            <div id="gPicks" class="gPicks" role="group" aria-label="常看素材"></div>
+            <p class="note" id="gFound" role="status"></p>
+            <div id="gList" class="frame" tabindex="0" aria-label="成交物品，可捲動選擇"></div>
+            <p class="note">先以每筆總價除以件數，再取單價中位數。港幣估值扣約 10% 市場費，未計寄放和其他成本。收貨地址數未必等於玩家人數。</p>
+          </section>
+          <section class="card gDetails" aria-labelledby="gName">
+            <h2 id="gName"></h2>
+            <p class="note" id="gCaption"></p>
+            <div id="gSides" role="group" aria-label="選取試算用成交方式"></div>
+            <div class="gResult" aria-live="polite">
+              <span id="gLimitLabel">每件可承受的其他成本</span>
+              <strong id="gLimit">—</strong>
+              <span id="gDeduct"></span>
+            </div>
+            <div class="gInputs">
+              <label>同種寄放件數<input id="gQty" type="number" value="1" min="1" max="1000000" step="1"></label>
+              <label>每件寄放費（付費 R）<input id="gFee" type="number" min="0" max="10000000" step="1" placeholder="待確認"></label>
+              <label>每 1 USDT 可買的 R<input id="gRate" type="number" min="1" max="1000000000" step="any" value="10000"></label>
+              <label>整批其他成本（HK$）<input id="gCost" type="number" min="0" max="10000000" step="any" placeholder="未知請留空"></label>
+              <label>整批耗時（分鐘）<input id="gMinutes" type="number" min="0.1" max="1000000" step="any" placeholder="包括等待及停機"></label>
+              <div><span>折合每小時</span><output id="gHourly">待補資料</output></div>
+            </div>
+            <p id="gFeeNote" class="note"></p>
+            <p class="note">其他成本包含額外出庫、最低收費差額、重掛、Gas、兌現及運行成本。假設整批同種物品按參考價售出。已確認沒有其他成本時才填 0。</p>
+            <div class="gFinal">
+              <div><span>整批寄放</span><output id="gDeposit">—</output></div>
+              <div><span>扣除所填成本後</span><output id="gNet">—</output></div>
+            </div>
+          </section>
+        </div>
+        <section class="card gLog">
+          <div class="row"><h2 id="gLogTitle">逐筆成交</h2>
+            <button type="button" id="gDownload" class="filter">下載成交 CSV</button>
+          </div>
+          <div class="frame" id="gTrades" tabindex="0" aria-label="此物品的逐筆交易，可左右捲動"></div>
+          <div class="row gPages"><button type="button" class="filter" id="gPrev">上一頁</button>
+            <span class="note" id="gPage"></span>
+            <button type="button" class="filter" id="gNext">下一頁</button></div>
+        </section>
+        <footer>
+          <p>只讀取 Polygon 已確認的道具合約 USDT 成交，不含 JPYC、未成交掛單或玩家私下交易。歷史成交不保證現有買盤，港幣數字只供估值。</p>
+          <p>假設首次掛單即售出，按上架 2% 加成交 8% 試算。接買單沿用鏈上抽查的 10% 扣費。付費 R 採用 2026 年 12 月 9 日的參考價，可按購買畫面修改。輸入只在本頁運算。</p>
+          <div class="links">
+            <a target="_blank" rel="noopener noreferrer" href="https://market.genso.game/marketplace/consumption-items/transaction-log">官方市場</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://genso.game/ja/specified-commercial-transactions-act/">收費規則</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://titta0907.com/gensokishi-beginner-guide/">R 參考價</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://www.coingecko.com/en/coins/tether/hkd">USDT 匯率</a>
+          </div>
+        </footer>
+      </section>
       <div id="data" hidden>
         <div class="metrics" id="metrics"></div>
         <div class="desk">

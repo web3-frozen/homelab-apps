@@ -16,6 +16,9 @@ configMapGenerator:
       - app/index.html
       - app/style.css
       - app/app.js
+      - app/genso.js
+      - app/genso-catalog.mjs
+      - app/genso-schema.mjs
       - app/schema.mjs
       - app/server.mjs
   - name: gamefi-collector
@@ -26,6 +29,8 @@ configMapGenerator:
       - app/8591-browser.mjs
       - app/live-browser.mjs
       - app/run.mjs
+      - app/genso.mjs
+      - app/genso-schema.mjs
       - app/board.ts
       - app/checked.ts
       - app/collect8591.ts

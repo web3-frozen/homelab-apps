@@ -1,4 +1,4 @@
-"use strict";
+import { mountGenso } from "./genso.js";
 const $ = (id) => document.getElementById(id);
 const hk = "https://www.8591.com.hk/mall/";
 const tw = "https://www.8591.com.tw/v3/mall/";
@@ -42,13 +42,22 @@ const state = {
   blocked: "存取受限",
   failed: "未能讀取",
 };
-const full = new URLSearchParams(location.search).get("view") === "all";
+const view = new URLSearchParams(location.search).get("view");
+const full = view === "all", genso = view === "genso";
 const visibleKeys = Object.keys(games).filter((k) =>
   full || games[k][3].startsWith(hk)
 );
 const requested = location.hash.slice(1);
 let data, active = visibleKeys.includes(requested) ? requested : "kirinHK";
-if (full) {
+if (genso) {
+  $("hkdView").removeAttribute("aria-current");
+  $("gensoView").setAttribute("aria-current", "page");
+  $("heading").textContent = "元素騎士成交";
+  $("region").textContent = "Polygon";
+  $("currency").textContent = "USDT / HKD";
+  $("subtitle").textContent =
+    "每小時更新已成交的道具。選擇素材，試算扣除寄放與市場費後的價值。";
+} else if (full) {
   $("hkdView").removeAttribute("aria-current");
   $("allView").setAttribute("aria-current", "page");
   $("heading").textContent = "遊戲市場行情";
@@ -452,21 +461,38 @@ function render() {
   detail();
   if (full) rates();
 }
+const trades = genso
+  ? mountGenso({ $, fmt, el, link, when, median, tile })
+  : null;
+let etag;
 async function refresh() {
   if (busy) return;
   busy = true;
   $("refresh").disabled = true;
   try {
-    const r = await fetch("/api/market", {
+    const r = await fetch(genso ? "/api/genso" : "/api/market", {
+      headers: etag ? { "If-None-Match": etag } : {},
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(10000),
     });
-    if (!r.ok) throw new Error("unavailable");
-    const current = await r.json();
-    if (current.at !== data?.at) {
-      data = current;
-      render();
+    if (r.status !== 304 || !data || !etag) {
+      if (!r.ok) throw new Error("unavailable");
+      const current = await r.json();
+      if (
+        current.at !== data?.at || current.through !== data?.through ||
+        (genso && current.rate?.at !== data?.rate?.at)
+      ) {
+        if (genso) {
+          trades.draw(current);
+          $("last").textContent = "成交截至 " + when(current.at) + " HKT";
+          etag = r.headers.get("etag");
+          data = current;
+        } else {
+          data = current;
+          render();
+        }
+      }
     }
     $("next").textContent = "香港時間 · " + clock(Date.now()) +
       " 已檢查 · 每 30 秒同步";
@@ -477,11 +503,16 @@ async function refresh() {
       : "";
   } catch {
     $("warning").hidden = false;
-    $("warning").textContent = "暫時無法同步行情，頁面會在 30 秒後再試。";
-    if (!data) $("last").textContent = "等候市場快照";
+    $("warning").textContent = (genso && !data
+      ? "尚未取得完整的 Polygon 成交快照。"
+      : "暫時無法同步行情，") + "頁面會在 30 秒後再試。";
+    if (!data) {
+      $("last").textContent = "等候市場快照";
+    }
   } finally {
     busy = false;
     $("refresh").disabled = false;
+    trades?.expireQuote();
   }
 }
 $("gross").addEventListener("input", () => {
