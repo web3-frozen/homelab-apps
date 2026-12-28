@@ -18,8 +18,11 @@ ClusterIP and the NetworkPolicy restricting inbound traffic to Traefik.
 The collector and server share a single replica with a retained Longhorn claim.
 The init container installs the locked Microsoft Playwright driver without
 lifecycle scripts. Keep the lockfile, driver version and browser image digest
-in sync. Both running containers have read-only root filesystems. No service
-account token, user credentials or external scheduler is required.
+in sync. The GitOps renderer checks the exact driver version against the lockfile
+and the rendered init and collector image tags. CI also checks the pinned
+multi-architecture index digest against the MCR Noble tag. Both running
+containers have read-only root filesystems. No service account token, user
+credentials or external scheduler is required.
 
 The first run starts on a new volume. A SQLite transaction on the claim records
 the start before any requests. A restart waits until at least 60 minutes have

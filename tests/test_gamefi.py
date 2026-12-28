@@ -1,11 +1,13 @@
 """Deployment safety invariants for the operator-only GameFi dashboard."""
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+import validate_gitops
 import yaml
-
 
 WORKLOADS = Path(__file__).resolve().parents[1] / "workloads"
 ROOT = WORKLOADS / "gamefi"
@@ -66,10 +68,10 @@ def test_persistent_single_writer_and_locked_down_server():
 
 def test_rendered_environment_and_locked_playwright():
     if not shutil.which("kubectl"):
-        import pytest
         pytest.skip("Offline kubectl kustomize binary is not installed")
     raw = subprocess.check_output(["kubectl", "kustomize", str(ROOT)], text=True)
     objects = list(yaml.safe_load_all(raw))
+    validate_gitops.check_gamefi_browser(objects)
     kinds = {obj["kind"]: obj for obj in objects}
     spec = kinds["Deployment"]["spec"]["template"]["spec"]
     server = next(c for c in spec["containers"] if c["name"] == "web")
@@ -84,3 +86,34 @@ def test_rendered_environment_and_locked_playwright():
             assert all((ROOT / "app" / key).read_text() == content for key, content in data.items())
     for container in spec["containers"] + spec["initContainers"]:
         assert "@sha256:" in container["image"]
+
+
+def test_reject_driver_only_bump_and_stale_lock(tmp_path, monkeypatch):
+    app = tmp_path / "workloads" / "gamefi" / "app"
+    app.mkdir(parents=True)
+    monkeypatch.setattr(validate_gitops, "ROOT", tmp_path)
+    dep = {"playwright-core": "1.66.1"}
+    locked = {"": {"dependencies": dep}, "node_modules/playwright-core": {"version": "1.66.1"}}
+    (app / "package.json").write_text(json.dumps({"dependencies": dep}))
+    lock = app / "package-lock.json"
+    lock.write_text(json.dumps({"packages": locked}))
+    image = "mcr.microsoft.com/playwright:v1.66.0-noble@sha256:" + "a" * 64
+    init = {"name": "browser-dependency", "image": image}
+    collector = {"name": "collector", "image": image}
+    pod = {"initContainers": [init], "containers": [collector]}
+    obj = {
+        "kind": "Deployment",
+        "metadata": {"name": "gamefi", "namespace": "gamefi"},
+        "spec": {"template": {"spec": pod}},
+    }
+    with pytest.raises(RuntimeError, match="Playwright image"):
+        validate_gitops.check_gamefi_browser([obj])
+    init["image"] = image.replace("1.66.0", "1.66.1")
+    with pytest.raises(RuntimeError, match="Playwright image"):
+        validate_gitops.check_gamefi_browser([obj])
+    collector["image"] = init["image"]
+    validate_gitops.check_gamefi_browser([obj])
+    locked["node_modules/playwright-core"]["version"] = "1.66.0"
+    lock.write_text(json.dumps({"packages": locked}))
+    with pytest.raises(RuntimeError, match="locked"):
+        validate_gitops.check_gamefi_browser([obj])

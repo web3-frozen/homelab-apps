@@ -26,12 +26,12 @@ def is_rate_limited(detail: str) -> bool:
     return any(marker in lowered for marker in RATE_LIMIT_MARKERS)
 
 
-def check_image(crane: str, image: str, retries: int = 3) -> tuple[str, bool, str]:
+def resolve_digest(command: list[str], retries: int) -> tuple[bool, str]:
     last_error = ""
     for attempt in range(1, retries + 1):
         try:
             result = subprocess.run(
-                [crane, "digest", image, "--platform=linux/amd64"],
+                command,
                 text=True,
                 capture_output=True,
                 timeout=45,
@@ -41,11 +41,25 @@ def check_image(crane: str, image: str, retries: int = 3) -> tuple[str, bool, st
             last_error = "timed out"
         else:
             if result.returncode == 0:
-                return image, True, result.stdout.strip()
+                return True, result.stdout.strip()
             last_error = (result.stderr or result.stdout).strip()
         if attempt < retries:
             time.sleep(attempt * 2)
-    return image, False, last_error
+    return False, last_error
+
+
+def check_image(crane: str, image: str, retries: int = 3) -> tuple[str, bool, str]:
+    tag, _, digest = image.partition("@")
+    if tag.startswith("mcr.microsoft.com/playwright:") and digest:
+        # Kubernetes pulls by digest. Compare the tag's full multi-arch index
+        # before checking that the pinned image also resolves on the runner.
+        ok, resolved = resolve_digest([crane, "digest", tag], retries)
+        if not ok:
+            return image, False, "could not verify Playwright tag index"
+        if resolved != digest:
+            return image, False, "Playwright tag and pinned index digest disagree"
+    ok, detail = resolve_digest([crane, "digest", image, "--platform=linux/amd64"], retries)
+    return image, ok, detail
 
 
 def main() -> int:
