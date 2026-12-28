@@ -12,8 +12,36 @@ domain-replace plugin substitutes the base domain in both the route and the
 server configuration. Match the HTTPS header and the operator address supplied
 by Cloudflare and require Traefik's depth-one IP allowlist. The web server also
 checks host, HTTPS and the same single IPv4 address. It only has a read-only
-volume and serves fixed local assets and two read-only API paths. There is no upload route. Keep the
-ClusterIP and the NetworkPolicy restricting inbound traffic to Traefik.
+volume and serves fixed local assets and two read-only market API paths. Keep
+the ClusterIP and the NetworkPolicy restricting inbound traffic to Traefik.
+
+### Temporary synthetic connectivity test
+
+The existing listener also accepts signed POST requests at exactly
+`/api/lab-link` until 18:00 UTC on 28 December 2026 at the latest.
+The same host, HTTPS and operator checks precede this code. There is no
+new listener, cookie authentication, arbitrary upload, forwarding, command,
+storage, screen or input access. The 560-byte maximum covers a fixed binary
+request with ASCII fields for typed IDs, timestamps, digests and counters.
+No messages are logged. This route serves no files or market data.
+
+Only the pinned one-off Ed25519 controller may start a lease. A lease
+allows 300 seconds, one challenge, one response and one acknowledgement.
+An unbound guest can only get a wait status. The controller must obtain the
+guest verification fingerprint from the matching protected workflow before
+binding it. Both endpoints verify signatures again. Complete a synthetic
+CPU echo before the model test. Independent bounded request
+budgets separate empty polls from result reads and reserve capacity for
+acknowledgement. A freshly signed retry with the same open request ID and
+mode recovers the same lease without extending it. The controller may fetch
+the same challenge or receipt again with a fresh signature. Its signed
+confirmation clears the lease and closes the mailbox after model testing.
+Allow at most one model lease and no new echo after a confirmed echo. The
+four-start cap includes failed attempts. Process restart
+discards all leases and receipts and requires another echo. The fixed UTC
+cutoff survives restarts. Destroy the controller signer after the exercise.
+Remove the route, server import, generated module and tests together when
+retiring the code. No network or storage rollback is needed.
 
 The collector and server share a single replica with a retained Longhorn claim.
 The init container installs the locked Microsoft Playwright driver without

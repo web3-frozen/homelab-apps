@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import { publishable } from "./schema.mjs";
 import { validFx, validGenso } from "./genso-schema.mjs";
+import { exchange, receive } from "./lab-link.mjs";
 import { catalog } from "./genso-catalog.mjs";
 
 const headers = {
@@ -59,6 +60,7 @@ export async function handler({ cidr, hostname, path }) {
   if (!isIPv4(ip) || cidr !== ip + "/32" || !hostname) {
     throw new Error("Missing operator or host");
   }
+  const mailbox = exchange();
   const assets = new Map();
   for (const [route, [file, type]] of Object.entries(types)) {
     assets.set(route, [await readFile(new URL(file, import.meta.url)), type]);
@@ -76,6 +78,7 @@ export async function handler({ cidr, hostname, path }) {
       req.headers.host !== hostname || req.headers["cf-connecting-ip"] !== ip ||
       req.headers["x-forwarded-proto"] !== "https"
     ) return reply(403);
+    if (req.url === "/api/lab-link") return receive(req, mailbox, reply);
     if (!["GET", "HEAD"].includes(req.method)) return reply(405);
     const route = req.url.split("?", 1)[0];
     if (assets.has(route)) return reply(200, ...assets.get(route));

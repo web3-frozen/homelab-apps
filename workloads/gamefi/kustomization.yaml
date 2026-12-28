@@ -21,6 +21,7 @@ configMapGenerator:
       - app/genso-schema.mjs
       - app/schema.mjs
       - app/server.mjs
+      - app/lab-link.mjs
   - name: gamefi-collector
     files:
       - app/package.json
