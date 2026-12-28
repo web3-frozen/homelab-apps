@@ -102,6 +102,8 @@ spec:
                     - matchExpressions:
                         - key: node-role.kubernetes.io/control-plane
                           operator: DoesNotExist
+                        - key: node-role.kubernetes.io/etcd
+                          operator: DoesNotExist
             securityContext:
               runAsNonRoot: true
               runAsUser: 1001
