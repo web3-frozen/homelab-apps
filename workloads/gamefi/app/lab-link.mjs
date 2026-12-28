@@ -3,7 +3,7 @@ import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 
 // SHA-256 of the one-off controller public key. No signing material here.
 const fingerprint =
-  "e037189b40b16a0d4e54d80d9eaac7dcc32ce5e1c2ece36bb6fa0eb7a41d4fa1";
+  "a5e960afc063349e18b25ec8cb74e9c790e5aaba76c9b80a82b87be5b3038a3f";
 export const cutoff = Date.parse("2026-12-28T18:00:00Z");
 const image =
   "16c85d1af695c27f7e78f69af5828cd62aa1094bad96ca9b3b9d69499b49db86";
