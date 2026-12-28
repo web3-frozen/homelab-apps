@@ -249,6 +249,34 @@ def render_helm_applications(
     return rendered_documents, namespaces
 
 
+def check_gamefi_browser(documents: Iterable[dict[str, Any]]) -> None:
+    """The Playwright driver looks for a version-specific Firefox build."""
+    deployments = {
+        doc["metadata"]["name"]: doc["spec"]["template"]["spec"]
+        for doc in documents
+        if doc.get("kind") == "Deployment" and doc["metadata"].get("namespace") == "gamefi"
+    }
+    spec = deployments["gamefi"]
+    app = ROOT / "workloads" / "gamefi" / "app"
+    package = json.loads((app / "package.json").read_text(encoding="utf-8"))
+    locked = json.loads((app / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    version = package["dependencies"]["playwright-core"]
+    if (
+        not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version)
+        or locked[""]["dependencies"]["playwright-core"] != version
+        or locked["node_modules/playwright-core"]["version"] != version
+    ):
+        raise RuntimeError("GameFi requires an exactly pinned and locked Playwright driver")
+    images = {c["name"]: c["image"] for c in spec["initContainers"] + spec["containers"]}
+    prefix = f"mcr.microsoft.com/playwright:v{version}-noble@sha256:"
+    image = images["browser-dependency"]
+    if (
+        images["collector"] != image
+        or not re.fullmatch(re.escape(prefix) + "[0-9a-f]{64}", image)
+    ):
+        raise RuntimeError("Update the GameFi Playwright image tag and digest with playwright-core")
+
+
 def render_kustomizations(output_dir: Path) -> tuple[list[dict[str, Any]], set[str]]:
     rendered_documents: list[dict[str, Any]] = []
     namespaces: set[str] = set()
@@ -359,6 +387,7 @@ def main() -> int:
     raw_documents = write_raw_manifests(output_dir, applications)
     helm_documents, helm_namespaces = render_helm_applications(applications, output_dir)
     kustomize_documents, kustomize_namespaces = render_kustomizations(output_dir)
+    check_gamefi_browser(kustomize_documents)
     extra = extra_documents(args.extra_crds_yaml)
 
     application_namespaces = {
