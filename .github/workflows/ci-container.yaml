@@ -127,7 +127,7 @@ jobs:
 
       - name: Go lint
         if: inputs.go-version != ''
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         env:
           # The app repos use builder scale sets capped at 1 CPU / 3Gi.
           # On a cold module+build cache (go.sum change invalidates the
