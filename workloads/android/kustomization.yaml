@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - network-policy.yaml
+  - kvm.yaml
+  - storage.yaml
+  - service.yaml
+  - deployment.yaml
+
+configMapGenerator:
+  - name: android-boot
+    namespace: android
+    files:
+      - boot.py
+  - name: android-control
+    namespace: android
+    files:
+      - control.py
+      - client.crt
+generatorOptions:
+  immutable: true

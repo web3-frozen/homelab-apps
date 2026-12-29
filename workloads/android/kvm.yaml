@@ -1,0 +1,108 @@
+# Device plugins advertise a resource cluster-wide. Reserve this one for the
+# Android namespace before registering it with either kubelet.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: reserve-android-kvm
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - message: devices.homelab.local/kvm is reserved for the android namespace.
+      expression: >-
+        request.namespace == 'android' ||
+        (object.spec.containers + object.spec.?initContainers.orValue([])).all(c,
+          !has(c.resources) ||
+          ((!has(c.resources.limits) || !('devices.homelab.local/kvm' in c.resources.limits)) &&
+          (!has(c.resources.requests) || !('devices.homelab.local/kvm' in c.resources.requests))))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: reserve-android-kvm
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: reserve-android-kvm
+  validationActions: [Deny]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: android-kvm
+  namespace: android
+  labels:
+    app: android-kvm
+spec:
+  selector:
+    matchLabels:
+      app: android-kvm
+  template:
+    metadata:
+      labels:
+        app: android-kvm
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  # PVE2 only, VMs 9125 and 9126.
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [k3s-worker-5, k3s-worker-6]
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: DoesNotExist
+                  - key: node-role.kubernetes.io/etcd
+                    operator: DoesNotExist
+      containers:
+        - name: kvm
+          image: squat/generic-device-plugin:58f5842@sha256:53898d86f5924e28739db357e2bfb08c48556cb2a52da1bf43d3a3d0c7b4ca48
+          args:
+            - --listen=127.0.0.1:8080
+            - --domain=devices.homelab.local
+            - --device
+            - '{"name":"kvm","groups":[{"count":1,"paths":[{"path":"/dev/kvm","permissions":"rw"}]}]}'
+          securityContext:
+            # Only the registrar writes the root-owned kubelet socket directory.
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: plugins
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: kvm
+              mountPath: /dev/kvm
+              readOnly: true
+      volumes:
+        - name: plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+        - name: kvm
+          hostPath:
+            path: /dev/kvm
+            type: CharDevice
