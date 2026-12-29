@@ -408,6 +408,34 @@ def test_play_uses_private_install_instead_of_a_coordinate_click(control, monkey
     assert control.dispatch(["status"]) == {"private": True}
 
 
+def test_install_handoff_checks_privacy_without_repeating_the_launch(monkeypatch):
+    pytest.importorskip(
+        "mcp", reason="Install scripts/android-requirements.txt for MCP"
+    )
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    failure = client.ToolError("Cannot verify the foreground window.")
+    send = Mock(side_effect=[failure, {"private": True}])
+    monkeypatch.setattr(client, "command", send)
+    result = client.prepare_yuu_install()
+    assert result["private"] is True and result["listing_verified"] is False
+    assert result["warning"] == str(failure)
+    assert send.call_args_list == [call("install"), call("status")]
+
+    send.side_effect = [failure, {"private": False}]
+    with pytest.raises(client.ToolError, match="foreground"):
+        client.prepare_yuu_install()
+    send.side_effect = [failure, client.ToolError("Device unavailable")]
+    with pytest.raises(client.ToolError, match="Could not verify private mode"):
+        client.prepare_yuu_install()
+
+    send.reset_mock()
+    send.side_effect = [{"yuu": True, "private": False}]
+    assert client.prepare_yuu_install() == {"yuu": True, "private": False}
+    send.assert_called_once_with("install")
+
+
 def test_mtls_requires_the_pinned_client(control, tmp_path, monkeypatch):
     def issue(name):
         subprocess.run(
