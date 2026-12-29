@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -14,6 +15,8 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,8 @@ YUU = "com.yuurewards.app"
 STORE = "com.android.vending"
 ADB = "/opt/android/platform-tools/adb"
 STATE = Path("/state")
+WEB = Path("/handoff")  # tmpfs shared only with the browser sidecar
+OPERATOR = "android.dummysui.monster"
 TLS = Path("/tls")
 CLIENT = Path("/control/client.crt")
 SETUP = Path("/setup/phone.sock")
@@ -29,6 +34,41 @@ KEYS = {"home", "back", "enter", "wake", "delete"}
 
 class Refused(Exception):
     """Only these fixed messages may be sent to a client."""
+
+
+@contextmanager
+def locked() -> Iterator[None]:
+    # Covers the last bytes of a response as well as device access. A newly
+    # started operator must never overlap an in-flight agent command.
+    with (STATE / "session.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def operator_check() -> dict[str, bool]:
+    # Non-interactive check from the same egress as the viewer's token exchange.
+    # Never follow a redirect, start a login, send credentials or return headers.
+    conn = http.client.HTTPSConnection(
+        OPERATOR, timeout=12, context=ssl.create_default_context()
+    )
+    try:
+        conn.request(
+            "HEAD",
+            "/",
+            headers={"User-Agent": "Android-operator/1", "Cache-Control": "no-cache"},
+        )
+        response = conn.getresponse()
+        if response.status == 204 and response.getheader("X-Android-Viewer") == "ready":
+            return {"viewer": True}
+        raise Refused(
+            f"Operator preflight returned HTTP {response.status}. Check the tunnel, home IP and Authentik."
+        )
+    except (OSError, http.client.HTTPException):
+        raise Refused(
+            "Operator preflight failed. Check DNS, TLS and the tunnel."
+        ) from None
+    finally:
+        conn.close()
 
 
 def adb(*args: str) -> bytes:
@@ -155,11 +195,35 @@ def initial_setup(request: list[Any]) -> Any:
     raise Refused("Setup operation failed. Check status.")
 
 
+def drain_setup_gesture() -> None:
+    # Called under the session lock. A disconnected setup client can leave a
+    # gesture in flight. The worker rechecks its deadline under this lock.
+    if SETUP.is_socket():
+        with SETUP.with_suffix(".lock").open("rb") as gesture:
+            fcntl.flock(gesture, fcntl.LOCK_EX)
+
+
 def dispatch(request: Any) -> Any:
     if not isinstance(request, list) or not request or not isinstance(request[0], str):
         raise Refused("Invalid command.")
     action, *args = request
-    if (STATE / "private").exists() or (STATE / "login").exists():
+    if request == ["operator-check"]:
+        return operator_check()
+    if request in (["operator"], ["pause"]):
+        if request == ["operator"] and SETUP.is_socket():
+            raise Refused("Finish initial setup before login.")
+        drain_setup_gesture()
+        (STATE / "private").touch(mode=0o600)
+        if request == ["pause"]:
+            (WEB / "pending").unlink(missing_ok=True)
+            return {"private": True}
+        if (STATE / "login").exists():
+            raise Refused("Close the desktop operator session first. Agent paused.")
+        # A session can expire between this command and the browser visit.
+        # Record the request even if the viewer has yet to clear its old lock.
+        (WEB / "pending").touch(mode=0o600)
+        return {"private": True, "operator_requested": True}
+    if any(p.exists() for p in (STATE / "private", STATE / "login", WEB / "active")):
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
@@ -210,14 +274,20 @@ def dispatch(request: Any) -> Any:
         ):
             raise Refused("No stable screen. Retry after the transition.")
         return base64.b64encode(png).decode("ascii")
-    if action in KEYS and not args:
-        code = {"wake": "WAKEUP", "delete": "DEL"}.get(action, action.upper())
-        adb("shell", "input", "keyevent", "KEYCODE_" + code)
-    elif action == "text" and len(args) == 1 and isinstance(args[0], str):
+    if action == "text" and len(args) == 1 and isinstance(args[0], str):
         # adb shell interprets a remote command. Reject all shell metacharacters.
         if not re.fullmatch(r"[a-zA-Z0-9 ._@+-]{1,120}", args[0]):
             raise Refused("Only simple non-sensitive text is supported.")
         adb("shell", "input", "text", args[0].replace(" ", "%s"))
+        return {"ok": True}
+    return gesture(action, args)
+
+
+def gesture(action: str, args: list[Any]) -> dict[str, bool]:
+    """The operator page sends only bounded touches and fixed navigation keys."""
+    if action in KEYS and not args:
+        code = {"wake": "WAKEUP", "delete": "DEL"}.get(action, action.upper())
+        adb("shell", "input", "keyevent", "KEYCODE_" + code)
     elif action in {"tap", "swipe"}:
         limits = [720, 1280] if action == "tap" else [720, 1280, 720, 1280, 3001]
         if len(args) != len(limits) or any(
@@ -251,8 +321,7 @@ class Handler(socketserver.BaseRequestHandler):
                 try:
                     if len(line) > 1024 or not line.endswith(b"\n"):
                         raise Refused("Invalid request length.")
-                    with (STATE / "session.lock").open("a") as lock:
-                        fcntl.flock(lock, fcntl.LOCK_EX)
+                    with locked():
                         result = {"result": dispatch(json.loads(line))}
                         conn.sendall(json.dumps(result).encode() + b"\n")
                         return
@@ -275,15 +344,14 @@ class Handler(socketserver.BaseRequestHandler):
 
 def private_mode(action: str) -> None:
     # Acknowledge only after any in-flight response has drained. Kept on the PVC.
-    with (STATE / "session.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        # Also drain a setup gesture whose bridge disconnected or timed out.
-        # The worker rechecks the shared monotonic deadline under this lock.
-        if SETUP.is_socket():
-            with SETUP.with_suffix(".lock").open("rb") as gesture:
-                fcntl.flock(gesture, fcntl.LOCK_EX)
+    with locked():
+        drain_setup_gesture()
         marker = STATE / "private"
         login = STATE / "login"
+        if action in {"resume", "begin-login"} and (WEB / "active").exists():
+            sys.exit("Browser operator session active. Close it before resuming.")
+        if action in {"resume", "begin-login", "pause"}:
+            (WEB / "pending").unlink(missing_ok=True)
         if action == "resume":
             if login.exists():
                 sys.exit("Operator login still active. Close scrcpy before resuming.")

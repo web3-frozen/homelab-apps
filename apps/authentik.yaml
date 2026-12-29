@@ -52,6 +52,7 @@ spec:
           configMaps:
             - authentik-blueprints
             - current-authentik-blueprints
+            - android-authentik-blueprints
         postgresql:
           enabled: false
         server:

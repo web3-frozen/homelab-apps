@@ -1,0 +1,78 @@
+// Optional integration test with an installed Playwright Firefox. All content
+// is synthetic. The loopback server has no credentials, ADB or upstream URL.
+import { strict as assert } from "node:assert";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { deflateSync } from "node:zlib";
+
+const { firefox } = createRequire(import.meta.url)("playwright");
+const read = (file) => readFile(new URL("../workloads/android/" + file, import.meta.url), "utf8");
+
+test("Firefox sends the exact origin and renders a live touch surface", { timeout: 30000 }, async (t) => {
+  const [html, js, python] = await Promise.all(["viewer.html", "viewer.js", "viewer.py"].map(read));
+  const policy = python.match(/"Referrer-Policy", "([^"]+)"/)[1];
+  const csp = python.match(/"Content-Security-Policy",\s*"([^"]+)"/)[1];
+  const packed = deflateSync(new Uint8Array(540 * 960 * 3).fill(91)).toString("base64");
+  const calls = [];
+  const rejected = [];
+  const server = createServer(async (req, res) => {
+    res.setHeader("Referrer-Policy", policy);
+    res.setHeader("Content-Security-Policy", csp);
+    if (req.url === "/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      return res.end(html);
+    }
+    if (req.url === "/viewer.js") {
+      res.writeHead(200, { "Content-Type": "text/javascript" });
+      return res.end(js);
+    }
+    if (req.method !== "POST" || !["/video", "/action"].includes(req.url)) {
+      return res.writeHead(404).end();
+    }
+    if (req.headers.origin !== origin || req.headers["x-android-operator"] !== "1" ||
+        !/^[0-9a-f]{32}$/.test(req.headers["x-android-tab"])) {
+      rejected.push(req.url);
+      return res.writeHead(403).end();
+    }
+    if (req.url === "/video") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+      res.write(": connected\n\ndata:" + packed + "\n\n");
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const cmd = JSON.parse(body);
+    calls.push(cmd);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(cmd[0] === "resume" ? { private: false } : { ok: true }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const browser = await firefox.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(8000);
+  await page.route("**/*", (route) => new URL(route.request().url()).origin === origin
+    ? route.continue() : route.abort());
+  await page.goto(origin);
+  await page.locator("#cover").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#phone").evaluate(
+    el => el.getContext("2d").getImageData(0, 0, 1, 1).data[0]), 91);
+  for (const [width, height] of [[390,844],[1280,800]]) {
+    await page.setViewportSize({ width, height });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  }
+  await page.locator("#phone").click();
+  await page.waitForFunction(() => document.querySelector("#status").textContent.includes("已連接"));
+  assert.equal(calls[1][0], "tap");
+  assert.ok(Math.abs(calls[1][1] - 360) < 4 && Math.abs(calls[1][2] - 640) < 4);
+  await page.locator("#resume").click();
+  assert.equal(calls.length, 2);
+  await page.locator("#allow").click();
+  await page.locator("#finish").waitFor({ state: "hidden" });
+  assert.deepEqual(calls.at(-1), ["resume"]);
+  assert.deepEqual(rejected, []);
+});

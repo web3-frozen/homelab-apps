@@ -24,6 +24,57 @@ socket. Rebooting a provisioned AVD does not re-enable it. Check for
 If ADB later goes offline, check the device and its existing identity. Never
 reset the volume or disable authentication to regain access.
 
+## Sign in from the T3 terminal
+
+Use the T3 container's terminal in this checkout. The T3 path uses the installed
+client certificate. It needs no local Android tools, desktop or kubeconfig.
+For rollout, deploy the bridge and [refresh T3's installed client](#refresh-the-mcp-client-and-rotate-its-identity)
+before running the new commands. Pulling this checkout alone leaves the
+persistent copy untouched.
+
+```bash
+bash scripts/android-session.sh login
+```
+
+1. Open [the private operator page](https://android.dummysui.monster/) within
+   five minutes in **your own browser** on the home network. Keep it out of
+   agent-controlled browser tabs, shared screens and recordings. Complete the
+   Authentik consent for **Android Operator**. Only the enrolled operator can
+   use this page. The terminal prints the fixed address with no login token.
+2. Choose **yuu 商店頁**. Use the Android on-screen keyboard to sign into a
+   dedicated Google account with the appropriate Play country. Avoid syncing
+   personal contacts, saved passwords or payment methods. Never enter
+   credentials in chat or the terminal. Confirm **yuu HK & Macau** by
+   **Dairy Farm Company Limited** and install it in Google Play. Stop if the
+   device or region is incompatible. Do not use an APK mirror.
+3. Use **結束操作，保持暫停** to leave the phone private. To hand it back,
+   finish all sensitive actions, select **返回主畫面並恢復 Agent** and confirm.
+   The viewer sends Home and checks the launcher before unlocking. Run MCP
+   `status` after handover to check `yuu=true`.
+
+The page hides the display when the tab goes into the background. An Android
+display stream can end after two minutes. Use **重新連接畫面** to start a new
+stream without replaying the last touch. Idle sessions expire after
+three minutes without an action, with a fifteen-minute maximum. Closing a tab,
+losing connectivity, timing out and restarting the Pod all leave the agent
+paused. Reuse the same browser to reconnect before expiry. After expiry run
+`login` again. A T3 `resume` command opens the same protected handover flow.
+Only the operator can grant control. Use `pause` to revoke agent control.
+
+```bash
+# Check the route and public Authentik discovery metadata without viewing
+# the phone, initiating an authentication flow, or changing the lock.
+bash scripts/android-session.sh check
+```
+
+For HTTP 403 check the home address against both the operator and Authentik
+allowlists. Check the separate `android-operators` binding and OAuth provider
+if consent is refused. Never grant the T3 service account operator access.
+If the phone displays a protected black screen, respect Android's restriction.
+Do not disable secure display settings.
+
+## Optional desktop session
+
 On a trusted workstation with access to the homelab kubeconfig, install
 `kubectl`, [ADB](https://developer.android.com/tools/releases/platform-tools)
 and [scrcpy](https://github.com/Genymobile/scrcpy/blob/master/doc/tunnels.md).
@@ -52,8 +103,8 @@ bash scripts/android-session.sh resume
 bash scripts/android-session.sh pause
 ```
 
-The operator commands require access to exec into the Pod. They are unavailable
-to the MCP client. While paused, only the private flag is returned. Outside
+The desktop commands require access to exec into the Pod. They are unavailable
+to the MCP client. While paused, MCP only returns the private flag. Outside
 private mode an agent can **see and operate the phone**, including personal
 information shown by apps. Screen heuristics cannot identify every login form.
 Focus checks are best effort. A window can change between a check and a touch.
@@ -85,10 +136,22 @@ phone="$HOME/.local/share/t3-android"
 "$phone/venv/bin/python" -I "$phone/android_mcp.py" store
 ```
 
-- A headless ClusterIP Service selects the ready Pod. Only the T3 server
-  Pod can reach TCP 8443. ADB, the emulator console and VNC have no Service
-  ports, Ingress or tunnel routes. No kubeconfig or service-account token is
-  mounted in Android. The T3 update Job has no access.
+- The headless control Service accepts only the T3 server Pod on TCP 8443.
+  ADB, the emulator console and VNC have no Service ports, Ingress or tunnel
+  routes. No kubeconfig or service-account token is mounted in Android.
+  The T3 update Job has no access.
+- The [operator route](../../workloads/android/operator.yaml) uses the existing
+  Cloudflare tunnel and Traefik home IP restrictions. Public TLS terminates at
+  Cloudflare. The existing tunnel uses HTTP to Traefik inside the cluster.
+  Traefik verifies the viewer's separate TLS certificate on TCP 8444.
+  Access requires both a recent T3 request and a browser authorization code
+  with PKCE. The viewer checks the name and group against Authentik UserInfo,
+  ignores forwarded identity claims, and keeps short-lived sessions in memory.
+  [The dedicated client](../../platform/authentik/android-blueprints.yaml)
+  has one exact callback and no client-credentials grant. The flow sends the
+  authorization response by form POST. The viewer streams transient RGB data
+  and accepts bounded touch gestures and navigation commands. It has no
+  clipboard, file upload, shell, free-text entry or recording API.
 - cert-manager uses the existing production DNS-01 issuer. The name
   `android-control.example.com` is substituted by Argo CD for TLS verification
   and will appear in certificate transparency logs. The client connects to
@@ -110,6 +173,13 @@ phone="$HOME/.local/share/t3-android"
   extended resource for this namespace. Do not grant the emulator privileged mode.
 
 ## Diagnose and stop
+
+The offline integration tests use synthetic profiles, frames and temporary
+TLS certificates. With Playwright and its Firefox binary already installed,
+run `node --test tests/android-viewer.browser.mjs` to check the real browser
+Origin header, touch mapping, layout and handover. Run `python -m pytest -q
+tests/test_android.py tests/test_android_viewer.py` and `node --test
+tests/android-viewer.test.mjs` for the controller and browser unit tests.
 
 ```bash
 kubectl -n android get ds,deploy,pod,pvc,certificate,endpointslice -o wide
@@ -136,7 +206,9 @@ This releases the operator lock and keeps the agent paused. Start a new
 private session and check the phone before resuming.
 
 To stop the phone set `spec.replicas: 0` in the Deployment through GitOps.
-For full removal also remove the workload and the matching T3 egress rule,
+For full removal first remove the `android` hostname through the Pulumi repo,
+retire the operator application, group and provider in Authentik, remove its
+blueprint mount and ConfigMap, remove the workload and matching T3 egress rule,
 disable the T3 MCP server, and confirm the registrar and its admission objects
 are gone. The namespace and the 16 GiB Longhorn PVC are retained. The volume
 and its backups contain the account state and ADB identity. Protect them as

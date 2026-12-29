@@ -12,3 +12,4 @@ resources:
   - aero-auth-ingress.yaml
   - jlp-auth-ingress.yaml
   - current-blueprints.yaml
+  - android-blueprints.yaml
