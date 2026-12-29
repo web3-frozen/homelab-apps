@@ -61,6 +61,16 @@ spec:
           # pinning an old tag. Renovate bumps targetRevision; the runtime
           # image then tracks the matching release instead of staying at 45.16.0.
           useFull: true
+        # Keep large image pulls off nodes that serve etcd or the control plane.
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: node-role.kubernetes.io/control-plane
+                      operator: DoesNotExist
+                    - key: node-role.kubernetes.io/etcd
+                      operator: DoesNotExist
         pod:
           annotations:
             linkerd.io/inject: enabled
