@@ -72,7 +72,25 @@ def open_yuu(destination: Literal["store", "yuu"] = "store") -> dict[str, str]:
 @mcp.tool()
 def prepare_yuu_install() -> dict[str, Any]:
     """Open the yuu Play listing and pause for the operator to sign in and confirm Install."""
-    return command("install")
+    try:
+        return command("install")
+    except ToolError as failure:
+        # A Play redirect can change the focused window after the phone has
+        # paused. Verify the lock separately, without replaying the launch.
+        try:
+            current = status()
+        except ToolError as check:
+            raise ToolError(
+                "Could not verify private mode. Check status before continuing."
+            ) from check
+        if current != {"private": True}:
+            raise
+        return {
+            "private": True,
+            "listing_verified": False,
+            "warning": str(failure),
+            "next": "Open the listing using the private operator session.",
+        }
 
 
 @mcp.tool()
@@ -118,7 +136,9 @@ if __name__ == "__main__":
         mcp.run(transport="stdio")
     elif sys.argv[1:] in (["status"], ["store"], ["install"], ["yuu"]):
         try:
-            print(json.dumps(command(sys.argv[1])))
+            action = sys.argv[1]
+            result = prepare_yuu_install() if action == "install" else command(action)
+            print(json.dumps(result))
         except ToolError as exc:
             sys.exit(str(exc))
     else:

@@ -69,8 +69,12 @@ The project-scoped `android` stdio MCP uses `status`, `open_yuu` (default
 install request checks for the exact package. If absent, it pauses control and
 opens its official Google Play URI. Use the private operator session to sign in
 and confirm installation. Play can replace a listing within the same activity,
-so the agent never presses a generic Install button by coordinates. After
-resuming, check `status` for
+so the agent never presses a generic Install button by coordinates.
+
+If a Play redirect interrupts the handoff, the client checks the private lock
+without repeating the launch. A response with `private=true` and
+`listing_verified=false` confirms only the pause. The workstation login
+command reopens the official page. After resuming, check `status` for
 `yuu=true` before using `open_yuu(destination="yuu")`.
 
 From the T3 Pod, without taking a screenshot:
