@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on a trusted workstation with kubectl access. Keep the agent paused on exit.
+# In T3, request a private operator session. Desktop users can still use scrcpy.
 set -euo pipefail
 
 control() {
@@ -7,13 +7,35 @@ control() {
     /usr/bin/python3 -I -S /control/control.py "$1"
 }
 
-if [[ $# != 1 ]]; then echo "Usage: $0 login|pause|resume" >&2; exit 2; fi
+if [[ $# != 1 ]]; then echo "Usage: $0 login|pause|resume|web|check" >&2; exit 2; fi
 case "$1" in
-  pause|resume) control "$1"; exit 0 ;;
-  login) ;;
-  *) echo "Usage: $0 login|pause|resume" >&2; exit 2 ;;
+  login|pause|resume|web|check) ;;
+  *) echo "Usage: $0 login|pause|resume|web|check" >&2; exit 2 ;;
 esac
 
+if [[ -n ${KUBERNETES_SERVICE_HOST:-} || ${HOSTNAME:-} == t3code-* || $1 == web || $1 == check ]]; then
+  phone="$HOME/.local/share/t3-android"
+  if [[ ! -x "$phone/venv/bin/python" || ! -r "$phone/android_mcp.py" ]]; then
+    echo "Missing T3 Android client. See docs/runbooks/android.md." >&2
+    exit 1
+  fi
+  if [[ $1 == pause ]]; then
+    exec "$phone/venv/bin/python" -I "$phone/android_mcp.py" pause
+  fi
+  if [[ $1 == check ]]; then
+    exec "$phone/venv/bin/python" -I "$phone/android_mcp.py" operator-check
+  fi
+  # This command can only pause and request access. Authentik identifies
+  # the operator in their own browser. Never print a session token here.
+  "$phone/venv/bin/python" -I "$phone/android_mcp.py" operator
+  echo "Agent 已暫停。請於 5 分鐘內在獲准網絡的私人瀏覽器開啟"
+  echo "https://android.dummysui.monster/"
+  echo "使用 Authentik 登入。只在手機畫面輸入 Google 帳戶及驗證碼。"
+  echo "完成後可在操作頁選擇「返回主畫面並恢復 Agent」。關閉頁面會保留暫停狀態。"
+  exit 0
+fi
+
+if [[ $1 == pause || $1 == resume ]]; then control "$1"; exit 0; fi
 for tool in adb scrcpy kubectl; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 done

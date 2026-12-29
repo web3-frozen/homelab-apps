@@ -1,0 +1,67 @@
+# Independent OAuth client. The T3 service account has no binding here.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: android-authentik-blueprints
+  namespace: authentik
+data:
+  android-sso.yaml: |
+    version: 1
+    metadata:
+      name: Android Operator SSO
+    entries:
+      - model: authentik_core.group
+        id: android-operators
+        identifiers:
+          name: android-operators
+        attrs:
+          users:
+            - !Find [authentik_core.user, [username, akadmin]]
+
+      - model: authentik_providers_oauth2.oauth2provider
+        id: android-oidc-provider
+        identifiers:
+          name: android-operator
+        attrs:
+          client_type: public
+          client_id: android-operator
+          authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-explicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          grant_types:
+            - authorization_code
+          include_claims_in_id_token: true
+          issuer_mode: per_provider
+          sub_mode: hashed_user_id
+          signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+          redirect_uris:
+            - matching_mode: strict
+              url: https://android.dummysui.monster/auth/callback
+              redirect_uri_type: authorization
+          property_mappings:
+            - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+            - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+
+      - model: authentik_core.application
+        id: android-application
+        identifiers:
+          slug: android-operator
+        attrs:
+          name: Android Operator
+          provider: !KeyOf android-oidc-provider
+          policy_engine_mode: all
+          meta_launch_url: https://android.dummysui.monster/
+          meta_description: Private access to the Android test phone
+          meta_publisher: Homelab
+          open_in_new_tab: true
+
+      - model: authentik_policies.policybinding
+        identifiers:
+          target: !KeyOf android-application
+          group: !KeyOf android-operators
+          order: 10
+        attrs:
+          enabled: true
+          timeout: 10
+          failure_result: false

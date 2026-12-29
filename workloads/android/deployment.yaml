@@ -169,6 +169,46 @@ spec:
               subPath: control
             - name: control-tmp
               mountPath: /tmp
+            - name: handoff
+              mountPath: /handoff
+            - name: setup
+              mountPath: /setup
+              readOnly: true
+        - name: viewer
+          image: *image
+          command: [/usr/bin/python3, -I, -S, /viewer/viewer.py]
+          env:
+            - name: HOME
+              value: /tmp
+          securityContext: *unprivileged
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 500m
+              memory: 192Mi
+          ports:
+            - name: operator
+              containerPort: 8444
+          readinessProbe:
+            tcpSocket:
+              port: operator
+            periodSeconds: 10
+          volumeMounts:
+            - name: viewer
+              mountPath: /viewer
+              readOnly: true
+            - name: viewer-tls
+              mountPath: /viewer-tls
+              readOnly: true
+            - name: data
+              mountPath: /state
+              subPath: control
+            - name: viewer-tmp
+              mountPath: /tmp
+            - name: handoff
+              mountPath: /handoff
             - name: setup
               mountPath: /setup
               readOnly: true
@@ -182,6 +222,21 @@ spec:
         - name: control
           configMap:
             name: android-control
+        - name: viewer
+          configMap:
+            name: android-viewer
+        - name: viewer-tls
+          secret:
+            secretName: android-viewer-tls
+            defaultMode: 0440
+        - name: handoff
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: viewer-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
         - name: tls
           secret:
             secretName: android-control-tls

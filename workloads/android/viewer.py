@@ -1,0 +1,587 @@
+"""Short-lived, owner-only Android display. No remote text, shell or file API."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import select
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))  # -I -S, only the read-only application mount
+import control as phone
+
+HOST = phone.OPERATOR
+ORIGIN = "https://" + HOST
+AUTH = "auth.dummysui.monster"
+CALLBACK = ORIGIN + "/auth/callback"
+CLIENT = "android-operator"
+COOKIE = "__Host-operator"
+TLS = Path("/viewer-tls")
+WINDOW, IDLE, LIFETIME = 300, 180, 900
+WIDTH, HEIGHT = 540, 960
+FRAME = WIDTH * HEIGHT * 3
+HEADER = struct.pack("<5I", FRAME + 16, WIDTH, HEIGHT, WIDTH * 3, 3)
+
+
+class Denied(Exception):
+    """Report only a fixed response. No request URLs, content, tokens or UI logs."""
+
+
+def require(condition: object) -> None:
+    if not condition:
+        raise Denied
+
+
+def request_auth(
+    method: str, path: str, headers: dict[str, str], body: str | None = None
+) -> dict[str, Any]:
+    # The token and profile endpoints are fixed. No redirects, proxies, caller
+    # credentials or JWTs from the browser. Always validate TLS and hostname.
+    conn = http.client.HTTPSConnection(
+        AUTH, timeout=8, context=ssl.create_default_context()
+    )
+    try:
+        conn.request(
+            method,
+            "/application/o/" + path,
+            body=body,
+            headers={
+                "User-Agent": "Android-operator/1",
+                "Accept": "application/json",
+                **headers,
+            },
+        )
+        result = conn.getresponse()
+        require(
+            result.status == 200
+            and result.headers.get_content_type() == "application/json"
+        )
+        raw = result.read(65537)
+        require(len(raw) <= 65536)
+        data = json.loads(raw)
+        require(isinstance(data, dict))
+        return data
+    finally:
+        conn.close()
+
+
+def authorize(code: str, verifier: str) -> None:
+    # OAuth authorization code + S256 PKCE. The decision comes from the
+    # provider's protected UserInfo endpoint, never unverified ID token claims.
+    data = request_auth(
+        "POST",
+        "token/",
+        {"Content-Type": "application/x-www-form-urlencoded"},
+        urllib.parse.urlencode(
+            {
+                "client_id": CLIENT,
+                "grant_type": "authorization_code",
+                "redirect_uri": CALLBACK,
+                "code_verifier": verifier,
+                "code": code,
+            }
+        ),
+    )
+    token = data.get("access_token")
+    if not isinstance(token, str) or not re.fullmatch(
+        r"[a-zA-Z0-9._~-]{20,16384}", token
+    ):
+        raise Denied
+    require(str(data.get("token_type")).lower() == "bearer")
+    user = request_auth("GET", "userinfo/", {"Authorization": "Bearer " + token})
+    groups = user.get("groups")
+    require(
+        user.get("sub")
+        and user.get("preferred_username") == "akadmin"
+        and isinstance(groups, list)
+        and "android-operators" in groups
+    )
+
+
+def pending() -> int:
+    try:
+        generation = (phone.WEB / "pending").stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+    if (
+        0 <= time.time_ns() - generation < WINDOW * 1_000_000_000
+        and (phone.STATE / "private").exists()
+        and not (phone.STATE / "login").exists()
+        and not phone.SETUP.is_socket()
+    ):
+        return generation
+    return 0
+
+
+class Session:
+    """One browser per phone. Operations run under the same lock as MCP and scrcpy."""
+
+    def __init__(self) -> None:
+        self.flows: dict[str, tuple[int, str, str]] = {}
+        self.owner = ""
+        self.tab = ""
+        self.expires = self.idle = 0.0
+        self.streaming = threading.Lock()
+
+    def begin(self, existing: str = "") -> tuple[str, str]:
+        self.expire()
+        generation = pending()
+        require(generation and not self.owner)
+        self.flows = {k: v for k, v in self.flows.items() if v[0] == generation}
+        if existing in self.flows:
+            nonce = existing
+            _, state, verifier = self.flows[nonce]
+        else:
+            if len(self.flows) >= 8:
+                del self.flows[next(iter(self.flows))]
+            nonce, state, verifier = (secrets.token_urlsafe(32) for _ in range(3))
+            self.flows[nonce] = (generation, state, verifier)
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .decode()
+            .rstrip("=")
+        )
+        query = urllib.parse.urlencode(
+            {
+                "client_id": CLIENT,
+                "response_type": "code",
+                "response_mode": "form_post",
+                "redirect_uri": CALLBACK,
+                "scope": "openid profile",
+                "state": state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+        return nonce, "https://" + AUTH + "/application/o/authorize/?" + query
+
+    def authenticate(self, nonce: str, form: bytes) -> str:
+        fields = urllib.parse.parse_qs(
+            form.decode("ascii"), strict_parsing=True, max_num_fields=4
+        )
+        require(
+            set(fields) == {"code", "state"}
+            and all(len(v) == 1 for v in fields.values())
+        )
+        with phone.locked():
+            flow = self.flows.pop(nonce, None)
+            if not flow:
+                raise Denied
+            generation, state, verifier = flow
+            require(
+                pending() == generation
+                and secrets.compare_digest(state, fields["state"][0])
+            )
+        authorize(fields["code"][0], verifier)
+        with phone.locked():
+            require(not self.owner and pending() == generation)
+            (phone.WEB / "active").touch(mode=0o600, exist_ok=False)
+            (phone.WEB / "pending").unlink()
+            self.flows.clear()
+            self.owner = secrets.token_urlsafe(32)
+            self.expires = time.monotonic() + LIFETIME
+            self.idle = time.monotonic() + IDLE
+            return self.owner
+
+    def check(self, cookie: str) -> None:
+        self.expire()
+        require(
+            self.owner
+            and secrets.compare_digest(cookie, self.owner)
+            and (phone.WEB / "active").exists()
+            and (phone.STATE / "private").exists()
+            and not (phone.STATE / "login").exists()
+            and not phone.SETUP.is_socket()
+        )
+
+    def expire(self) -> None:
+        if self.owner and time.monotonic() >= min(self.idle, self.expires):
+            # Authentication consumed the old request. Preserve any newer
+            # terminal launch across an idle timeout, never a browser grant.
+            self.finish(expired=True)
+
+    def finish(self, resume: bool = False, *, expired: bool = False) -> None:
+        # A dropped tab, a timeout and a sidecar restart must all fail closed.
+        (phone.STATE / "private").touch(mode=0o600)
+        self.owner = ""
+        self.tab = ""
+        self.flows.clear()
+        (phone.WEB / "active").unlink(missing_ok=True)
+        if not expired:
+            (phone.WEB / "pending").unlink(missing_ok=True)
+        if resume:
+            (phone.STATE / "private").unlink()
+
+    def action(self, cookie: str, tab: str, args: Any) -> dict[str, bool]:
+        self.check(cookie)
+        require(isinstance(args, list) and args and isinstance(args[0], str))
+        if args == ["connect"] and not self.streaming.locked():
+            self.tab = tab
+        require(tab and self.tab == tab)
+        self.idle = time.monotonic() + IDLE
+        if args == ["close"]:
+            self.finish()
+            return {"private": True}
+        if args == ["resume"]:
+            # No handover from a sign-in screen. Ask Android to bring the
+            # launcher forward and check actual focus under the device lock.
+            phone.gesture("home", [])
+            deadline = time.monotonic() + 6
+            for attempt in range(12):
+                time.sleep(0.25)
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    package = phone.foreground().partition("/")[0]
+                except phone.Refused:
+                    # A transition can briefly have no focused window.
+                    # No more input, and keep the lock if focus stays unknown.
+                    if attempt == 11:
+                        raise
+                    continue
+                if package in {
+                    "com.google.android.apps.nexuslauncher",
+                    "com.android.launcher3",
+                }:
+                    self.check(cookie)
+                    self.finish(resume=True)
+                    return {"private": False}
+            raise Denied
+        if args == ["connect"]:
+            phone.gesture("wake", [])
+            # This AVD has a hardware keyboard. Enable Android's soft keyboard
+            # so credentials never pass through an input-text or clipboard API.
+            phone.adb(
+                "shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"
+            )
+            return {"yuu": phone.installed(phone.YUU)}
+        if args in (["store"], ["yuu"]):
+            phone.launch(args[0])
+            return {"ok": True}
+        return phone.gesture(args[0], args[1:])
+
+
+session = Session()
+
+
+class Viewer(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        # BaseHTTPRequestHandler logs the request line, including any query.
+        return
+
+    def header(self, name: str) -> str:
+        values = self.headers.get_all(name, [])
+        require(len(values) == 1)
+        return values[0]
+
+    def cookie(self) -> str:
+        require(len(self.headers.get_all("Cookie", [])) <= 1)
+        values = [
+            part.strip().partition("=")[2]
+            for part in self.headers.get("Cookie", "").split(";")
+            if part.strip().startswith(COOKIE + "=")
+        ]
+        if not values:
+            return ""
+        require(len(values) == 1 and re.fullmatch(r"[\w-]{43}", values[0], re.ASCII))
+        return values[0]
+
+    def respond(
+        self,
+        status: int,
+        data: bytes = b"",
+        kind: str = "text/plain; charset=utf-8",
+        cookie: str | None = None,
+        location: str | None = None,
+    ) -> None:
+        self.close_connection = True
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        if kind != "text/event-stream":
+            self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, no-store, no-transform")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+        )
+        # A no-referrer document would send Origin: null on same-origin POSTs.
+        self.send_header("Referrer-Policy", "strict-origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        if cookie is not None:
+            age = LIFETIME if cookie else 0
+            self.send_header(
+                "Set-Cookie",
+                f"{COOKIE}={cookie}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Strict",
+            )
+        if location:
+            self.send_header("Location", location)
+        self.end_headers()
+        if data and self.command != "HEAD":
+            self.wfile.write(data)
+
+    def serve(self) -> None:
+        self.started = False
+        try:
+            require(
+                self.header("Host") == HOST
+                and self.header("CF-Connecting-IP") == "221.124.77.37"
+            )
+            require(
+                "Transfer-Encoding" not in self.headers
+                and "Authorization" not in self.headers
+            )
+            if self.command == "HEAD":
+                # This readiness check has no device access or user state.
+                # It goes through the same address restrictions and verified
+                # TLS hop as the browser and checks the public OAuth metadata.
+                require(self.path == "/")
+                issuer = f"https://{AUTH}/application/o/"
+                metadata = request_auth(
+                    "GET", CLIENT + "/.well-known/openid-configuration", {}
+                )
+                require(
+                    all(
+                        metadata.get(key) == issuer + suffix
+                        for key, suffix in {
+                            "issuer": CLIENT + "/",
+                            "authorization_endpoint": "authorize/",
+                            "token_endpoint": "token/",
+                            "userinfo_endpoint": "userinfo/",
+                        }.items()
+                    )
+                )
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Android-Viewer", "ready")
+                self.end_headers()
+                return
+            if self.command == "GET":
+                self.page()
+                return
+            size = int(self.header("Content-Length"))
+            require(0 < size <= 4096)
+            data = self.rfile.read(size)
+            require(len(data) == size)
+            origin = self.header("Origin")
+            if self.path == "/auth/callback":
+                # With Django's same-origin referrer policy, browsers can
+                # redact the IdP's form Origin. Only admit that case for an
+                # actual same-site document navigation. This is still bound
+                # to a one-use browser cookie, state, PKCE and owner profile.
+                from_provider = origin == "https://" + AUTH
+                if origin == "null":
+                    from_provider = (
+                        self.header("Sec-Fetch-Site") == "same-site"
+                        and self.header("Sec-Fetch-Mode") == "navigate"
+                        and self.header("Sec-Fetch-Dest") == "document"
+                    )
+                require(
+                    from_provider
+                    and self.headers.get_content_type()
+                    == "application/x-www-form-urlencoded"
+                )
+                owner = session.authenticate(self.cookie(), data)
+                self.respond(303, cookie=owner, location="/")
+                return
+            require(
+                origin == ORIGIN
+                and self.header("X-Android-Operator") == "1"
+                and self.headers.get_content_type() == "application/json"
+            )
+            cookie = self.cookie()
+            tab = self.header("X-Android-Tab")
+            require(re.fullmatch(r"[a-f0-9]{32}", tab))
+            if self.path == "/video":
+                with phone.locked():
+                    session.check(cookie)
+                    require(
+                        data == b"[]"
+                        and tab == session.tab
+                        and session.streaming.acquire(blocking=False)
+                    )
+                try:
+                    self.video(cookie)
+                finally:
+                    session.streaming.release()
+                return
+            require(self.path == "/action")
+            with phone.locked():
+                args = json.loads(data)
+                result = session.action(cookie, tab, args)
+                self.respond(
+                    200,
+                    json.dumps(result).encode(),
+                    "application/json",
+                    cookie="" if "private" in result else None,
+                )
+        except (Denied, ValueError, RecursionError, TypeError):
+            if not self.started:
+                self.respond(
+                    403,
+                    "連線未獲授權或已逾時。請在 T3 終端重新執行 bash scripts/android-session.sh login。".encode(),
+                )
+        except (
+            OSError,
+            http.client.HTTPException,
+            phone.Refused,
+            subprocess.SubprocessError,
+        ):
+            if not self.started:
+                self.respond(503, "無法連接手機或 Authentik。請稍後再試。".encode())
+
+    do_GET = serve
+    do_HEAD = serve
+    do_POST = serve
+
+    def page(self) -> None:
+        require(self.path in ("/", "/viewer.js"))
+        with phone.locked():
+            session.expire()
+            if self.path == "/" and not session.owner:
+                if not pending():
+                    self.respond(
+                        403,
+                        "請先在 T3 終端執行 bash scripts/android-session.sh login，再於五分鐘內重新開啟本頁。".encode(),
+                    )
+                    return
+                nonce, url = session.begin(self.cookie())
+                self.respond(303, cookie=nonce, location=url)
+                return
+            session.check(self.cookie())
+            if self.path == "/":
+                self.respond(
+                    200, (ROOT / "viewer.html").read_bytes(), "text/html; charset=utf-8"
+                )
+            else:
+                self.respond(
+                    200,
+                    (ROOT / "viewer.js").read_bytes(),
+                    "text/javascript; charset=utf-8",
+                )
+
+    def video(self, cookie: str) -> None:
+        # Android's virtual display streams RGB888 frames to stdout. Never
+        # create a recording, screenshot file, shared cache or history.
+        with phone.locked():
+            session.check(cookie)
+            proc = subprocess.Popen(
+                [
+                    phone.ADB,
+                    "-H",
+                    "127.0.0.1",
+                    "-P",
+                    "5037",
+                    "-s",
+                    "emulator-5554",
+                    "exec-out",
+                    "screenrecord",
+                    "--output-format=frames",
+                    "--size",
+                    f"{WIDTH}x{HEIGHT}",
+                    "--time-limit",
+                    "120",
+                    "-",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        try:
+            assert proc.stdout is not None
+            self.started = True
+            self.respond(200, kind="text/event-stream")
+            self.wfile.write(b": connected\n\n")
+            fd = proc.stdout.fileno()
+            buf = bytearray()
+            latest = bytearray()
+            next_frame = 0.0
+            heartbeat = time.monotonic() + 2
+            while True:
+                # Coalesce bursty updates, but always deliver the last one
+                # even if the display immediately stops changing.
+                wait = max(0.0, next_frame - time.monotonic()) if latest else 1.0
+                ready, _, _ = select.select([fd], [], [], wait)
+                now = time.monotonic()
+                if now >= heartbeat:
+                    with phone.locked():
+                        session.check(cookie)
+                        self.wfile.write(b": live\n\n")
+                    heartbeat = now + 2
+                if ready:
+                    chunk = os.read(fd, min(65536, FRAME + len(HEADER) - len(buf)))
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) == FRAME + len(HEADER):
+                        require(buf.startswith(HEADER))
+                        latest, buf = buf, bytearray()
+                if latest and now >= next_frame:
+                    packet = base64.b64encode(
+                        zlib.compress(memoryview(latest)[len(HEADER) :], 2)
+                    )
+                    with phone.locked():
+                        session.check(cookie)
+                        self.wfile.write(b"data:" + packet + b"\n\n")
+                    latest.clear()
+                    next_frame = now + 0.16
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if proc.stdout:
+                proc.stdout.close()
+
+
+class Server(ThreadingHTTPServer):
+    # Load cert-manager renewals per connection. Never block the accept loop
+    # on an incomplete handshake or dump an exception containing request data.
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        request.settimeout(8)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.load_cert_chain(TLS / "tls.crt", TLS / "tls.key")
+        try:
+            with context.wrap_socket(request, server_side=True) as conn:
+                super().finish_request(conn, client_address)
+        except (ssl.SSLError, ConnectionError, TimeoutError):
+            return  # Includes TCP readiness probes without a TLS handshake.
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        print("Operator request failed.", file=sys.stderr)
+
+
+def expire_idle() -> None:
+    while True:
+        time.sleep(3)
+        with phone.locked():
+            session.expire()
+
+
+if __name__ == "__main__":
+    with phone.locked():
+        if (phone.WEB / "active").exists():
+            session.finish()
+    threading.Thread(target=expire_idle, daemon=True).start()
+    with Server(("0.0.0.0", 8444), Viewer) as server:
+        server.serve_forever()

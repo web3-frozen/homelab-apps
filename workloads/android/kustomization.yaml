@@ -6,6 +6,7 @@ resources:
   - kvm.yaml
   - storage.yaml
   - service.yaml
+  - operator.yaml
   - deployment.yaml
 
 configMapGenerator:
@@ -18,5 +19,12 @@ configMapGenerator:
     files:
       - control.py
       - client.crt
+  - name: android-viewer
+    namespace: android
+    files:
+      - control.py
+      - viewer.py
+      - viewer.html
+      - viewer.js
 generatorOptions:
   immutable: true

@@ -26,6 +26,8 @@ def control(tmp_path, monkeypatch):
     import control
 
     monkeypatch.setattr(control, "STATE", tmp_path)
+    monkeypatch.setattr(control, "WEB", tmp_path / "web")
+    control.WEB.mkdir()
     monkeypatch.setattr(control, "SETUP", tmp_path / "s")
     return control
 
@@ -36,7 +38,7 @@ def test_rendered_phone_only_on_pve2():
     raw = subprocess.check_output(["kubectl", "kustomize", str(ROOT)], text=True)
     objects = list(yaml.safe_load_all(raw))
     kinds = {obj["kind"]: obj for obj in objects}
-    assert not ({"Ingress", "IngressRoute", "RoleBinding", "Secret"} & kinds.keys())
+    assert not ({"Ingress", "RoleBinding", "Secret"} & kinds.keys())
     for obj in objects:
         if obj["kind"] in {
             "Namespace",
@@ -100,7 +102,7 @@ def test_rendered_phone_only_on_pve2():
     assert kinds["ValidatingAdmissionPolicyBinding"]["spec"]["validationActions"] == [
         "Deny"
     ]
-    emulator, bridge = phone["containers"]
+    emulator, bridge, viewer = phone["containers"]
     probe = emulator["startupProbe"]
     assert deployment["progressDeadlineSeconds"] > (
         probe["periodSeconds"] * probe["failureThreshold"]
@@ -108,8 +110,11 @@ def test_rendered_phone_only_on_pve2():
     assert "emulator_playstore_14.0_" in emulator["image"]
     assert emulator["resources"]["limits"][KVM] == 1
     assert "tls" not in {v["name"] for v in emulator["volumeMounts"]}
-    assert KVM not in bridge["resources"]["limits"]
-    assert all(v.get("subPath") != "home" for v in bridge["volumeMounts"])
+    for container in (bridge, viewer):
+        assert KVM not in container["resources"]["limits"]
+        assert all(v.get("subPath") != "home" for v in container["volumeMounts"])
+    assert "tls" not in {v["name"] for v in viewer["volumeMounts"]}
+    assert "viewer-tls" not in {v["name"] for v in bridge["volumeMounts"]}
     setup_mount = next(v for v in bridge["volumeMounts"] if v["name"] == "setup")
     assert setup_mount["readOnly"]
     assert (
@@ -120,12 +125,47 @@ def test_rendered_phone_only_on_pve2():
     assert configs == {
         v["configMap"]["name"] for v in phone["volumes"] if "configMap" in v
     }
-    service = kinds["Service"]["spec"]
+    services = {
+        o["metadata"]["name"]: o["spec"] for o in objects if o["kind"] == "Service"
+    }
+    assert set(services) == {"android-control", "android-viewer"}
+    service = services["android-control"]
     assert (
         service["clusterIP"] == "None"
         and service.get("type", "ClusterIP") == "ClusterIP"
     )
     assert [port["port"] for port in service["ports"]] == [8443]
+    assert services["android-viewer"]["ports"] == [
+        {"name": "https", "port": 8444, "targetPort": "operator", "protocol": "TCP"}
+    ]
+    assert services["android-viewer"].get("type", "ClusterIP") == "ClusterIP"
+    [route] = [o["spec"] for o in objects if o["kind"] == "IngressRoute"]
+    assert route["entryPoints"] == ["web"]
+    [rule] = route["routes"]
+    assert rule["match"] == (
+        "Host(`android.dummysui.monster`) && Header(`X-Forwarded-Proto`, `https`) "
+        "&& Header(`CF-Connecting-IP`, `221.124.77.37`)"
+    )
+    assert rule["middlewares"] == [{"name": "android-home"}, {"name": "android-limit"}]
+    assert rule["services"] == [
+        {
+            "name": "android-viewer",
+            "port": 8444,
+            "scheme": "https",
+            "serversTransport": "android-viewer",
+        }
+    ]
+    assert kinds["ServersTransport"]["spec"] == {
+        "serverName": "android.dummysui.monster"
+    }
+    home = next(
+        o
+        for o in objects
+        if o["metadata"]["name"] == "android-home" and o["kind"] == "Middleware"
+    )
+    assert home["spec"] == {
+        "ipAllowList": {"sourceRange": ["221.124.77.37/32"], "ipStrategy": {"depth": 1}}
+    }
 
 
 def test_only_control_path_is_open():
@@ -147,7 +187,21 @@ def test_only_control_path_is_open():
             }
         ]
         assert rule["ports"] == [{"protocol": "TCP", "port": 8443}]
-    assert len(android["spec"]["ingress"]) == 1
+    assert android["spec"]["ingress"][1:] == [
+        {
+            "from": [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
+                    },
+                    "podSelector": {
+                        "matchLabels": {"app.kubernetes.io/name": "traefik"}
+                    },
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 8444}],
+        }
+    ]
     assert "android" not in json.dumps(update)
     dns, internet = android["spec"]["egress"]
     assert {p["port"] for p in dns["ports"]} == {53}
@@ -205,7 +259,10 @@ def test_shutdown_prefers_guest_power_off(tmp_path, monkeypatch):
     console.assert_called_once_with("kill")
 
 
-def test_initial_setup_is_bounded_and_stops_after_adb(control, tmp_path, monkeypatch):
+@pytest.mark.parametrize("pause_via", ["desktop", "t3"])
+def test_initial_setup_is_bounded_and_stops_after_adb(
+    control, tmp_path, monkeypatch, pause_via
+):
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
     import boot
 
@@ -233,6 +290,8 @@ def test_initial_setup_is_bounded_and_stops_after_adb(control, tmp_path, monkeyp
         try:
             boot.probe(False)
             assert control.dispatch(["status"])["setup_required"]
+            with pytest.raises(control.Refused, match="Finish initial setup"):
+                control.dispatch(["operator"])
             for command in (
                 ["store"],
                 ["install"],
@@ -270,7 +329,11 @@ def test_initial_setup_is_bounded_and_stops_after_adb(control, tmp_path, monkeyp
                 finished = threading.Event()
 
                 def pause():
-                    control.private_mode("pause")
+                    if pause_via == "t3":
+                        with control.locked():
+                            assert control.dispatch(["pause"]) == {"private": True}
+                    else:
+                        control.private_mode("pause")
                     finished.set()
 
                 thread_pause = threading.Thread(target=pause)
@@ -278,6 +341,10 @@ def test_initial_setup_is_bounded_and_stops_after_adb(control, tmp_path, monkeyp
                 assert not finished.wait(0.1)
             thread_pause.join(timeout=3)
             assert finished.is_set()
+            assert control.dispatch(["status"]) == {"private": True}
+            for command in (["screen"], ["tap", 1, 2]):
+                with pytest.raises(control.Refused, match="Private mode"):
+                    control.dispatch(command)
             control.private_mode("resume")
             boot.probe(False)
             assert not pending.exists()
@@ -526,6 +593,7 @@ if [[ "${0##*/}" == scrcpy ]]; then exit "$SCRCPY_EXIT"; fi
         ["bash", str(WORKLOADS.parent / "scripts/android-session.sh"), "login"],
         env={
             "PATH": str(tmp_path) + os.pathsep + os.defpath,
+            "HOSTNAME": "desktop",
             "EVENTS": str(log),
             "SCRCPY_EXIT": str(exit_code),
         },
