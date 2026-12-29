@@ -24,8 +24,8 @@ spec:
         app.kubernetes.io/part-of: jlp-hedge-bot
       annotations:
         linkerd.io/inject: disabled
-        jlp.dummysui.monster/revision: "91e493a2b2a6ec1961fa746fe6ecd5e1d3dc13e4"
-        jlp.dummysui.monster/build: "51314001865/1"
+        jlp.dummysui.monster/revision: "cc79c796c0c69a8ca59c7a358b8f76edad863a7d"
+        jlp.dummysui.monster/build: "52460708108/1"
     spec:
       imagePullSecrets:
         - name: ghcr-pull-secret
