@@ -1,0 +1,202 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: android
+  namespace: android
+  labels:
+    app: android
+spec:
+  replicas: 1
+  # 15 minutes for startup, plus image pull, PVC attachment and scheduling.
+  progressDeadlineSeconds: 1500
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: android
+  template:
+    metadata:
+      labels:
+        app: android
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  # PVE2 only, even if a different node advertises KVM later.
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [k3s-worker-5, k3s-worker-6]
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: DoesNotExist
+                  - key: node-role.kubernetes.io/etcd
+                    operator: DoesNotExist
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1300
+        runAsGroup: 1301
+        fsGroup: 1301
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: prepare-home
+          image: &image budtmo/docker-android:emulator_playstore_14.0_v3.9.1-p3@sha256:af534a3f8d968e9e86a10d39dd7bbed874f4f7686f9d269389e701089eb7df70
+          command: [/usr/bin/mkdir, -p, -m, "0700", /data/home, /data/control]
+          securityContext: &unprivileged
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: emulator
+          image: *image
+          workingDir: /
+          # Skip the image's sudo, writable system, analytics and port relays.
+          command: [/usr/bin/python3, -I, -S, /boot-android/boot.py]
+          env:
+            - name: HOME
+              value: /home/androidusr
+            - name: USER_BEHAVIOR_ANALYTICS
+              value: "false"
+          securityContext:
+            # boot.py takes the allocated device's group, then irreversibly
+            # drops to 1300:1301 before accessing data or executing the SDK.
+            runAsNonRoot: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [SETGID, SETUID]
+          resources:
+            requests:
+              cpu: "1"
+              memory: 3584Mi
+              ephemeral-storage: 1Gi
+              devices.homelab.local/kvm: 1
+            limits:
+              cpu: "2"
+              memory: 5Gi
+              ephemeral-storage: 3Gi
+              devices.homelab.local/kvm: 1
+          startupProbe:
+            exec: &booted
+              command: [/usr/bin/python3, -I, -S, /boot-android/boot.py, ready]
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 90
+          readinessProbe:
+            exec: *booted
+            periodSeconds: 30
+            timeoutSeconds: 8
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: [/usr/bin/python3, -I, -S, /boot-android/boot.py, live]
+            periodSeconds: 60
+            timeoutSeconds: 8
+            failureThreshold: 5
+          lifecycle:
+            preStop:
+              exec:
+                command: [/usr/bin/python3, -I, -S, /boot-android/boot.py, stop]
+          volumeMounts:
+            - name: boot
+              mountPath: /boot-android
+              readOnly: true
+            - name: data
+              mountPath: /home/androidusr
+              subPath: home
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+            - name: setup
+              mountPath: /setup
+        - name: control
+          image: *image
+          command: [/usr/bin/python3, -I, -S, /control/control.py]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext: *unprivileged
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 250m
+              memory: 192Mi
+          ports:
+            - name: control
+              containerPort: 8443
+          readinessProbe:
+            tcpSocket:
+              port: control
+            periodSeconds: 10
+          volumeMounts:
+            - name: control
+              mountPath: /control
+              readOnly: true
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            - name: data
+              mountPath: /state
+              subPath: control
+            - name: control-tmp
+              mountPath: /tmp
+            - name: setup
+              mountPath: /setup
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: android-home
+        - name: boot
+          configMap:
+            name: android-boot
+        - name: control
+          configMap:
+            name: android-control
+        - name: tls
+          secret:
+            secretName: android-control-tls
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: control-tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 512Mi
+        - name: setup
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

@@ -10,6 +10,7 @@ Push to `main` → ArgoCD auto-syncs everything.
 | **Demo App** | [Google Online Boutique](https://github.com/GoogleCloudPlatform/microservices-demo) | 10-microservice e-commerce demo (Go, Python, Java, C#, Node.js) |
 | **OTel Demo Workload** | Task Manager demo | Frontend, API, inventory, pricing, PostgreSQL, Redis, and a third-party quote provider |
 | **Monitoring App** | [Onchain Monitor](workloads/onchain-monitor/) | DeFi metrics monitoring with Telegram alerts (Go backend + Next.js frontend) |
+| **Android test phone** | [Android 14 with Google Play](docs/runbooks/android.md) | PVE2-only KVM, private T3 MCP controls and operator sign-in |
 | **Service Mesh** | [Linkerd](https://linkerd.io/) | Lightweight mTLS, traffic metrics, golden signals |
 | **Secrets** | [External Secrets Operator](https://external-secrets.io/) + [Infisical](https://infisical.com/) | Secret management with self-hosted backend |
 | **Identity / SSO** | [Authentik](https://goauthentik.io/) | OIDC identity provider for ArgoCD and Grafana with an admin IP allowlist |

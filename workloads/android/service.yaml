@@ -1,0 +1,32 @@
+# The existing DNS-01 issuer proves domain ownership. No Ingress or tunnel.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: android-control
+  namespace: android
+spec:
+  secretName: android-control-tls
+  dnsNames: [android-control.example.com]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: letsencrypt-production
+    kind: ClusterIssuer
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: android-control
+  namespace: android
+spec:
+  # Resolve directly to the ready Pod for both sides of the NetworkPolicy.
+  clusterIP: None
+  selector:
+    app: android
+  ports:
+    - name: control
+      port: 8443
+      targetPort: control
+      protocol: TCP

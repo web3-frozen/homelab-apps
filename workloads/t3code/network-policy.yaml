@@ -43,6 +43,17 @@ spec:
         - protocol: TCP
           port: 8080
   egress:
+    # Private Android UI controls only. Never route raw ADB or VNC.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: android
+          podSelector:
+            matchLabels:
+              app: android
+      ports:
+        - protocol: TCP
+          port: 8443
     - to:
         - namespaceSelector:
             matchLabels:
