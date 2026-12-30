@@ -259,7 +259,7 @@ class Session:
             # terminal launch across an idle timeout, never a browser grant.
             self.finish(expired=True)
 
-    def finish(self, resume: bool = False, *, expired: bool = False) -> None:
+    def finish(self, *, expired: bool = False) -> None:
         # A dropped tab, a timeout and a sidecar restart must all fail closed.
         (phone.STATE / "private").touch(mode=0o600)
         self.owner = ""
@@ -270,8 +270,6 @@ class Session:
         (phone.WEB / "active").unlink(missing_ok=True)
         if not expired:
             (phone.WEB / "pending").unlink(missing_ok=True)
-        if resume:
-            (phone.STATE / "private").unlink()
 
     def discard_handoff(self) -> None:
         self.handoff = None
@@ -383,7 +381,11 @@ class Session:
             }:
                 self.check(cookie)
                 require(time.monotonic() < deadline)
-                self.finish(resume=True)
+                self.finish()
+                # Cleanup touches the persistent volume and can stall.
+                # Release only while the original consent is still fresh.
+                require(time.monotonic() < deadline)
+                (phone.STATE / "private").unlink()
                 return {"private": False}
         raise Denied
 

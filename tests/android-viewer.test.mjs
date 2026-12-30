@@ -388,11 +388,13 @@ for (const phase of ["ready", "reconnect"]) {
     await controls.retry.onclick();
     assert.match(controls.reason.textContent, /T3/);
     assert.equal(controls.retry.hidden, false);
+    assert.equal(controls.resume.hidden, false);
     assert.equal(reloads, 0);
     document.hidden = true;
     events.visibilitychange();
     document.hidden = false;
     assert.match(controls.retry.textContent, /重新整理/);
+    assert.equal(controls.resume.hidden, false);
     await controls.retry.onclick();
     assert.equal(reloads, 1);
     assert.deepEqual(actions, [["connect"], ["ready"], ...(phase === "ready" ? [] : [["connect"]])]);

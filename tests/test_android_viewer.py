@@ -570,6 +570,28 @@ def test_consent_expiring_during_consumption_never_sends_home(view, monkeypatch)
     view.phone.adb.assert_not_called()
 
 
+def test_deadline_crossed_while_closing_cannot_grant_control(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    unlink = Path.unlink
+
+    def unlink_slowly(path, **kwargs):
+        unlink(path, **kwargs)
+        if path == view.phone.WEB / "active":
+            monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+
+    monkeypatch.setattr(Path, "unlink", unlink_slowly)
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    monkeypatch.setattr(
+        view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+    )
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    assert not view.session.owner
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
 @pytest.mark.parametrize("event", ["adb", "timeout", "idle", "absolute"])
 def test_interrupted_handoff_keeps_phone_private_and_consumes_consent(
     view, monkeypatch, event

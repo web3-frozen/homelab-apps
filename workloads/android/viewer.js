@@ -45,7 +45,8 @@ function conceal(message, videoEnded = false) {
   clearTimeout(consentTimeout);
   confirmation = undefined;
   byId("confirm").hidden = true;
-  resume.hidden = finished || message === denied;
+  // Only the server can decide whether the session still permits handoff.
+  resume.hidden = finished;
   retry.hidden = finished;
   retry.disabled = Boolean(activeAction);
   // An old tab may still own the capture. Only a deliberate page reload
