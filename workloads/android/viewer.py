@@ -281,7 +281,9 @@ class Session:
         if args == ["connect"] and not self.streaming.locked():
             self.tab = tab
         require(tab and self.tab == tab)
-        self.idle = time.monotonic() + IDLE
+        # A late wake after a reboot must not grant a fresh idle window.
+        if args != ["connect"]:
+            self.idle = time.monotonic() + IDLE
         if args == ["close"]:
             self.finish()
             return {"private": True}
@@ -317,7 +319,9 @@ class Session:
             phone.adb(
                 "shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"
             )
-            return {"yuu": phone.installed(phone.YUU)}
+            installed = phone.installed(phone.YUU)
+            self.check(cookie)
+            return {"yuu": installed}
         if args in (["store"], ["yuu"]):
             result = phone.launch(args[0])
             return {"ok": args == ["store"] or result["foreground"] == phone.YUU}

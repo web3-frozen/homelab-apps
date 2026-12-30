@@ -15,7 +15,7 @@ const unavailable = "暫時未能連接手機。請稍後再試。";
 const tab = crypto.randomUUID().replaceAll("-", "");
 let stream;
 let touch;
-let busy = false;
+let activeAction = "";
 let deviceDeadline = 0;
 let finished = false;
 let installGeneration = 0;
@@ -39,7 +39,7 @@ function conceal(message, videoEnded = false) {
   byId("confirm").hidden = true;
   byId("resume").hidden = true;
   retry.hidden = finished;
-  retry.disabled = busy;
+  retry.disabled = Boolean(activeAction);
   // An old tab may still own the capture. Only a deliberate page reload
   // can claim a new tab after it releases the stream.
   retry.textContent = message === denied ? "重新整理頁面" : "重新連接畫面";
@@ -71,7 +71,10 @@ function connectionIssue(status) {
 
 async function action(...args) {
   const closing = args[0] === "close";
-  if (finished || (busy && !closing)) return false;
+  // A confirmed handover and close are mutually exclusive decisions.
+  if (finished || (activeAction && (!closing || activeAction === "resume"))) return false;
+  activeAction = args[0];
+  byId("close").disabled = activeAction === "resume";
   if (closing) {
     // Terminate locally even if the device lock is busy or the network
     // has gone away. Only a confirmed close can report the server state.
@@ -81,7 +84,6 @@ async function action(...args) {
     byId("badge").textContent = "正在確認狀態";
     notice.textContent = "本頁已停止串流。";
   }
-  busy = true;
   retry.disabled = true;
   const generation = installGeneration;
   const packageAction = args[0] === "yuu-apk" || args[0] === "yuu-status";
@@ -130,7 +132,7 @@ async function action(...args) {
           if (finished || generation !== installGeneration || document.hidden) return;
           // A manual reconnect must have time to check readiness and wake
           // the phone without a scheduled package action taking its place.
-          if (busy || (stream && !cover.hidden)) setTimeout(check, 500);
+          if (activeAction || (stream && !cover.hidden)) setTimeout(check, 500);
           else void action("yuu-apk");
         };
         if (generation === installGeneration && !document.hidden) {
@@ -162,9 +164,12 @@ async function action(...args) {
     notice.textContent = "未收到確認，請勿重複提交。請核對手機畫面和 T3 的狀態。";
     return false;
   } finally {
-    busy = false;
-    retry.disabled = false;
-    deviceDeadline = 0;
+    if (activeAction === args[0]) {
+      activeAction = "";
+      byId("close").disabled = false;
+      retry.disabled = false;
+      deviceDeadline = 0;
+    }
     if (packageAction && !checkScheduled && generation === installGeneration) {
       byId("install").disabled = false;
     }
@@ -262,7 +267,7 @@ async function waitForPhone(channel) {
 }
 
 async function connect(reconnecting = false) {
-  if (finished || busy || stream || document.hidden) return;
+  if (finished || activeAction || stream || document.hidden) return;
   const channel = new AbortController();
   stream = channel;
   retry.hidden = true;
@@ -367,13 +372,13 @@ function point(event) {
 }
 
 canvas.addEventListener("pointerdown", (event) => {
-  if (!event.isPrimary || event.button !== 0 || busy || !cover.hidden) return;
+  if (!event.isPrimary || event.button !== 0 || activeAction || !cover.hidden) return;
   canvas.setPointerCapture(event.pointerId);
   touch = { id: event.pointerId, start: point(event), time: performance.now() };
 });
 canvas.addEventListener("pointercancel", () => { touch = undefined; });
 canvas.addEventListener("pointerup", (event) => {
-  if (event.pointerId !== touch?.id || !cover.hidden || busy) return;
+  if (event.pointerId !== touch?.id || !cover.hidden || activeAction) return;
   const { start, time } = touch;
   touch = undefined;
   const end = point(event);

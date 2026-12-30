@@ -435,6 +435,31 @@ def test_reconnect_probe_is_owner_only_read_only_and_cannot_extend_idle(
     assert view.phone.dispatch(["status"]) == {"private": True}
 
 
+def test_reconnecting_and_failed_wakes_do_not_extend_the_session(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    view.session.idle -= 50
+    before = (view.session.idle, view.session.expires)
+    assert view.session.action(owner, TAB, ["connect"]) == {"yuu": False}
+    assert (view.session.idle, view.session.expires) == before
+    view.phone.adb.side_effect = view.phone.Refused()
+    with pytest.raises(view.phone.Refused):
+        view.session.action(owner, TAB, ["connect"])
+    assert (view.session.idle, view.session.expires) == before
+    view.phone.adb.side_effect = None
+    view.session.action(owner, TAB, ["tap", 1, 1])
+    assert view.session.idle > before[0] and view.session.expires == before[1]
+
+    def expire_during_wake(_package):
+        view.session.idle = 0
+        return True
+
+    monkeypatch.setattr(view.phone, "installed", expire_during_wake)
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, ["connect"])
+    assert not view.session.owner
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
 def test_video_write_timeout_releases_lock_and_respects_revocation(view, monkeypatch):
     owner = grant(view, monkeypatch)
     viewer = Mock()

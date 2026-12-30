@@ -83,6 +83,7 @@ async function display(t, config = {}) {
     if (cmd[0] === "yuu-status") return config.packageStatus();
     if (cmd[0] === "yuu" && config.openYuu) return config.openYuu();
     if (cmd[0] === "close" && config.close) return config.close();
+    if (cmd[0] === "resume" && config.resume) return config.resume();
     if (cmd[0] === "close" || cmd[0] === "resume") {
       return Response.json({ private: cmd[0] === "close" });
     }
@@ -479,6 +480,21 @@ test("ending a session never resumes control", { timeout: 5000 }, async (t) => {
   assert.deepEqual(actions, [["connect"], ["close"]]);
   assert.ok(concealed());
   assert.match(controls.badge.textContent, /已暫停/);
+});
+
+test("a confirmed handover excludes close until its reply", { timeout: 5000 }, async (t) => {
+  const reply = Promise.withResolvers();
+  const { controls, actions } = await display(t, { resume: () => reply.promise });
+  controls.resume.onclick();
+  const pending = controls.allow.onclick();
+  assert.equal(controls.close.disabled, true);
+  await controls.close.onclick();
+  assert.deepEqual(actions, [["connect"], ["resume"]]);
+  reply.resolve(new Response(null, { status: 403 }));
+  await pending;
+  assert.equal(controls.close.disabled, false);
+  await controls.close.onclick();
+  assert.deepEqual(actions, [["connect"], ["resume"], ["close"]]);
 });
 
 test("end clears live pixels immediately even when another action and close are pending", { timeout: 5000 }, async (t) => {

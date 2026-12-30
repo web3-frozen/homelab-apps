@@ -126,7 +126,8 @@ distinguishes Android's two-minute capture limit from a dropped stream or a
 denied connection. Press **重新連接畫面** once in the same visible tab. It waits
 up to two minutes for the previous capture to stop and Android to finish
 booting. Only the authenticated read-only check repeats, every four seconds
-after a temporary outage. It does not extend the session or replay input.
+after a temporary outage. Neither checking readiness nor reconnecting resets
+the idle timer. Reconnecting never replays input.
 Hiding the tab or ending the session cancels the wait.
 If another tab owns the display, close that tab and use **重新整理頁面**.
 **結束操作，保持暫停** clears local pixels immediately. If the server cannot
