@@ -50,17 +50,15 @@ def focus() -> str:
 def wait_ready(proc: subprocess.Popen[bytes]) -> None:
     deadline = time.monotonic() + 420
     booted = False
+    adb_ready = False
     while time.monotonic() < deadline:
         require(proc.poll() is None)
         time.sleep(5)
         try:
             if not booted:
-                if (
-                    phone.adb(
-                        "shell", "getprop", "sys.boot_completed", timeout=4
-                    ).strip()
-                    != b"1"
-                ):
+                status = phone.adb("shell", "getprop", "sys.boot_completed", timeout=4)
+                adb_ready = True
+                if status.strip() != b"1":
                     continue
                 if not phone.installed(phone.STORE):
                     continue
@@ -76,15 +74,24 @@ def wait_ready(proc: subprocess.Popen[bytes]) -> None:
                 return
         except TRANSIENT:
             continue
+    if not adb_ready:
+        # A fresh Play image can require interactive setup. This batch job
+        # exposes no console, cannot grant permissions and must stop here.
+        report("adb-setup-unavailable")
+    else:
+        report("launcher-timeout" if booted else "play-boot-timeout")
     raise TimeoutError
 
 
-def launch(proc: subprocess.Popen[bytes], mode: str) -> None:
+def launch(proc: subprocess.Popen[bytes], mode: str) -> float:
     require(proc.poll() is None and focus() == "home")
     report(mode, "launch")
+    confirmed = None
     try:
         ack = phone.launch("yuu")
-        report(mode, "ack", ack["foreground"] == phone.YUU)
+        if ack["foreground"] == phone.YUU:
+            confirmed = time.monotonic()
+        report(mode, "ack", confirmed is not None)
     except TRANSIENT:
         report(mode, "no-ack")
     # Never repeat a launch after an ambiguous response.
@@ -94,9 +101,15 @@ def launch(proc: subprocess.Popen[bytes], mode: str) -> None:
         require(proc.poll() is None)
         state = focus()
         report(mode, "foreground", state)
-        require(state in {"yuu", "transition", "prompt"})
-        stable = stable + 1 if state in {"yuu", "prompt"} else 0
-    require(stable >= 3)
+        require(state != "anr")
+        stable = stable + 1 if state == "yuu" else 0
+        if stable and confirmed is None:
+            confirmed = time.monotonic()
+    if confirmed is None or stable < 3:
+        report(mode, "prompt-blocked" if state == "prompt" else "unstable")
+        exits = phone.phone_health()["yuu_recent_exits"]
+        report(mode, "last-exit", exits[0] if exits else "unavailable")
+        raise RuntimeError
     if state == "yuu":
         try:
             nodes = phone.ui()
@@ -119,6 +132,20 @@ def launch(proc: subprocess.Popen[bytes], mode: str) -> None:
             report(mode, "welcome", welcome, "nodes", len(nodes))
         except TRANSIENT:
             report(mode, "ui-unavailable")
+    return confirmed
+
+
+def verify_stream(
+    focused: float, last_frame: float, code: int | None, reading: bool, elapsed: float
+) -> None:
+    if code == viewer.CAPTURE_EXPIRED and elapsed >= viewer.CAPTURE_SECONDS:
+        report("capture-expired")
+    else:
+        require(code is None and reading)
+    if last_frame <= focused:
+        report("no-frame-after-focus")
+        raise RuntimeError
+    report("frame-after-focus")
 
 
 def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
@@ -126,6 +153,8 @@ def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
     # complete frames locally without networking, retaining or logging them.
     first = threading.Event()
     frames = 0
+    last_frame = 0.0
+    started = time.monotonic()
     command = [
         phone.ADB,
         "-H",
@@ -149,11 +178,12 @@ def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
             raise RuntimeError
 
         def drain() -> None:
-            nonlocal frames
+            nonlocal frames, last_frame
             while pipe.read(len(viewer.HEADER)) == viewer.HEADER:
                 if len(pipe.read(viewer.FRAME)) != viewer.FRAME:
                     return
                 frames += 1
+                last_frame = time.monotonic()
                 first.set()
 
         reader = threading.Thread(target=drain, daemon=True)
@@ -161,9 +191,14 @@ def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
         try:
             require(first.wait(15) and capture.poll() is None)
             report("capture-ready", frames)
-            before = frames
-            launch(proc, "stream")
-            require(frames > before and reader.is_alive() and capture.poll() is None)
+            confirmed = launch(proc, "stream")
+            verify_stream(
+                confirmed,
+                last_frame,
+                capture.poll(),
+                reader.is_alive(),
+                time.monotonic() - started,
+            )
         finally:
             if capture.poll() is None:
                 capture.terminate()
@@ -202,7 +237,16 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as work:
         report("fetching-pinned-splits")
         packages = yuu_apk.fetch(Path(work))
-        require(boot.prepare(HOME) is None)
+        # The SDK's key generator and ADB daemon inherit their parent's
+        # file descriptors. Run preparation in a separate, quiet process.
+        subprocess.run(
+            [sys.executable, "-I", "-S", "/check/kvm_check.py", "prepare"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=60,
+        )
         report("starting-KVM")
         with subprocess.Popen(
             boot.ARGS,
@@ -226,4 +270,9 @@ def main() -> None:
 if __name__ == "__main__":
     # No exception bodies or SDK output may be forwarded to the cluster.
     sys.excepthook = lambda kind, _exc, _trace: report("failed", kind.__name__)
-    main()
+    if sys.argv[1:] == ["prepare"]:
+        require(os.getuid() == 1300 and Path.home() == HOME and not any(HOME.iterdir()))
+        require(boot.prepare(HOME) is None)
+    else:
+        require(len(sys.argv) == 1)
+        main()

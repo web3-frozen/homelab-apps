@@ -272,7 +272,7 @@ def test_temporary_kvm_check_uses_only_a_disposable_phone():
         assert not set(context["capabilities"].get("add", ())) - {"SETGID", "SETUID"}
 
 
-@pytest.mark.parametrize("event", ["ok", "existing", "anr", "offline"])
+@pytest.mark.parametrize("event", ["ok", "existing", "anr", "offline", "prompt"])
 def test_kvm_check_only_runs_on_the_new_install(event, monkeypatch, tmp_path, capsys):
     monkeypatch.syspath_prepend(str(ROOT))
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
@@ -289,6 +289,9 @@ def test_kvm_check_only_runs_on_the_new_install(event, monkeypatch, tmp_path, ca
         phone, "installed", Mock(side_effect=[event == "existing", True])
     )
     monkeypatch.setattr(phone, "adb", Mock(return_value=b"Success"))
+    monkeypatch.setattr(
+        phone, "phone_health", Mock(return_value={"yuu_recent_exits": []})
+    )
     monkeypatch.setattr(phone, "launch", Mock(return_value={"foreground": phone.YUU}))
     monkeypatch.setattr(
         phone,
@@ -299,7 +302,9 @@ def test_kvm_check_only_runs_on_the_new_install(event, monkeypatch, tmp_path, ca
             ]
         ),
     )
-    foreground = "yuu" if event == "ok" else "anr"
+    foreground = "yuu" if event == "ok" else event
+    if event == "prompt":
+        phone.launch.return_value = {"foreground": "unknown"}
     monkeypatch.setattr(lab, "focus", Mock(side_effect=["home"] + [foreground] * 6))
     if event == "offline":
         check.side_effect = TimeoutError()
@@ -314,12 +319,45 @@ def test_kvm_check_only_runs_on_the_new_install(event, monkeypatch, tmp_path, ca
         with pytest.raises((RuntimeError, TimeoutError)):
             lab.exercise(proc, (tmp_path / "fake.apk",))
         lab.streaming_launch.assert_not_called()
-        if event == "anr":
+        if event in {"anr", "prompt"}:
             phone.launch.assert_called_once_with("yuu")
             assert phone.adb.call_count == 1
         else:
             phone.adb.assert_not_called()
             phone.launch.assert_not_called()
+
+
+def test_kvm_check_stops_when_adb_setup_is_needed(monkeypatch, tmp_path, capsys):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    proc = Mock()
+    proc.poll.return_value = None
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 1, 421, 421]
+    monkeypatch.setattr(lab, "time", clock)
+    monkeypatch.setattr(lab.phone, "adb", Mock(side_effect=lab.phone.Refused()))
+    with pytest.raises(TimeoutError):
+        lab.wait_ready(proc)
+    lab.phone.adb.assert_called_once_with(
+        "shell", "getprop", "sys.boot_completed", timeout=4
+    )
+    assert "adb-setup-unavailable" in capsys.readouterr().out
+
+
+def test_kvm_check_needs_a_frame_after_verified_focus(monkeypatch, tmp_path, capsys):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    lab.verify_stream(10, 11, None, True, 45)
+    with pytest.raises(RuntimeError):
+        lab.verify_stream(10, 9, None, True, 45)
+    with pytest.raises(RuntimeError):
+        lab.verify_stream(10, 21, 124, False, 32)
+    lab.verify_stream(10, 21, 124, False, 121)
+    assert "capture-expired" in capsys.readouterr().out
 
 
 def test_only_control_path_is_open():
