@@ -82,6 +82,7 @@ async function display(t, config = {}) {
     if (cmd[0] === "yuu-apk") return config.install();
     if (cmd[0] === "yuu-status") return config.packageStatus();
     if (cmd[0] === "yuu" && config.openYuu) return config.openYuu();
+    if (cmd[0] === "close" && config.close) return config.close();
     if (cmd[0] === "close" || cmd[0] === "resume") {
       return Response.json({ private: cmd[0] === "close" });
     }
@@ -90,7 +91,8 @@ async function display(t, config = {}) {
   t.after(() => events.pagehide?.());
   const clock = { now: () => 1 };
   runInNewContext(source, {
-    window: { addEventListener, DecompressionStream }, document, crypto, fetch,
+    window: { addEventListener, DecompressionStream, location: { reload: config.reload } },
+    document, crypto, fetch,
     Response, Blob, Uint8Array: config.bytes ?? Uint8Array, atob,
     DecompressionStream: config.decoder ?? DecompressionStream, TextDecoderStream,
     AbortController, performance: clock, clearTimeout,
@@ -342,14 +344,23 @@ for (const stop of ["hide", "close", "timeout"]) {
 
 for (const phase of ["ready", "reconnect"]) {
   test("denied " + phase + " explains the session without retrying", { timeout: 5000 }, async (t) => {
-    const { controls, endVideo, actions } = await display(t, {
+    let reloads = 0;
+    const { controls, document, events, endVideo, actions } = await display(t, {
       [phase]: () => new Response(null, { status: 403 }),
+      reload() { reloads++; },
     });
     endVideo(false);
     while (controls.cover.hidden) await setImmediate();
     await controls.retry.onclick();
     assert.match(controls.reason.textContent, /T3/);
     assert.equal(controls.retry.hidden, false);
+    assert.equal(reloads, 0);
+    document.hidden = true;
+    events.visibilitychange();
+    document.hidden = false;
+    assert.match(controls.retry.textContent, /重新整理/);
+    await controls.retry.onclick();
+    assert.equal(reloads, 1);
     assert.deepEqual(actions, [["connect"], ["ready"], ...(phase === "ready" ? [] : [["connect"]])]);
   });
 }
@@ -468,4 +479,26 @@ test("ending a session never resumes control", { timeout: 5000 }, async (t) => {
   assert.deepEqual(actions, [["connect"], ["close"]]);
   assert.ok(concealed());
   assert.match(controls.badge.textContent, /已暫停/);
+});
+
+test("end clears live pixels immediately even when another action and close are pending", { timeout: 5000 }, async (t) => {
+  const launch = Promise.withResolvers();
+  const close = Promise.withResolvers();
+  const { buttons, controls, actions, paintBuffer, concealed } = await display(t, {
+    openYuu: () => launch.promise, close: () => close.promise,
+  });
+  const opening = buttons[1].onclick();
+  const ending = controls.close.onclick();
+  assert.ok(concealed());
+  assert.ok(paintBuffer.every(value => !value));
+  assert.equal(controls.finish.hidden, true);
+  assert.equal(controls.retry.hidden, true);
+  await controls.close.onclick();
+  close.reject(new TypeError("disconnected"));
+  await ending;
+  launch.resolve(Response.json({ ok: true }));
+  await opening;
+  assert.match(controls.reason.textContent, /未能確認/);
+  assert.doesNotMatch(controls.status.textContent, /已連接/);
+  assert.deepEqual(actions, [["connect"], ["yuu"], ["close"]]);
 });

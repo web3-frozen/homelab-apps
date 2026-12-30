@@ -128,6 +128,10 @@ up to two minutes for the previous capture to stop and Android to finish
 booting. Only the authenticated read-only check repeats, every four seconds
 after a temporary outage. It does not extend the session or replay input.
 Hiding the tab or ending the session cancels the wait.
+If another tab owns the display, close that tab and use **重新整理頁面**.
+**結束操作，保持暫停** clears local pixels immediately. If the server cannot
+confirm the close, the display stays hidden and the page reports that
+the server state is unknown.
 
 After an interruption during sign-in, check the app's current state before
 requesting another code. A stream failure cannot tell you whether the app

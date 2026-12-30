@@ -10,6 +10,8 @@ const cover = byId("cover");
 const reason = byId("reason");
 const retry = byId("retry");
 const notice = byId("status");
+const denied = "請關閉其他手機分頁後重新整理。如已逾時，請在 T3 終端重新執行登入指令。";
+const unavailable = "暫時未能連接手機。請稍後再試。";
 const tab = crypto.randomUUID().replaceAll("-", "");
 let stream;
 let touch;
@@ -38,6 +40,10 @@ function conceal(message, videoEnded = false) {
   byId("resume").hidden = true;
   retry.hidden = finished;
   retry.disabled = busy;
+  // An old tab may still own the capture. Only a deliberate page reload
+  // can claim a new tab after it releases the stream.
+  retry.textContent = message === denied ? "重新整理頁面" : "重新連接畫面";
+  retry.onclick = message === denied ? () => window.location.reload() : () => connect(true);
 }
 
 function request(path, args, signal) {
@@ -59,15 +65,22 @@ function offerPackageCheck() {
   byId("install").textContent = "檢查 yuu 安裝狀態";
 }
 
-const unavailable = "暫時未能連接手機。請稍後再試。";
 function connectionIssue(status) {
-  return status === 401 || status === 403
-    ? "請關閉其他手機分頁後重新整理。如已逾時，請在 T3 終端重新執行登入指令。"
-    : unavailable;
+  return status === 401 || status === 403 ? denied : unavailable;
 }
 
 async function action(...args) {
-  if (busy || finished) return false;
+  const closing = args[0] === "close";
+  if (finished || (busy && !closing)) return false;
+  if (closing) {
+    // Terminate locally even if the device lock is busy or the network
+    // has gone away. Only a confirmed close can report the server state.
+    finished = true;
+    conceal("畫面已關閉，正在結束私人操作…");
+    byId("finish").hidden = true;
+    byId("badge").textContent = "正在確認狀態";
+    notice.textContent = "本頁已停止串流。";
+  }
   busy = true;
   retry.disabled = true;
   const generation = installGeneration;
@@ -84,6 +97,9 @@ async function action(...args) {
       deviceDeadline = performance.now() + timeout;
     }
     const response = await request("/action", args, AbortSignal.timeout(timeout));
+    const result = response.ok ? await response.json() : null;
+    if (finished && !closing) return false;
+    if (closing && result?.private !== true) throw new Error("Unconfirmed close");
     if (!response.ok) {
       if (packageAction) offerPackageCheck();
       notice.textContent = packageAction
@@ -93,7 +109,6 @@ async function action(...args) {
         : "操作未獲確認。請先核對畫面，如已逾時請在 T3 重新執行登入指令。";
       return false;
     }
-    const result = await response.json();
     if ("private" in result) {
       finished = true;
       conceal("私人操作已結束");
@@ -136,6 +151,13 @@ async function action(...args) {
     return true;
   } catch {
     // The operation may have reached Android. Never replay a tap or handoff.
+    if (closing) {
+      reason.textContent = "畫面已關閉，未能確認伺服器已結束私人操作。";
+      byId("badge").textContent = "狀態未確認";
+      notice.textContent = "請關閉此分頁。如需暫停 Agent，請在 T3 終端執行 bash scripts/android-session.sh pause。";
+      return false;
+    }
+    if (finished) return false;
     if (packageAction) offerPackageCheck();
     notice.textContent = "未收到確認，請勿重複提交。請核對手機畫面和 T3 的狀態。";
     return false;
@@ -370,10 +392,7 @@ canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 for (const button of document.querySelectorAll("[data-action]")) {
   button.onclick = () => action(button.dataset.action);
 }
-byId("close").onclick = () => {
-  if (!cover.hidden && stream && !busy) conceal("畫面已隱藏");
-  return action("close");
-};
+byId("close").onclick = () => action("close");
 byId("install").onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
 byId("resume").onclick = () => {
   byId("resume").hidden = true;
@@ -384,9 +403,8 @@ byId("cancel").onclick = () => {
   byId("resume").hidden = false;
 };
 byId("allow").onclick = () => action("resume");
-retry.onclick = () => connect(true);
 function hidePhone() {
-  if (!finished) conceal("畫面已隱藏");
+  if (!finished) conceal(reason.textContent === denied ? denied : "畫面已隱藏");
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) hidePhone();
