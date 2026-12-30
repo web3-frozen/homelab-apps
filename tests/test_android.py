@@ -927,6 +927,59 @@ def test_short_read_only_checks_retry_without_ever_replaying_install(monkeypatch
     assert writer.wait_closed.await_count == 4
 
 
+@pytest.mark.parametrize("stop", ["cancel", "expiry", "private"])
+def test_tls_reset_preserves_confirmation_stop_reason(monkeypatch, stop):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    async def check():
+        started = asyncio.Event()
+        original = asyncio.timeout
+        deadline = original(None)
+
+        async def read():
+            assert not started.is_set(), "A stopped status check must not repeat"
+            started.set()
+            if stop == "private":
+                return b'{"error":"Private mode"}\n'
+            await asyncio.Future()
+
+        writer = Mock(
+            drain=AsyncMock(), wait_closed=AsyncMock(side_effect=ConnectionResetError)
+        )
+        monkeypatch.setattr(client, "identity_context", Mock())
+        monkeypatch.setattr(client.asyncio, "sleep", AsyncMock())
+        monkeypatch.setattr(
+            client.asyncio,
+            "timeout",
+            lambda seconds: deadline if seconds == 300 else original(seconds),
+        )
+        monkeypatch.setattr(
+            client.asyncio,
+            "open_connection",
+            AsyncMock(return_value=(Mock(readline=read), writer)),
+        )
+        async with original(3):
+            task = asyncio.create_task(client.confirm_installation())
+            await started.wait()
+            if stop == "cancel":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            elif stop == "expiry":
+                deadline.reschedule(asyncio.get_running_loop().time())
+                with pytest.raises(client.ToolError, match="unconfirmed"):
+                    await task
+            else:
+                with pytest.raises(client.ToolError, match="Private mode"):
+                    await task
+        writer.write.assert_called_once_with(b'["yuu-status"]\n')
+        writer.wait_closed.assert_awaited_once()
+
+    asyncio.run(check())
+
+
 def test_package_confirmation_expires_without_a_second_install(monkeypatch):
     pytest.importorskip("mcp")
     monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))

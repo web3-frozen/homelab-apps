@@ -93,10 +93,19 @@ async def apk_request(*, check_only: bool = False) -> Any:
                 line = await reader.readline()
                 if check_only and not line.endswith(b"\n"):
                     raise StatusUnavailable("Lost the read-only status response.")
-                return decode_result(line)
-        finally:
-            writer.close()
-            await writer.wait_closed()
+                result = decode_result(line)
+        except BaseException as failure:
+            # A TLS reset during cleanup must not replace cancellation, a
+            # confirmation deadline, or a refusal with a retryable read error.
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except (OSError, ValueError) as shutdown:
+                raise failure from shutdown
+            raise
+        writer.close()
+        await writer.wait_closed()
+        return result
     except (OSError, ValueError) as exc:
         if check_only and isinstance(
             exc, (socket.gaierror, ConnectionError, TimeoutError)
