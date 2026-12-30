@@ -46,6 +46,9 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
     const cmd = JSON.parse(body);
     calls.push(cmd);
     res.writeHead(200, { "Content-Type": "application/json" });
+    if (cmd[0] === "yuu-apk") return res.end(JSON.stringify({ pending: true }));
+    if (cmd[0] === "yuu-status") return res.end(JSON.stringify({ yuu: true }));
+    if (cmd[0] === "yuu") return res.end(JSON.stringify({ ok: false }));
     res.end(JSON.stringify(cmd[0] === "resume" ? { private: false } : { ok: true }));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -69,8 +72,14 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.waitForFunction(() => document.querySelector("#status").textContent.includes("已連接"));
   assert.equal(calls[1][0], "tap");
   assert.ok(Math.abs(calls[1][1] - 360) < 4 && Math.abs(calls[1][2] - 640) < 4);
+  await page.locator("#install").click();
+  await page.getByRole("button", { name: "檢查 yuu 安裝狀態" }).click();
+  await page.locator("#package").waitFor({ state: "hidden" });
+  await page.locator('[data-action="yuu"]').click();
+  await page.waitForFunction(() => document.querySelector("#status").textContent.includes("尚未確認 yuu 在前景"));
+  assert.deepEqual(calls.slice(2), [["yuu-apk"], ["yuu-status"], ["yuu"]]);
   await page.locator("#resume").click();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 5);
   await page.locator("#allow").click();
   await page.locator("#finish").waitFor({ state: "hidden" });
   assert.deepEqual(calls.at(-1), ["resume"]);

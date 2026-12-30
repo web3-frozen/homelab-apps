@@ -307,10 +307,12 @@ class Session:
             )
             return {"yuu": phone.installed(phone.YUU)}
         if args in (["store"], ["yuu"]):
-            phone.launch(args[0])
-            return {"ok": True}
+            result = phone.launch(args[0])
+            return {"ok": args == ["store"] or result["foreground"] == phone.YUU}
         if args == ["yuu-apk"]:
             return phone.install_yuu_apk()
+        if args == ["yuu-status"]:
+            return phone.yuu_status()
         return phone.gesture(args[0], args[1:])
 
 

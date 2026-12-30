@@ -33,6 +33,8 @@ TLS = Path("/tls")
 CLIENT = Path("/control/client.crt")
 SETUP = Path("/setup/phone.sock")
 KEYS = {"home", "back", "enter", "wake", "delete"}
+# Cover the 45s install, 20s package lookup and 5 min of client confirmation.
+INSTALL_GUARD_SECONDS = 420
 download: yuu_apk.Download | None = None
 
 
@@ -97,10 +99,36 @@ def installed(package: str) -> bool:
     return f"package:{package}".encode() in output.splitlines()
 
 
+def yuu_status() -> dict[str, bool]:
+    try:
+        return {"yuu": installed(YUU)}
+    except (Refused, subprocess.TimeoutExpired):
+        # Called after authorization. A failed read during startup or package
+        # processing cannot tell us whether the app is present.
+        return {"pending": True}
+
+
 def install_yuu_apk() -> dict[str, bool]:
     # Called only under the device lock after private and setup checks, or by
     # the current authenticated browser operator. There are no caller inputs.
     global download
+    # Both sidecars hold the same session lock. Record the attempt on the PVC
+    # before ADB runs so even a restart or a different caller cannot replay a
+    # commit while the guest may still be completing it.
+    guard = STATE / "yuu-installing"
+    try:
+        guarded = time.time() - guard.stat().st_mtime < INSTALL_GUARD_SECONDS
+    except FileNotFoundError:
+        guarded = False
+    except OSError:
+        raise Refused("Could not check the last yuu install.") from None
+    if guarded:
+        if download and not download.worker.is_alive():
+            download.directory.cleanup()
+            download = None
+        if yuu_status().get("yuu"):
+            return {"yuu": True}
+        return {"pending": True}
     if download and download.worker.is_alive():
         return {"downloading": True}
     if installed(YUU):
@@ -121,9 +149,20 @@ def install_yuu_apk() -> dict[str, bool]:
         for path, (_, _, digest) in zip(ready.files, yuu_apk.PARTS):
             yuu_apk.verify(path, digest)
         # ADB's default is to replace an installed package. -R refuses it.
-        reply = adb("install-multiple", "-R", *map(str, ready.files))
-        if b"Success" not in reply.splitlines() or not installed(YUU):
+        guard.touch(mode=0o600)
+        try:
+            reply = adb("install-multiple", "-R", *map(str, ready.files))
+        except subprocess.TimeoutExpired:
+            # Android can finish long after the ADB client exits. From now on
+            # the caller may check the package, never resubmit this operation.
+            return {"pending": True}
+        if b"Success" not in reply.splitlines():
             raise Refused("Android did not confirm the yuu installation.")
+        if not yuu_status().get("yuu"):
+            # A successful commit can precede package visibility. Use the
+            # same read-only confirmation path for absence and failed queries.
+            return {"pending": True}
+        guard.unlink()
         return {"yuu": True}
     except OSError:
         raise Refused("Could not verify the yuu package files.") from None
@@ -137,6 +176,57 @@ def foreground() -> str:
     if not focus:
         raise Refused("Cannot verify the foreground window.")
     return "/".join(group.decode("ascii") for group in focus.groups())
+
+
+def phone_health() -> dict[str, Any]:
+    """Only fixed, non-personal metrics. Never return dumps, PIDs or descriptions."""
+
+    def metric(*args: str) -> bytes | None:
+        try:
+            return adb("shell", *args)
+        except (Refused, subprocess.TimeoutExpired):
+            return None
+
+    try:
+        in_front = foreground().partition("/")[0] == YUU
+    except (Refused, subprocess.TimeoutExpired):
+        # No focused window is normal during an activity transition.
+        in_front = None
+    exits = metric("dumpsys", "activity", "exit-info", YUU)
+    reasons = {
+        1: "self",
+        2: "signal",
+        3: "low_memory",
+        4: "crash",
+        5: "native_crash",
+        6: "anr",
+        7: "initialization_failed",
+        10: "user_requested",
+    }
+    recent = re.findall(
+        rb"(?m)^[ \t]*process=" + re.escape(YUU.encode()) + rb" reason=(\d{1,2}) ",
+        exits or b"",
+    )
+    memory = metric("cat", "/proc/meminfo")
+    available = re.search(rb"(?m)^MemAvailable:\s+(\d{1,10}) kB$", memory or b"")
+    # Some release builds restrict access to pressure stall information.
+    # Report missing data explicitly. Absence does not mean zero pressure.
+    resources = ("cpu", "io", "memory")
+    raw = metric("cat", *(f"/proc/pressure/{key}" for key in resources))
+    values = re.findall(rb"(?m)^some avg10=(\d{1,3}\.\d{2}) ", raw or b"")
+    pressure = None
+    if len(values) == len(resources) and all(float(v) <= 100 for v in values):
+        pressure = dict(zip(resources, map(float, values)))
+    return {
+        "yuu_foreground": in_front,
+        "yuu_recent_exits": (
+            [reasons.get(int(n), "other") for n in recent[:3]]
+            if exits is not None
+            else None
+        ),
+        "available_mib": int(available[1]) // 1024 if available else None,
+        "pressure_10s_pct": pressure,
+    }
 
 
 def hierarchy() -> ET.Element:
@@ -220,7 +310,15 @@ def launch(action: str) -> dict[str, str]:
     result = adb("shell", "am", "start", "-W", *intent)
     if b"Status: ok" not in result:
         raise Refused("Android did not confirm the launch.")
-    return {"requested": action, "foreground": foreground().split("/")[0]}
+    try:
+        focused = foreground().partition("/")[0]
+    except (Refused, subprocess.TimeoutExpired):
+        if action != "yuu":
+            raise
+        # Acknowledged, but the window may still be transitioning. Never
+        # infer success or relaunch the activity from an uncertain result.
+        focused = "unknown"
+    return {"requested": action, "foreground": focused}
 
 
 def initial_setup(request: list[Any]) -> Any:
@@ -287,6 +385,10 @@ def dispatch(request: Any) -> Any:
         raise Refused("Private mode. Only the operator can resume control.")
     if SETUP.is_socket():
         return initial_setup(request)
+    if request == ["health"]:
+        return phone_health()
+    if request == ["yuu-status"]:
+        return yuu_status()
     if request == ["yuu-apk"]:
         return install_yuu_apk()
     if request == ["status"]:
