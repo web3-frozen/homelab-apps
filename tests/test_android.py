@@ -30,7 +30,8 @@ def control(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT))
     import control
 
-    monkeypatch.setattr(control, "STATE", tmp_path)
+    monkeypatch.setattr(control, "STATE", tmp_path / "state")
+    control.STATE.mkdir()
     monkeypatch.setattr(control, "WEB", tmp_path / "web")
     control.WEB.mkdir()
     monkeypatch.setattr(control, "SETUP", tmp_path / "s")
@@ -538,8 +539,9 @@ def test_operator_login_excludes_other_sessions_and_resume(control):
     assert not (control.STATE / "private").exists()
 
 
+@pytest.mark.parametrize("timeout", [False, True])
 def test_health_only_returns_bounded_metrics_and_exact_main_process(
-    control, monkeypatch
+    control, monkeypatch, timeout
 ):
     exits = b"""ApplicationExitInfo #0:
         process=com.yuurewards.app:secondary reason=1 (EXIT_SELF)
@@ -573,7 +575,9 @@ def test_health_only_returns_bounded_metrics_and_exact_main_process(
         b"mCurrentFocus=Window{u u0 other.private/.Account}",
         b"",
         b"",
-        control.Refused("restricted"),
+        subprocess.TimeoutExpired("cat", 20)
+        if timeout
+        else control.Refused("restricted"),
     ]
     assert control.dispatch(["health"]) == {
         "yuu_foreground": False,
@@ -836,6 +840,37 @@ def test_slow_package_check_handles_only_transient_read_failures(monkeypatch):
     assert connect.await_count == 3
 
 
+@pytest.mark.parametrize("eof", [b"", b'{"result":{"yuu":tr'])
+def test_short_read_only_checks_retry_without_ever_replaying_install(monkeypatch, eof):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    read = AsyncMock(
+        side_effect=[
+            b'{"result":{"pending":true}}\n',
+            eof,
+            b'{"result":{"yuu":true}}\n',
+            eof,
+        ]
+    )
+    writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+    connect = AsyncMock(return_value=(Mock(readline=read), writer))
+    monkeypatch.setattr(client, "identity_context", Mock())
+    monkeypatch.setattr(client.asyncio, "open_connection", connect)
+    monkeypatch.setattr(client.asyncio, "sleep", AsyncMock())
+    assert asyncio.run(client.install_yuu_apk()) == {"yuu": True}
+    assert writer.write.call_args_list == [
+        call(b'["yuu-apk"]\n'),
+        call(b'["yuu-status"]\n'),
+        call(b'["yuu-status"]\n'),
+    ]
+    with pytest.raises(client.ToolError, match="Incomplete Android response"):
+        asyncio.run(client.install_yuu_apk())
+    assert connect.await_count == 4
+    assert writer.wait_closed.await_count == 4
+
+
 def test_package_confirmation_expires_without_a_second_install(monkeypatch):
     pytest.importorskip("mcp")
     monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
@@ -984,6 +1019,12 @@ def test_pinned_split_install(control, monkeypatch, tmp_path, failure):
         adb.side_effect = [b"", subprocess.TimeoutExpired("install-multiple", 45)]
         assert control.dispatch(["yuu-apk"]) == {"pending": True}
         assert control.download is None
+        # A concurrent download poll has no memory of the first caller's
+        # timeout. The guard is shared by the bridge and operator process.
+        assert (control.STATE / "yuu-installing").is_file()
+        adb.side_effect = [b""]
+        assert control.dispatch(["yuu-apk"]) == {"pending": True}
+        assert control.download is None
         adb.side_effect = [
             subprocess.TimeoutExpired("pm", 20),
             b"",
@@ -992,6 +1033,8 @@ def test_pinned_split_install(control, monkeypatch, tmp_path, failure):
         assert control.dispatch(["yuu-status"]) == {"pending": True}
         assert control.dispatch(["yuu-status"]) == {"yuu": False}
         assert control.dispatch(["yuu-status"]) == {"yuu": True}
+        adb.side_effect = [b"package:com.yuurewards.app\n"]
+        assert control.dispatch(["yuu-apk"]) == {"yuu": True}
         assert sum(c.args[0] == "install-multiple" for c in adb.call_args_list) == 1
     elif failure:
         with pytest.raises(control.Refused, match="verify"):
@@ -999,12 +1042,31 @@ def test_pinned_split_install(control, monkeypatch, tmp_path, failure):
         assert not any(c.args[0] == "install-multiple" for c in adb.call_args_list)
     else:
         assert control.dispatch(["yuu-apk"]) == {"yuu": True}
+        assert not (control.STATE / "yuu-installing").exists()
         assert adb.call_args_list[-2].args == (
             "install-multiple",
             "-R",
             *map(str, task.files),
         )
     assert not list(tmp_path.glob("yuu-*"))
+
+
+def test_install_guard_survives_a_restart_and_expires(control, monkeypatch):
+    guard = control.STATE / "yuu-installing"
+    guard.touch()
+    start = guard.stat().st_mtime
+    clock = Mock(return_value=start + 419)
+    monkeypatch.setattr(control, "time", Mock(time=clock))
+    adb = Mock(side_effect=[b"", b"", b"x86_64,arm64-v8a\n"])
+    monkeypatch.setattr(control, "adb", adb)
+    fetch = Mock()
+    monkeypatch.setattr(control.yuu_apk, "Download", fetch)
+    assert control.dispatch(["yuu-apk"]) == {"pending": True}
+    fetch.assert_not_called()
+    clock.return_value = start + 420
+    assert control.dispatch(["yuu-apk"]) == {"downloading": True}
+    fetch.assert_called_once_with()
+    assert all(c.args[0] != "install-multiple" for c in adb.call_args_list)
 
 
 def test_restart_removes_only_stale_download_directories(control, tmp_path):

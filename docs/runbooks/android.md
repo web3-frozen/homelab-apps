@@ -33,9 +33,11 @@ already received the install request it may still complete. Reconnect and
 check the result before pressing the button again. If ADB times out, the
 button changes to **檢查 yuu 安裝狀態**. This only checks the installed
 package. The agent also switches to read-only checks for up to five minutes
-when the bridge reports an uncertain result. After a lost response, check
-status first. Only reload the page to retry if the package is still absent
-after Android has finished processing the request. On a provisioned phone
+when the bridge reports an uncertain result. A seven-minute guard on the
+phone volume prevents overlapping installs from other clients after an
+unconfirmed attempt. After a lost response, check status first. Only reload
+the page to retry if the guard expired, Android finished processing the
+request and the app is still absent. On a provisioned phone
 outside private mode, the agent can instead call `install_yuu_apk` or run
 
 ```bash

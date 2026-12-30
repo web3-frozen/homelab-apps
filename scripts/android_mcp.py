@@ -90,7 +90,10 @@ async def apk_request(*, check_only: bool = False) -> Any:
             async with asyncio.timeout(25 if check_only else 100):
                 writer.write(b'["yuu-status"]\n' if check_only else b'["yuu-apk"]\n')
                 await writer.drain()
-                return decode_result(await reader.readline())
+                line = await reader.readline()
+                if check_only and not line.endswith(b"\n"):
+                    raise StatusUnavailable("Lost the read-only status response.")
+                return decode_result(line)
         finally:
             writer.close()
             await writer.wait_closed()

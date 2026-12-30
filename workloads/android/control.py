@@ -33,6 +33,8 @@ TLS = Path("/tls")
 CLIENT = Path("/control/client.crt")
 SETUP = Path("/setup/phone.sock")
 KEYS = {"home", "back", "enter", "wake", "delete"}
+# Cover the 45s install, 20s package lookup and 5 min of client confirmation.
+INSTALL_GUARD_SECONDS = 420
 download: yuu_apk.Download | None = None
 
 
@@ -109,6 +111,23 @@ def install_yuu_apk() -> dict[str, bool]:
     # Called only under the device lock after private and setup checks, or by
     # the current authenticated browser operator. There are no caller inputs.
     global download
+    # Both sidecars hold the same session lock. Record the attempt on the PVC
+    # before ADB runs so even a restart or a different caller cannot replay a
+    # commit while the guest may still be completing it.
+    guard = STATE / "yuu-installing"
+    try:
+        guarded = time.time() - guard.stat().st_mtime < INSTALL_GUARD_SECONDS
+    except FileNotFoundError:
+        guarded = False
+    except OSError:
+        raise Refused("Could not check the last yuu install.") from None
+    if guarded:
+        if download and not download.worker.is_alive():
+            download.directory.cleanup()
+            download = None
+        if yuu_status().get("yuu"):
+            return {"yuu": True}
+        return {"pending": True}
     if download and download.worker.is_alive():
         return {"downloading": True}
     if installed(YUU):
@@ -129,6 +148,7 @@ def install_yuu_apk() -> dict[str, bool]:
         for path, (_, _, digest) in zip(ready.files, yuu_apk.PARTS):
             yuu_apk.verify(path, digest)
         # ADB's default is to replace an installed package. -R refuses it.
+        guard.touch(mode=0o600)
         try:
             reply = adb("install-multiple", "-R", *map(str, ready.files))
             confirmed = b"Success" in reply.splitlines() and installed(YUU)
@@ -138,6 +158,7 @@ def install_yuu_apk() -> dict[str, bool]:
             return {"pending": True}
         if not confirmed:
             raise Refused("Android did not confirm the yuu installation.")
+        guard.unlink()
         return {"yuu": True}
     except OSError:
         raise Refused("Could not verify the yuu package files.") from None
@@ -178,7 +199,7 @@ def phone_health() -> dict[str, Any]:
     resources = ("cpu", "io", "memory")
     try:
         raw = adb("shell", "cat", *(f"/proc/pressure/{key}" for key in resources))
-    except Refused:
+    except (Refused, subprocess.TimeoutExpired):
         raw = b""
     values = re.findall(rb"(?m)^some avg10=(\d{1,3}\.\d{2}) ", raw)
     pressure = None
