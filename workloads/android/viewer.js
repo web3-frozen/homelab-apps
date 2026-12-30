@@ -15,6 +15,7 @@ let busy = false;
 let deviceDeadline = 0;
 let finished = false;
 let installGeneration = 0;
+let checkOnly = false;
 
 function conceal(message, videoEnded = false) {
   touch = undefined;
@@ -50,25 +51,32 @@ function request(path, args, signal) {
   });
 }
 
+function offerPackageCheck() {
+  checkOnly = true;
+  byId("install").textContent = "檢查 yuu 安裝狀態";
+}
+
 async function action(...args) {
   if (busy || finished) return false;
   busy = true;
   const generation = installGeneration;
+  const packageAction = args[0] === "yuu-apk" || args[0] === "yuu-status";
   let checkScheduled = false;
   try {
-    if (args[0] === "yuu-apk") {
+    if (packageAction) {
       byId("install").disabled = true;
-      notice.textContent = "正在下載和驗證 yuu，請保持此頁開啟。";
+      notice.textContent = checkOnly ? "正在檢查安裝狀態。" : "正在下載和驗證 yuu，請保持此頁開啟。";
     }
     // Two package checks (20s each) and one install (45s) can share a request.
     const timeout = ["yuu-apk", "yuu"].includes(args[0]) ? 100000 : 55000;
-    if (args[0] === "yuu-apk" || args[0] === "yuu") {
+    if (packageAction || args[0] === "yuu") {
       deviceDeadline = performance.now() + timeout;
     }
     const response = await request("/action", args, AbortSignal.timeout(timeout));
     if (!response.ok) {
-      notice.textContent = args[0] === "yuu-apk"
-        ? "無法確認安裝，請先檢查應用程式清單。"
+      if (packageAction) offerPackageCheck();
+      notice.textContent = packageAction
+        ? "無法確認安裝，請稍後檢查安裝狀態。"
         : args[0] === "yuu"
         ? "未能開啟 yuu，請先確認安裝完成。"
         : "操作未獲確認。請先核對畫面，如已逾時請在 T3 重新執行登入指令。";
@@ -87,9 +95,16 @@ async function action(...args) {
       byId("package").hidden = result.yuu;
       notice.textContent = result.yuu
         ? "已偵測到 yuu。可開啟 App 或返回主畫面。"
+        : checkOnly
+        ? "Android 尚未確認安裝。請稍後按「檢查 yuu 安裝狀態」。"
         : "直接安裝使用 Aptoide 的發行商簽署版本，毋須登入 Google。";
-    } else if (args[0] === "yuu-apk") {
-      if (result.downloading === true) {
+    } else if (packageAction) {
+      if (result.pending === true || result.yuu === false) {
+        offerPackageCheck();
+        notice.textContent = "Android 尚未確認安裝，可能仍在處理。請稍後按「檢查 yuu 安裝狀態」。";
+        return false;
+      }
+      if (args[0] === "yuu-apk" && result.downloading === true) {
         // Only a confirmed download in progress can schedule the next
         // request. Never retry a lost installation response or a hidden tab.
         const check = () => {
@@ -106,18 +121,22 @@ async function action(...args) {
       if (result.yuu !== true) throw new Error("Missing package confirmation");
       byId("package").hidden = true;
       notice.textContent = "yuu 已安裝，可以按「開啟 yuu」。";
+    } else if (args[0] === "yuu" && result.ok !== true) {
+      notice.textContent = "Android 已收到開啟要求，但 yuu 沒有在前景。請檢查手機畫面。";
+      return false;
     } else {
       notice.textContent = "已連接。請在手機畫面上直接操作。";
     }
     return true;
   } catch {
     // The operation may have reached Android. Never replay a tap or handoff.
+    if (packageAction) offerPackageCheck();
     notice.textContent = "未收到確認，請勿重複提交。請核對手機畫面和 T3 的狀態。";
     return false;
   } finally {
     busy = false;
     deviceDeadline = 0;
-    if (args[0] === "yuu-apk" && !checkScheduled && generation === installGeneration) {
+    if (packageAction && !checkScheduled && generation === installGeneration) {
       byId("install").disabled = false;
     }
   }
@@ -272,7 +291,7 @@ for (const button of document.querySelectorAll("[data-action]")) {
   button.onclick = () => action(button.dataset.action);
 }
 byId("close").onclick = () => action("close");
-byId("install").onclick = () => action("yuu-apk");
+byId("install").onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
 byId("resume").onclick = () => {
   byId("resume").hidden = true;
   byId("confirm").hidden = false;

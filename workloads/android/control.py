@@ -97,6 +97,14 @@ def installed(package: str) -> bool:
     return f"package:{package}".encode() in output.splitlines()
 
 
+def yuu_status() -> dict[str, bool]:
+    try:
+        return {"yuu": installed(YUU)}
+    except subprocess.TimeoutExpired:
+        # A busy package manager cannot tell us whether the app is present.
+        return {"pending": True}
+
+
 def install_yuu_apk() -> dict[str, bool]:
     # Called only under the device lock after private and setup checks, or by
     # the current authenticated browser operator. There are no caller inputs.
@@ -121,8 +129,14 @@ def install_yuu_apk() -> dict[str, bool]:
         for path, (_, _, digest) in zip(ready.files, yuu_apk.PARTS):
             yuu_apk.verify(path, digest)
         # ADB's default is to replace an installed package. -R refuses it.
-        reply = adb("install-multiple", "-R", *map(str, ready.files))
-        if b"Success" not in reply.splitlines() or not installed(YUU):
+        try:
+            reply = adb("install-multiple", "-R", *map(str, ready.files))
+            confirmed = b"Success" in reply.splitlines() and installed(YUU)
+        except subprocess.TimeoutExpired:
+            # Android can finish long after the ADB client exits. From now on
+            # the caller may check the package, never resubmit this operation.
+            return {"pending": True}
+        if not confirmed:
             raise Refused("Android did not confirm the yuu installation.")
         return {"yuu": True}
     except OSError:
@@ -137,6 +151,45 @@ def foreground() -> str:
     if not focus:
         raise Refused("Cannot verify the foreground window.")
     return "/".join(group.decode("ascii") for group in focus.groups())
+
+
+def phone_health() -> dict[str, Any]:
+    """Only fixed, non-personal metrics. Never return dumps, PIDs or descriptions."""
+    focus = foreground().partition("/")[0]
+    exits = adb("shell", "dumpsys", "activity", "exit-info", YUU)
+    reasons = {
+        1: "self",
+        2: "signal",
+        3: "low_memory",
+        4: "crash",
+        5: "native_crash",
+        6: "anr",
+        7: "initialization_failed",
+        10: "user_requested",
+    }
+    recent = re.findall(
+        rb"(?m)^[ \t]*process=" + re.escape(YUU.encode()) + rb" reason=(\d{1,2}) ",
+        exits,
+    )
+    memory = adb("shell", "cat", "/proc/meminfo")
+    available = re.search(rb"(?m)^MemAvailable:\s+(\d{1,10}) kB$", memory)
+    # Some release builds restrict access to pressure stall information.
+    # Report missing data explicitly. Absence does not mean zero pressure.
+    resources = ("cpu", "io", "memory")
+    try:
+        raw = adb("shell", "cat", *(f"/proc/pressure/{key}" for key in resources))
+    except Refused:
+        raw = b""
+    values = re.findall(rb"(?m)^some avg10=(\d{1,3}\.\d{2}) ", raw)
+    pressure = None
+    if len(values) == len(resources) and all(float(v) <= 100 for v in values):
+        pressure = dict(zip(resources, map(float, values)))
+    return {
+        "yuu_foreground": focus == YUU,
+        "yuu_recent_exits": [reasons.get(int(n), "other") for n in recent[:3]],
+        "available_mib": int(available[1]) // 1024 if available else None,
+        "pressure_10s_pct": pressure,
+    }
 
 
 def hierarchy() -> ET.Element:
@@ -287,6 +340,10 @@ def dispatch(request: Any) -> Any:
         raise Refused("Private mode. Only the operator can resume control.")
     if SETUP.is_socket():
         return initial_setup(request)
+    if request == ["health"]:
+        return phone_health()
+    if request == ["yuu-status"]:
+        return yuu_status()
     if request == ["yuu-apk"]:
         return install_yuu_apk()
     if request == ["status"]:

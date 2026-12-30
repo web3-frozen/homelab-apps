@@ -30,7 +30,12 @@ The private operator page has an **安裝 yuu 4.40.1 APK** button. Keep the
 tab visible until Android confirms installation. A normal video timeout does
 not interrupt installation. Hiding the tab stops further requests. If Android
 already received the install request it may still complete. Reconnect and
-check the result before pressing the button again. On a provisioned phone
+check the result before pressing the button again. If ADB times out, the
+button changes to **檢查 yuu 安裝狀態**. This only checks the installed
+package. The agent also switches to read-only checks for up to five minutes
+when the bridge reports an uncertain result. After a lost response, check
+status first. Only reload the page to retry if the package is still absent
+after Android has finished processing the request. On a provisioned phone
 outside private mode, the agent can instead call `install_yuu_apk` or run
 
 ```bash
@@ -162,7 +167,7 @@ of sensitive screens or account data with the agent.
 
 ## Agent use in T3
 
-The project-scoped `android` stdio MCP uses `status`, `open_yuu` (default
+The project-scoped `android` stdio MCP uses `status`, `health`, `open_yuu` (default
 `store`), `elements`, `screenshot`, `tap`, `swipe`, `key`, `type_text`,
 `prepare_yuu_install` and `install_yuu_apk`. The Play handoff
 checks for the exact package. If absent, it pauses control and
@@ -226,6 +231,25 @@ phone="$HOME/.local/share/t3-android"
   extended resource for this namespace. Do not grant the emulator privileged mode.
 
 ## Diagnose and stop
+
+The first boot and a fresh ARM64 app installation can leave Android busy
+even after the Play package becomes available. Check `status` before launching.
+An Android acknowledgement alone does not confirm yuu has opened. Check
+`foreground` for `com.yuurewards.app` and give the phone time to settle if it
+returned to the launcher. Avoid repeating a command whose response was lost.
+
+Outside private mode, use MCP `health` or run this in the T3 terminal.
+
+```bash
+phone="$HOME/.local/share/t3-android"
+"$phone/venv/bin/python" -I "$phone/android_mcp.py" health
+```
+
+The report contains a yuu foreground flag, up to three recent main-process
+exit categories, available guest RAM in MiB and the guest's 10-second CPU,
+I/O and memory pressure percentages. A missing metric is reported as
+`null`. Exit records can predate the current launch. This check returns no
+window titles, other app names, raw Android reports or screen content.
 
 The offline integration tests use synthetic profiles, frames and temporary
 TLS certificates. With Playwright and its Firefox binary already installed,

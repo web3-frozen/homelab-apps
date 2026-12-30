@@ -601,6 +601,17 @@ def test_only_authenticated_owner_can_request_fixed_yuu_install(view, monkeypatc
         view.session.action(owner, TAB, ["yuu-apk", "url"])
     install.assert_not_called()
     assert view.session.action(owner, TAB, ["yuu-apk"]) == {"yuu": True}
+    with pytest.raises(view.Denied):
+        view.session.action("other", TAB, ["yuu-status"])
+    status = Mock(return_value=True)
+    monkeypatch.setattr(view.phone, "installed", status)
+    assert view.session.action(owner, TAB, ["yuu-status"]) == {"yuu": True}
+    status.assert_called_once_with(view.phone.YUU)
+    launch = Mock(return_value={"foreground": "com.google.android.apps.nexuslauncher"})
+    monkeypatch.setattr(view.phone, "launch", launch)
+    assert view.session.action(owner, TAB, ["yuu"]) == {"ok": False}
+    launch.return_value = {"foreground": view.phone.YUU}
+    assert view.session.action(owner, TAB, ["yuu"]) == {"ok": True}
     install.assert_called_once_with()
     assert view.phone.dispatch(["status"]) == {"private": True}
 

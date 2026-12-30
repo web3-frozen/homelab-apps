@@ -57,7 +57,7 @@ def command(*args: str | int) -> Any:
             context.wrap_socket(raw, server_hostname=SERVER_NAME) as conn,
         ):
             # Status can issue four ADB queries. Launch also resolves the activity.
-            conn.settimeout(100 if args in (("yuu",), ("status",)) else 70)
+            conn.settimeout(100 if args in (("yuu",), ("status",), ("health",)) else 70)
             conn.sendall(json.dumps(args).encode() + b"\n")
             with conn.makefile("rb") as reader:
                 line = reader.readline(7_000_000)
@@ -69,7 +69,11 @@ def command(*args: str | int) -> Any:
         ) from None
 
 
-async def apk_request() -> Any:
+class StatusUnavailable(ToolError):
+    """A read-only check couldn't reach the Pod during a readiness transition."""
+
+
+async def apk_request(*, check_only: bool = False) -> Any:
     # Keep connection setup and the send in this cancellable task. A detached
     # thread could finish a TLS handshake and send after MCP cancellation.
     try:
@@ -83,14 +87,18 @@ async def apk_request() -> Any:
                 limit=4096,
             )
         try:
-            async with asyncio.timeout(100):
-                writer.write(b'["yuu-apk"]\n')
+            async with asyncio.timeout(25 if check_only else 100):
+                writer.write(b'["yuu-status"]\n' if check_only else b'["yuu-apk"]\n')
                 await writer.drain()
                 return decode_result(await reader.readline())
         finally:
             writer.close()
             await writer.wait_closed()
     except (OSError, ValueError) as exc:
+        if check_only and isinstance(
+            exc, (socket.gaierror, ConnectionError, TimeoutError)
+        ):
+            raise StatusUnavailable("Phone not ready for a package check.") from None
         raise ToolError(
             f"Android connection failed ({type(exc).__name__}). Check status before retrying."
         ) from None
@@ -100,6 +108,12 @@ async def apk_request() -> Any:
 def status() -> dict[str, Any]:
     """Check first-time setup, private mode, boot completion, Google Play and yuu."""
     return command("status")
+
+
+@mcp.tool()
+def health() -> dict[str, Any]:
+    """Check guest memory, pressure and recent yuu exit reasons outside private mode."""
+    return command("health")
 
 
 @mcp.tool()
@@ -116,11 +130,33 @@ async def install_yuu_apk() -> dict[str, bool]:
         result = await apk_request()
         if result == {"yuu": True}:
             return {"yuu": True}
+        if result == {"pending": True}:
+            return await confirm_installation()
         if result != {"downloading": True} or time.monotonic() >= deadline:
             raise ToolError("Could not verify yuu installation. Check status.")
         # Only poll while the server explicitly confirms it has not yet
         # attempted installation. Never replay a failed or lost response.
         await asyncio.sleep(2)
+
+
+async def confirm_installation() -> dict[str, bool]:
+    """ADB timed out. Android can still finish. Only check, even after DNS loss."""
+    try:
+        async with asyncio.timeout(300):
+            while True:
+                await asyncio.sleep(10)
+                try:
+                    result = await apk_request(check_only=True)
+                except StatusUnavailable:
+                    continue
+                if result == {"yuu": True}:
+                    return {"yuu": True}
+                if result not in ({"yuu": False}, {"pending": True}):
+                    raise ToolError("Invalid Android package status.")
+    except TimeoutError:
+        raise ToolError(
+            "Installation unconfirmed. Check status before retrying."
+        ) from None
 
 
 @mcp.tool()
@@ -190,6 +226,7 @@ if __name__ == "__main__":
         mcp.run(transport="stdio")
     elif sys.argv[1:] in (
         ["status"],
+        ["health"],
         ["store"],
         ["install"],
         ["yuu-apk"],
@@ -220,5 +257,5 @@ if __name__ == "__main__":
             sys.exit(str(exc))
     else:
         sys.exit(
-            "Use status, store, install, yuu-apk, yuu, pause, operator, operator-check or stdio MCP."
+            "Use status, health, store, install, yuu-apk, yuu, pause, operator, operator-check or stdio MCP."
         )

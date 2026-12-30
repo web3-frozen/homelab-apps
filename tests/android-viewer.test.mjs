@@ -75,6 +75,8 @@ async function display(t, config = {}) {
     const cmd = JSON.parse(options.body);
     actions.push(cmd);
     if (cmd[0] === "yuu-apk") return config.install();
+    if (cmd[0] === "yuu-status") return config.packageStatus();
+    if (cmd[0] === "yuu" && config.openYuu) return config.openYuu();
     if (cmd[0] === "close" || cmd[0] === "resume") {
       return Response.json({ private: cmd[0] === "close" });
     }
@@ -122,11 +124,36 @@ test("skip stale frames, reuse the pixel buffer and wipe it on hide", { timeout:
 test("direct yuu install accepts no source and never retries a lost reply", { timeout: 5000 }, async (t) => {
   const { controls, actions } = await display(t, {
     install() { throw new Error("gone"); },
+    packageStatus: () => Response.json({ yuu: true }),
   });
   assert.equal(await controls.install.onclick(), false);
   assert.match(controls.status.textContent, /未收到確認/);
   assert.deepEqual(actions, [["connect"], ["yuu-apk"]]);
   assert.equal(controls.install.disabled, false);
+  assert.equal(await controls.install.onclick(), true);
+  assert.deepEqual(actions.at(-1), ["yuu-status"]);
+});
+
+test("pending package checks cannot replay installation", { timeout: 5000 }, async (t) => {
+  let installed = false;
+  const { controls, actions, polls } = await display(t, {
+    install: () => Response.json({ pending: true }),
+    packageStatus: () => Response.json({ yuu: installed }),
+  });
+  assert.equal(await controls.install.onclick(), false);
+  assert.match(controls.install.textContent, /檢查/);
+  assert.equal(await controls.install.onclick(), false);
+  installed = true;
+  assert.equal(await controls.install.onclick(), true);
+  assert.equal(controls.package.hidden, true);
+  assert.equal(polls.length, 0);
+  assert.deepEqual(actions, [["connect"], ["yuu-apk"], ["yuu-status"], ["yuu-status"]]);
+});
+
+test("a launch that lands on the launcher is not a successful yuu open", { timeout: 5000 }, async (t) => {
+  const { buttons, controls } = await display(t, { openYuu: () => Response.json({ ok: false }) });
+  assert.equal(await buttons[1].onclick(), false);
+  assert.match(controls.status.textContent, /沒有在前景/);
 });
 
 test("verified Android package confirmation hides the install control", { timeout: 5000 }, async (t) => {
