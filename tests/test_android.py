@@ -67,9 +67,24 @@ def test_rendered_phone_only_on_pve2():
     )
     phone = deployment["template"]["spec"]
     plugin = kinds["DaemonSet"]["spec"]["template"]["spec"]
+    # Keep bursty runner jobs off the active phone's worker, in either
+    # scheduling order. The standby registrar must not reserve a second node.
+    assert "podAntiAffinity" not in plugin["affinity"]
+    assert phone["affinity"]["podAntiAffinity"] == {
+        "requiredDuringSchedulingIgnoredDuringExecution": [
+            {
+                "namespaces": ["actions-runner-system"],
+                "topologyKey": "kubernetes.io/hostname",
+                "labelSelector": {
+                    "matchLabels": {"ci.homelab/isolated-runner": "true"}
+                },
+            }
+        ]
+    }
     for pod in (phone, plugin):
         assert not pod["automountServiceAccountToken"]
         assert not pod.get("hostNetwork") and not pod.get("hostPID")
+        assert not pod.get("shareProcessNamespace")
         terms = pod["affinity"]["nodeAffinity"][
             "requiredDuringSchedulingIgnoredDuringExecution"
         ]["nodeSelectorTerms"]
@@ -147,6 +162,8 @@ def test_rendered_phone_only_on_pve2():
         "sdk",
     }
     assert emulator["resources"]["limits"][KVM] == 1
+    assert emulator["resources"]["requests"]["memory"] == "3584Mi"
+    assert emulator["resources"]["limits"]["memory"] == "4Gi"
     assert "tls" not in {v["name"] for v in emulator["volumeMounts"]}
     for container in (bridge, viewer):
         assert KVM not in container["resources"]["limits"]
@@ -280,6 +297,7 @@ def test_reboot_preserves_data_and_identity(tmp_path, monkeypatch):
     run.reset_mock()
     boot.prepare(tmp_path)
     assert data.read_bytes() == b"state"
+    assert "hw.ramSize=2560" in (data.parent / "config.ini").read_text().splitlines()
     assert not (home / "initial-setup").exists()
     run.assert_called_once_with([boot.ADB, "start-server"], check=True, timeout=15)
     assert not {"-wipe-data", "-writable-system", "-no-auth"} & set(boot.ARGS)
@@ -318,6 +336,8 @@ def restarting_phone(tmp_path, monkeypatch):
     monkeypatch.setattr(boot, "PENDING", tmp_path / "initial-setup")
     monkeypatch.setattr(boot.subprocess, "run", Mock())
     monkeypatch.setattr(boot.signal, "signal", Mock())
+    monkeypatch.setattr(boot.os, "getpid", lambda: 101)
+    monkeypatch.setattr(boot.os, "kill", Mock(side_effect=ProcessLookupError))
 
     def child(pid, returncode, output):
         proc = MagicMock(pid=pid, stdout=io.BytesIO(output))
@@ -329,6 +349,96 @@ def restarting_phone(tmp_path, monkeypatch):
     second = child(18, 0, b"Boot completed in 22500 ms\n")
     monkeypatch.setattr(boot.subprocess, "Popen", Mock(side_effect=[first, second]))
     return boot, avd, first, second
+
+
+@pytest.mark.parametrize("ids", [(16, 17), (12, 19)])
+def test_avoid_helper_pid_collision_before_adb(
+    tmp_path, restarting_phone, monkeypatch, ids
+):
+    boot, avd, _, normal = restarting_phone
+    lock = avd / "hardware-qemu.ini.lock"
+    original = lock.stat()
+    monkeypatch.setattr(boot.os, "getpid", lambda: 1)
+    children = [Mock(pid=pid) for pid in ids]
+    for child in children:
+        child.wait.return_value = 0
+    boot.subprocess.Popen.side_effect = [*children, normal]
+
+    def adb(*args, **kwargs):
+        # ADB can take the previous emulator's PID unless allocation has
+        # already passed it. The SDK also considers live thread IDs busy.
+        for child in children:
+            child.wait.assert_called_once_with()
+        with (
+            (avd / "multiinstance.lock").open() as kernel,
+            pytest.raises(BlockingIOError),
+        ):
+            fcntl.flock(kernel, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    boot.subprocess.run.side_effect = adb
+    boot.start_phone(tmp_path)
+    assert [c.args for c in boot.subprocess.Popen.call_args_list] == [
+        (["/usr/bin/true"],),
+        (["/usr/bin/true"],),
+        (boot.ARGS,),
+    ]
+    assert boot.os.kill.call_args_list == [call(17, 0), call(17, 0)]
+    assert lock.stat().st_ino == original.st_ino
+    assert lock.read_bytes() == b"17\x00"
+
+
+@pytest.mark.parametrize(
+    "case", ["live", "permission", "new_owner", "replaced", "failed", "limit"]
+)
+def test_never_advance_past_ambiguous_marker(
+    tmp_path, restarting_phone, monkeypatch, case
+):
+    boot, avd, _, _ = restarting_phone
+    lock = avd / "hardware-qemu.ini.lock"
+    monkeypatch.setattr(boot.os, "getpid", lambda: 1)
+    child = Mock(pid=17)
+    child.wait.return_value = 0
+    boot.subprocess.Popen.side_effect = None
+    boot.subprocess.Popen.return_value = child
+    if case == "live":
+        boot.os.kill.side_effect = [None]
+    elif case == "permission":
+        boot.os.kill.side_effect = PermissionError
+    elif case == "new_owner":
+        boot.os.kill.side_effect = [ProcessLookupError, None]
+    elif case == "replaced":
+
+        def replace_marker():
+            replacement = avd / "new"
+            replacement.write_bytes(lock.read_bytes())
+            replacement.replace(lock)
+            return 0
+
+        child.wait.side_effect = replace_marker
+    elif case == "failed":
+        child.wait.return_value = 1
+    else:
+        child.pid = 2
+    with pytest.raises(SystemExit):
+        boot.start_phone(tmp_path)
+    assert 0 <= boot.subprocess.Popen.call_count <= boot.STARTUP_PID_LIMIT
+    if case in ("live", "permission"):
+        boot.subprocess.Popen.assert_not_called()
+    assert not (avd / "config.ini").exists()
+    boot.subprocess.run.assert_not_called()
+    assert lock.read_bytes() == b"17\x00"
+
+
+def test_large_marker_does_not_trigger_pid_allocation(
+    tmp_path, restarting_phone, monkeypatch
+):
+    boot, avd, _, normal = restarting_phone
+    monkeypatch.setattr(boot.os, "getpid", lambda: 1)
+    (avd / "hardware-qemu.ini.lock").write_bytes(b"9999999999\x00")
+    boot.subprocess.Popen.side_effect = [normal]
+    boot.start_phone(tmp_path)
+    boot.subprocess.Popen.assert_called_once()
+    boot.os.kill.assert_not_called()
 
 
 def test_recycled_pid_retries_once_under_the_same_writer_lock(
@@ -365,6 +475,8 @@ def test_recycled_pid_retries_once_under_the_same_writer_lock(
         "malformed",
         "absent",
         "changed",
+        "same_pid_replaced",
+        "still_live",
         "code",
         "booted",
         "other",
@@ -390,6 +502,17 @@ def test_never_retry_an_unverified_or_interrupted_start(
             return 1
 
         first.wait.side_effect = change_owner
+    if case == "same_pid_replaced":
+
+        def replace_marker():
+            replacement = avd / "new"
+            replacement.write_bytes(lock.read_bytes())
+            replacement.replace(lock)
+            return 1
+
+        first.wait.side_effect = replace_marker
+    if case == "still_live":
+        boot.os.kill.side_effect = [None]
     if case == "code":
         first.wait.return_value = 2
     if case == "booted":
@@ -1070,6 +1193,158 @@ def test_install_handoff_checks_privacy_without_repeating_the_launch(monkeypatch
     send.side_effect = [{"yuu": True, "private": False}]
     assert client.prepare_yuu_install() == {"yuu": True, "private": False}
     send.assert_called_once_with("install")
+
+
+@pytest.mark.parametrize("reason", [socket.EAI_NONAME, socket.EAI_AGAIN])
+def test_operator_waits_for_dns_before_single_send(monkeypatch, capsys, reason):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    tls = MagicMock()
+    monkeypatch.setattr(client, "identity_context", lambda: tls)
+    raw = MagicMock()
+    connect = Mock(
+        side_effect=[socket.gaierror(reason, "private"), ConnectionRefusedError(), raw]
+    )
+    monkeypatch.setattr(client.socket, "create_connection", connect)
+    pause = Mock()
+    monkeypatch.setattr(client.time, "sleep", pause)
+    conn = tls.wrap_socket.return_value.__enter__.return_value
+    conn.makefile.return_value.__enter__.return_value.readline.return_value = (
+        b'{"result":{"private":true,"operator_requested":true}}\n'
+    )
+    assert client.command("operator") == {"private": True, "operator_requested": True}
+    assert connect.call_count == 3 and pause.call_count == 2
+    tls.wrap_socket.assert_called_once_with(
+        raw.__enter__.return_value, server_hostname=client.SERVER_NAME
+    )
+    conn.sendall.assert_called_once_with(b'["operator"]\n')
+    err = capsys.readouterr().err
+    assert "等待" in err and "private" not in err
+
+
+def test_operator_wait_is_bounded_and_never_arms_after_timeout(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    tls = MagicMock()
+    monkeypatch.setattr(client, "identity_context", lambda: tls)
+    connect = Mock(side_effect=socket.gaierror(socket.EAI_NONAME, "private"))
+    monkeypatch.setattr(client.socket, "create_connection", connect)
+    clock = [0.0]
+    monkeypatch.setattr(client.time, "monotonic", lambda: clock[0])
+
+    def advance(delay):
+        assert 0 < delay <= 10
+        clock[0] += delay
+        assert clock[0] <= 300
+
+    monkeypatch.setattr(client.time, "sleep", advance)
+    with pytest.raises(client.ToolError, match="尚未.*就緒"):
+        client.command("operator")
+    assert clock[0] == 300 and connect.call_count <= 61
+    tls.wrap_socket.assert_not_called()
+
+
+def test_operator_abandons_a_blocked_lookup_and_closes_late_socket(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    tls = MagicMock()
+    monkeypatch.setattr(client, "identity_context", lambda: tls)
+    monkeypatch.setattr(client, "OPERATOR_WAIT", 0.1)
+    blocked = threading.Event()
+    release = threading.Event()
+    closed = threading.Event()
+    raw = Mock()
+    raw.close.side_effect = closed.set
+
+    def dial(*args, **kwargs):
+        blocked.set()
+        assert release.wait(2)
+        return raw
+
+    monkeypatch.setattr(client.socket, "create_connection", dial)
+    try:
+        with pytest.raises(client.ToolError, match="未送出"):
+            client.command("operator")
+        assert blocked.is_set()
+    finally:
+        release.set()
+    assert closed.wait(2)
+    tls.wrap_socket.assert_not_called()
+
+
+def test_operator_tls_uses_remaining_budget_and_never_sends_after_expiry(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    tls = MagicMock()
+    monkeypatch.setattr(client, "identity_context", lambda: tls)
+    clock = [0.0]
+    monkeypatch.setattr(client.time, "monotonic", lambda: clock[0])
+    raw = MagicMock()
+
+    def dial(*args, **kwargs):
+        clock[0] = 299.0
+        return raw
+
+    def handshake(sock, **kwargs):
+        clock[0] = 300.0
+        return conn
+
+    conn = MagicMock()
+    monkeypatch.setattr(client.socket, "create_connection", dial)
+    tls.wrap_socket.side_effect = handshake
+    with pytest.raises(client.ToolError, match="未送出"):
+        client.command("operator")
+    raw.settimeout.assert_called_once_with(1.0)
+    conn.__enter__.return_value.sendall.assert_not_called()
+    conn.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["operator-check", "pause", "status", "tap"])
+def test_endpoint_loss_only_waits_for_operator(monkeypatch, action):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    monkeypatch.setattr(client, "identity_context", MagicMock())
+    connect = Mock(side_effect=socket.gaierror(socket.EAI_NONAME, "private"))
+    monkeypatch.setattr(client.socket, "create_connection", connect)
+    with pytest.raises(client.ToolError, match="DNS") as err:
+        client.command(action)
+    assert "private" not in str(err.value)
+    connect.assert_called_once()
+
+
+def test_operator_does_not_retry_tls_or_lost_reply(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    tls = MagicMock()
+    monkeypatch.setattr(client, "identity_context", lambda: tls)
+    connect = MagicMock()
+    monkeypatch.setattr(client.socket, "create_connection", connect)
+    tls.wrap_socket.side_effect = ssl.SSLCertVerificationError()
+    with pytest.raises(client.ToolError, match="SSLCertVerificationError"):
+        client.command("operator")
+    connect.assert_called_once()
+    connect.reset_mock()
+    tls.wrap_socket.side_effect = None
+    conn = tls.wrap_socket.return_value.__enter__.return_value
+    conn.makefile.return_value.__enter__.return_value.readline.side_effect = (
+        TimeoutError()
+    )
+    with pytest.raises(client.ToolError, match="TimeoutError"):
+        client.command("operator")
+    connect.assert_called_once()
+    conn.sendall.assert_called_once()
 
 
 def test_client_budget_covers_package_queries_and_launch(monkeypatch):

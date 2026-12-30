@@ -39,6 +39,15 @@ spec:
                     operator: DoesNotExist
                   - key: node-role.kubernetes.io/etcd
                     operator: DoesNotExist
+        # A runner can grow by several GiB while the VM balloons down to its
+        # floor. Reserve only the active phone's node, never both KVM hosts.
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - namespaces: [actions-runner-system]
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  ci.homelab/isolated-runner: "true"
       securityContext:
         runAsNonRoot: true
         runAsUser: 1300
@@ -115,7 +124,7 @@ spec:
               devices.homelab.local/kvm: 1
             limits:
               cpu: "3"
-              memory: 5Gi
+              memory: 4Gi
               ephemeral-storage: 3Gi
               devices.homelab.local/kvm: 1
           startupProbe:
