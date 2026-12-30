@@ -136,6 +136,7 @@ def launch(proc: subprocess.Popen[bytes], mode: str) -> float:
             report(mode, "welcome", welcome, "nodes", len(nodes))
         except TRANSIENT:
             report(mode, "ui-unavailable")
+    require(proc.poll() is None and focus() == "yuu")
     return confirmed
 
 
@@ -239,6 +240,8 @@ def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
             reader.join(4)
             report("frames", frames.count)
             require(not reader.is_alive())
+        # A later reconnect cannot prove the first capture overlapped yuu.
+        require(confirmed < frames.ended)
         verify_stream(
             confirmed,
             frames.last_started,

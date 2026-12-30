@@ -272,7 +272,9 @@ def test_temporary_kvm_check_uses_only_a_disposable_phone():
         assert not set(context["capabilities"].get("add", ())) - {"SETGID", "SETUID"}
 
 
-@pytest.mark.parametrize("event", ["ok", "existing", "anr", "offline", "prompt"])
+@pytest.mark.parametrize(
+    "event", ["ok", "existing", "anr", "offline", "prompt", "lost"]
+)
 def test_kvm_check_only_runs_on_the_new_install(event, monkeypatch, tmp_path, capsys):
     monkeypatch.syspath_prepend(str(ROOT))
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
@@ -302,10 +304,13 @@ def test_kvm_check_only_runs_on_the_new_install(event, monkeypatch, tmp_path, ca
             ]
         ),
     )
-    foreground = "yuu" if event == "ok" else event
+    foreground = "yuu" if event in ("ok", "lost") else event
     if event == "prompt":
         phone.launch.return_value = {"foreground": "unknown"}
-    monkeypatch.setattr(lab, "focus", Mock(side_effect=["home"] + [foreground] * 6))
+    after_ui = "home" if event == "lost" else foreground
+    monkeypatch.setattr(
+        lab, "focus", Mock(side_effect=["home"] + [foreground] * 6 + [after_ui])
+    )
     if event == "offline":
         check.side_effect = TimeoutError()
     if event == "ok":
@@ -319,7 +324,7 @@ def test_kvm_check_only_runs_on_the_new_install(event, monkeypatch, tmp_path, ca
         with pytest.raises((RuntimeError, TimeoutError)):
             lab.exercise(proc, (tmp_path / "fake.apk",))
         lab.streaming_launch.assert_not_called()
-        if event in {"anr", "prompt"}:
+        if event in {"anr", "prompt", "lost"}:
             phone.launch.assert_called_once_with("yuu")
             assert phone.adb.call_count == 1
         else:
@@ -362,7 +367,7 @@ def test_kvm_check_resets_focus_after_prompt(monkeypatch, tmp_path):
         lab.phone, "launch", Mock(return_value={"foreground": lab.phone.YUU})
     )
     monkeypatch.setattr(
-        lab, "focus", Mock(side_effect=["home", "yuu", "prompt"] + ["yuu"] * 4)
+        lab, "focus", Mock(side_effect=["home", "yuu", "prompt"] + ["yuu"] * 5)
     )
     assert lab.launch(proc, "stream") == 20.0
     proc.poll.return_value = -11
@@ -455,8 +460,9 @@ def test_kvm_check_waits_for_reconnected_capture_exit(monkeypatch, tmp_path, tai
     lab.launch.assert_not_called()
 
 
+@pytest.mark.parametrize("focus_time", [10, 130])
 def test_kvm_check_static_first_display_still_needs_fresh_capture(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, focus_time
 ):
     monkeypatch.syspath_prepend(str(ROOT))
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
@@ -471,7 +477,7 @@ def test_kvm_check_static_first_display_still_needs_fresh_capture(
     monkeypatch.setattr(lab, "time", clock)
     monkeypatch.setattr(lab, "report", Mock())
     monkeypatch.setattr(lab, "focus", Mock(return_value="yuu"))
-    monkeypatch.setattr(lab, "launch", Mock(return_value=10))
+    monkeypatch.setattr(lab, "launch", Mock(return_value=focus_time))
     monkeypatch.setattr(lab.viewer, "FRAME", 3)
     captures = [MagicMock(), MagicMock()]
     for capture in captures:
@@ -480,6 +486,11 @@ def test_kvm_check_static_first_display_still_needs_fresh_capture(
         capture.wait.return_value = 124
         capture.stdout = io.BytesIO(lab.viewer.HEADER + b"abc")
     monkeypatch.setattr(lab.subprocess, "Popen", Mock(side_effect=captures))
+    if focus_time == 130:
+        with pytest.raises(RuntimeError):
+            lab.streaming_launch(proc)
+        lab.subprocess.Popen.assert_called_once()
+        return
     lab.streaming_launch(proc)
     lab.launch.assert_called_once_with(proc, "stream")
     for capture in captures:
