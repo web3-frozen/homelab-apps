@@ -164,12 +164,23 @@ class Frames:
 
 
 def verify_stream(
-    focused: float, last_started: float, code: int, elapsed: float, *, clean_eof: bool
+    focused: float,
+    last_started: float,
+    code: int,
+    elapsed: float,
+    *,
+    clean_eof: bool,
+    reconnect: bool = True,
 ) -> None:
     require(code == viewer.CAPTURE_EXPIRED and elapsed >= viewer.CAPTURE_SECONDS)
     require(clean_eof)
     report("capture-expired")
     if last_started <= focused:
+        if not reconnect:
+            # A static screen can leave a single header read spanning the
+            # transition. Defer the proof to the mandatory fresh capture.
+            report("frame-timing-unconfirmed")
+            return
         report("no-frame-after-focus")
         raise RuntimeError
     report("frame-after-focus")
@@ -234,6 +245,7 @@ def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
             code,
             frames.ended - started,
             clean_eof=frames.clean_eof,
+            reconnect=reconnect,
         )
         require(proc.poll() is None and focus() == "yuu")
 

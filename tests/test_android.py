@@ -455,6 +455,40 @@ def test_kvm_check_waits_for_reconnected_capture_exit(monkeypatch, tmp_path, tai
     lab.launch.assert_not_called()
 
 
+def test_kvm_check_static_first_display_still_needs_fresh_capture(
+    monkeypatch, tmp_path
+):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    proc = Mock()
+    proc.poll.return_value = None
+    clock = Mock()
+    # First header blocks from t=2 until after focus at t=10. Only the
+    # second capture can unambiguously prove fresh output on this static UI.
+    clock.monotonic.side_effect = [1, 2, 123, 124, 125, 200, 201, 202, 323, 324, 325]
+    monkeypatch.setattr(lab, "time", clock)
+    monkeypatch.setattr(lab, "report", Mock())
+    monkeypatch.setattr(lab, "focus", Mock(return_value="yuu"))
+    monkeypatch.setattr(lab, "launch", Mock(return_value=10))
+    monkeypatch.setattr(lab.viewer, "FRAME", 3)
+    captures = [MagicMock(), MagicMock()]
+    for capture in captures:
+        capture.__enter__.return_value = capture
+        capture.poll.side_effect = [None, 124]
+        capture.wait.return_value = 124
+        capture.stdout = io.BytesIO(lab.viewer.HEADER + b"abc")
+    monkeypatch.setattr(lab.subprocess, "Popen", Mock(side_effect=captures))
+    lab.streaming_launch(proc)
+    lab.launch.assert_called_once_with(proc, "stream")
+    for capture in captures:
+        capture.wait.assert_called_once()
+    lab.report.assert_any_call("frame-timing-unconfirmed")
+    lab.report.assert_any_call("reconnect")
+    lab.report.assert_any_call("frame-after-focus")
+
+
 def test_only_control_path_is_open():
     deny, android = yaml.safe_load_all((ROOT / "network-policy.yaml").read_text())
     t3, update = yaml.safe_load_all(
