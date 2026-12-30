@@ -434,11 +434,11 @@ class Session:
 session = Session()
 
 
-def snapshot_delay(start: float, size: int) -> float:
+def snapshot_delay(sent: float, size: int) -> float:
     # Reuse the last operator activity time. A reconnect or a capture must
     # never extend the idle deadline. Keep the lower idle rate on the VM.
     with phone.locked():
-        recent_activity = start < session.idle - IDLE + 3.0
+        recent_activity = sent < session.idle - IDLE + 3.0
     interval = 1 / 6 if recent_activity else 1 / 4
     return max(interval, size / STREAM_BYTES_PER_SECOND)
 
@@ -701,6 +701,7 @@ class Viewer(BaseHTTPRequestHandler):
         # A renderer can start screenrecord but never produce its first frame.
         # Use the normal Android display API, retaining secure-window masking.
         delivered = False
+        next_write = 0.0
         while time.monotonic() < expires:
             start = time.monotonic()
             if delivered and expires - start < 0.5:
@@ -735,11 +736,17 @@ class Viewer(BaseHTTPRequestHandler):
             if time.monotonic() >= expires:
                 break
             packet = base64.b64encode(zlib.compress(rgb, 1))
+            # A slow capture can be followed by a much faster one. Pace the
+            # writes too, outside the device lock. send_event rechecks access.
+            if (wait := min(next_write, expires) - time.monotonic()) > 0:
+                time.sleep(wait)
             if not self.send_event(cookie, b"data:" + packet + b"\n\n", until=expires):
                 break
             delivered = True
-            delay = snapshot_delay(start, len(packet))
-            time.sleep(max(0.0, start + delay - time.monotonic()))
+            sent = time.monotonic()
+            delay = snapshot_delay(sent, len(packet))
+            next_write = sent + delay
+            time.sleep(max(0.0, min(start + delay, expires) - time.monotonic()))
         if delivered:
             self.send_event(cookie, b": capture-expired\n\n")
 

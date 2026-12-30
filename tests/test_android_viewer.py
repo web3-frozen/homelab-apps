@@ -1043,6 +1043,73 @@ def test_snapshot_pacing_tracks_input_without_extending_ownership(view, monkeypa
     assert (view.session.idle, view.session.expires) == after_input
 
 
+@pytest.mark.parametrize(
+    ("idle_for", "compressed", "interval", "revoke"),
+    [
+        (30, 60, 1 / 4, False),
+        (0, 60, 1 / 6, False),
+        (0, 1_500_000, 0.5, False),
+        (0, 60, 1 / 6, True),
+    ],
+)
+def test_slow_snapshot_cannot_bunch_the_next_write(
+    view, tmp_path, monkeypatch, idle_for, compressed, interval, revoke
+):
+    owner = grant(view, monkeypatch)
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.connection = Mock()
+    viewer.wfile = Mock()
+    start = now = time.monotonic()
+    view.session.idle = start + view.IDLE - idle_for
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: now
+
+    def advance(seconds):
+        nonlocal now
+        assert seconds >= 0
+        now += seconds
+
+    def sleep(seconds):
+        advance(seconds)
+        if revoke and seconds > 0:
+            with view.phone.locked():
+                view.session.action(owner, TAB, ["close"])
+
+    clock.sleep.side_effect = sleep
+    monkeypatch.setattr(view, "time", clock)
+    fixture = tmp_path / "synthetic.rgb"
+    fixture.write_bytes(struct.pack("<4I", 720, 1280, 1, 1) + bytes(view.RAW_SIZE - 16))
+    latencies = iter((0.4, 0.05))
+
+    @contextmanager
+    def capture(cookie, action):
+        assert cookie == owner and action == "screencap"
+        advance(next(latencies))
+        with fixture.open("rb") as stream:
+            proc = Mock(stdout=stream)
+            proc.wait.return_value = 0
+            yield proc
+
+    monkeypatch.setattr(viewer, "capture", capture)
+    monkeypatch.setattr(view.zlib, "compress", lambda *_: bytes(compressed))
+    arrivals = []
+
+    def write(event):
+        if event.startswith(b"data:"):
+            arrivals.append(now - start)
+
+    viewer.wfile.write.side_effect = write
+    if revoke:
+        with pytest.raises(view.Denied):
+            viewer.snapshots(owner, start + 1.02)
+        assert arrivals == pytest.approx([0.4])
+        assert view.phone.dispatch(["status"]) == {"private": True}
+        return
+    viewer.snapshots(owner, start + 1.02)
+    assert arrivals == pytest.approx([0.4, 0.4 + interval])
+    viewer.wfile.write.assert_called_with(b": capture-expired\n\n")
+
+
 def test_empty_stream_uses_owner_only_captures_until_revocation(view, monkeypatch):
     owner = grant(view, monkeypatch)
     viewer = view.Viewer.__new__(view.Viewer)
