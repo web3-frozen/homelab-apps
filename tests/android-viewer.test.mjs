@@ -74,9 +74,16 @@ async function display(t, config = {}) {
     assert.equal(path, "/action");
     const cmd = JSON.parse(options.body);
     actions.push(cmd);
+    if (cmd[0] === "ready") return config.ready?.(options.signal) ?? Response.json({ ready: true });
+    if (cmd[0] === "connect") {
+      if (actions.length > 1 && config.reconnect) return config.reconnect(options.signal);
+      return Response.json({ yuu: false });
+    }
     if (cmd[0] === "yuu-apk") return config.install();
     if (cmd[0] === "yuu-status") return config.packageStatus();
     if (cmd[0] === "yuu" && config.openYuu) return config.openYuu();
+    if (cmd[0] === "close" && config.close) return config.close();
+    if (cmd[0] === "resume" && config.resume) return config.resume();
     if (cmd[0] === "close" || cmd[0] === "resume") {
       return Response.json({ private: cmd[0] === "close" });
     }
@@ -85,14 +92,17 @@ async function display(t, config = {}) {
   t.after(() => events.pagehide?.());
   const clock = { now: () => 1 };
   runInNewContext(source, {
-    window: { addEventListener, DecompressionStream }, document, crypto, fetch,
+    window: { addEventListener, DecompressionStream, location: { reload: config.reload } },
+    document, crypto, fetch,
     Response, Blob, Uint8Array: config.bytes ?? Uint8Array, atob,
     DecompressionStream: config.decoder ?? DecompressionStream, TextDecoderStream,
     AbortController, performance: clock, clearTimeout,
     AbortSignal: { timeout(ms) { budgets.push(ms); return AbortSignal.timeout(ms); } },
     setTimeout(fn, ms) {
       if (config.watchdog && ms === 15000) return config.watchdog(fn);
-      if (ms === 2000) return polls.push(fn);
+      if (config.wait && ms === 4000) return config.wait(fn);
+      if (config.deadline && ms === 120000) return config.deadline(fn);
+      if (ms === 2000 || ms === 500) return polls.push(fn);
       return setTimeout(fn, ms);
     },
   }, { timeout: 1000 });
@@ -201,7 +211,9 @@ test("verified Android package confirmation hides the install control", { timeou
 
 test("a visible operator can finish installing across video expiry and reconnect", { timeout: 5000 }, async (t) => {
   let remaining = 1;
+  const ready = Promise.withResolvers();
   const { controls, actions, polls, endVideo, budgets, paints } = await display(t, {
+    ready: () => ready.promise,
     install: () => Response.json(remaining-- ? { downloading: true } : { yuu: true }),
   });
   await controls.install.onclick();
@@ -209,12 +221,17 @@ test("a visible operator can finish installing across video expiry and reconnect
   assert.equal(budgets.at(-1), 100000);
   endVideo();
   while (controls.cover.hidden) await setImmediate();
+  assert.match(controls.reason.textContent, /2 分鐘/);
   assert.equal(controls.install.disabled, true);
   void controls.retry.onclick();
+  polls.shift()();
+  assert.equal(polls.length, 1);
+  assert.deepEqual(actions, [["connect"], ["yuu-apk"], ["ready"]]);
+  ready.resolve(Response.json({ ready: true }));
   while (paints.length < 2) await setImmediate();
   polls.shift()();
   await setImmediate();
-  assert.deepEqual(actions, [["connect"], ["yuu-apk"], ["connect"], ["yuu-apk"]]);
+  assert.deepEqual(actions, [["connect"], ["yuu-apk"], ["ready"], ["connect"], ["yuu-apk"]]);
   assert.equal(controls.package.hidden, true);
   assert.equal(polls.length, 0);
 });
@@ -254,6 +271,157 @@ test("unexpected EOF cancels all remaining install requests", { timeout: 5000 },
   assert.deepEqual(actions, [["connect"], ["yuu-apk"]]);
   assert.equal(controls.install.disabled, false);
   assert.equal(polls.length, 0);
+});
+
+test("one reconnect waits through a reboot without replaying the last tap", { timeout: 5000 }, async (t) => {
+  const steps = [new TypeError("disconnected"), new Response(null, { status: 503 }),
+    Response.json({ ready: false }), Response.json({ ready: true })];
+  const waits = [];
+  const { controls, events, endVideo, paints, actions, paintBuffer } = await display(t, {
+    ready() {
+      const step = steps.shift();
+      if (step instanceof Error) throw step;
+      return step;
+    },
+    wait: fn => waits.push(fn),
+  });
+  const tap = { pointerId: 1, isPrimary: true, button: 0, clientX: 190, clientY: 330 };
+  events.pointerdown(tap);
+  events.pointerup(tap);
+  await setImmediate();
+  endVideo(false);
+  while (controls.cover.hidden) await setImmediate();
+  assert.match(controls.reason.textContent, /中斷/);
+  assert.ok(paintBuffer.every(value => !value));
+  assert.equal(controls.retry.hidden, false);
+  void controls.retry.onclick();
+  void controls.retry.onclick();
+  for (let i = 0; i < 3; i++) {
+    await setImmediate();
+    assert.equal(waits.length, 1);
+    assert.match(controls.reason.textContent, /等候/);
+    assert.equal(controls.retry.hidden, true);
+    assert.equal(controls.controls.hidden, true);
+    waits.shift()();
+  }
+  while (paints.length < 2) await setImmediate();
+  assert.deepEqual(actions, [["connect"], ["tap", 360, 640],
+    ["ready"], ["ready"], ["ready"], ["ready"], ["connect"]]);
+  assert.equal(controls.cover.hidden, true);
+});
+
+for (const stop of ["hide", "close", "timeout"]) {
+  test("a late ready reply cannot reconnect after " + stop, { timeout: 5000 }, async (t) => {
+    let deadline, signal;
+    const pending = Promise.withResolvers();
+    const { controls, document, events, endVideo, actions, paints } = await display(t, {
+      ready(s) { signal = s; return pending.promise; },
+      deadline(fn) { deadline = fn; },
+    });
+    endVideo(false);
+    while (controls.cover.hidden) await setImmediate();
+    const retry = controls.retry.onclick();
+    await setImmediate();
+    assert.equal(signal.aborted, false);
+    if (stop === "hide") {
+      document.hidden = true;
+      events.visibilitychange();
+      document.hidden = false;
+    } else if (stop === "close") {
+      await controls.close.onclick();
+    } else {
+      deadline();
+    }
+    assert.equal(signal.aborted, true);
+    pending.resolve(Response.json({ ready: true }));
+    await retry;
+    assert.deepEqual(actions, [["connect"], ["ready"], ...(stop === "close" ? [["close"]] : [])]);
+    assert.deepEqual(paints, [91]);
+    assert.equal(controls.cover.hidden, false);
+    assert.equal(controls.retry.hidden, stop === "close");
+    if (stop === "timeout") assert.match(controls.reason.textContent, /未能連接/);
+  });
+}
+
+test("the deadline ends the wait immediately between boot checks", { timeout: 5000 }, async (t) => {
+  let deadline;
+  const waiting = Promise.withResolvers();
+  const { controls, endVideo, actions } = await display(t, {
+    ready: () => Response.json({ ready: false }),
+    wait: fn => waiting.resolve(fn),
+    deadline(fn) { deadline = fn; },
+  });
+  endVideo(false);
+  while (controls.cover.hidden) await setImmediate();
+  const retry = controls.retry.onclick();
+  const oldTimer = await waiting.promise;
+  deadline();
+  await setImmediate();
+  assert.equal(controls.retry.hidden, false);
+  assert.match(controls.reason.textContent, /未能連接/);
+  oldTimer();
+  await retry;
+  assert.deepEqual(actions, [["connect"], ["ready"]]);
+});
+
+for (const phase of ["ready", "reconnect"]) {
+  test("denied " + phase + " explains the session without retrying", { timeout: 5000 }, async (t) => {
+    let reloads = 0;
+    const { controls, document, events, endVideo, actions } = await display(t, {
+      [phase]: () => new Response(null, { status: 403 }),
+      reload() { reloads++; },
+    });
+    endVideo(false);
+    while (controls.cover.hidden) await setImmediate();
+    await controls.retry.onclick();
+    assert.match(controls.reason.textContent, /T3/);
+    assert.equal(controls.retry.hidden, false);
+    assert.equal(reloads, 0);
+    document.hidden = true;
+    events.visibilitychange();
+    document.hidden = false;
+    assert.match(controls.retry.textContent, /重新整理/);
+    await controls.retry.onclick();
+    assert.equal(reloads, 1);
+    assert.deepEqual(actions, [["connect"], ["ready"], ...(phase === "ready" ? [] : [["connect"]])]);
+  });
+}
+
+test("close cancels a pending wake and a late reply cannot reveal the screen", { timeout: 5000 }, async (t) => {
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const { controls, endVideo, actions, paints, paintBuffer } = await display(t, {
+    reconnect(signal) { started.resolve(signal); return pending.promise; },
+  });
+  endVideo(false);
+  while (controls.cover.hidden) await setImmediate();
+  const retry = controls.retry.onclick();
+  const signal = await started.promise;
+  await controls.close.onclick();
+  pending.resolve(Response.json({ yuu: true }));
+  await setImmediate();
+  assert.equal(signal.aborted, true);
+  await retry;
+  assert.deepEqual(actions, [["connect"], ["ready"], ["connect"], ["close"]]);
+  assert.deepEqual(paints, [91]);
+  assert.ok(paintBuffer.every(value => !value));
+  assert.equal(controls.cover.hidden, false);
+  assert.equal(controls.retry.hidden, true);
+  assert.equal(controls.finish.hidden, true);
+  assert.match(controls.reason.textContent, /操作已結束/);
+});
+
+test("a lost wake response stops the reconnect without sending it twice", { timeout: 5000 }, async (t) => {
+  const { controls, endVideo, actions } = await display(t, {
+    reconnect() { throw new Error("lost reply"); },
+  });
+  endVideo(false);
+  while (controls.cover.hidden) await setImmediate();
+  await controls.retry.onclick();
+  assert.match(controls.reason.textContent, /未能連接/);
+  assert.equal(controls.retry.hidden, false);
+  assert.equal(controls.retry.disabled, false);
+  assert.deepEqual(actions, [["connect"], ["ready"], ["connect"]]);
 });
 
 test("hiding the tab after video expiry cancels all remaining install requests", { timeout: 5000 }, async (t) => {
@@ -333,4 +501,41 @@ test("ending a session never resumes control", { timeout: 5000 }, async (t) => {
   assert.deepEqual(actions, [["connect"], ["close"]]);
   assert.ok(concealed());
   assert.match(controls.badge.textContent, /已暫停/);
+});
+
+test("a confirmed handover excludes close until its reply", { timeout: 5000 }, async (t) => {
+  const reply = Promise.withResolvers();
+  const { controls, actions } = await display(t, { resume: () => reply.promise });
+  controls.resume.onclick();
+  const pending = controls.allow.onclick();
+  assert.equal(controls.close.disabled, true);
+  await controls.close.onclick();
+  assert.deepEqual(actions, [["connect"], ["resume"]]);
+  reply.resolve(new Response(null, { status: 403 }));
+  await pending;
+  assert.equal(controls.close.disabled, false);
+  await controls.close.onclick();
+  assert.deepEqual(actions, [["connect"], ["resume"], ["close"]]);
+});
+
+test("end clears live pixels immediately even when another action and close are pending", { timeout: 5000 }, async (t) => {
+  const launch = Promise.withResolvers();
+  const close = Promise.withResolvers();
+  const { buttons, controls, actions, paintBuffer, concealed } = await display(t, {
+    openYuu: () => launch.promise, close: () => close.promise,
+  });
+  const opening = buttons[1].onclick();
+  const ending = controls.close.onclick();
+  assert.ok(concealed());
+  assert.ok(paintBuffer.every(value => !value));
+  assert.equal(controls.finish.hidden, true);
+  assert.equal(controls.retry.hidden, true);
+  await controls.close.onclick();
+  close.reject(new TypeError("disconnected"));
+  await ending;
+  launch.resolve(Response.json({ ok: true }));
+  await opening;
+  assert.match(controls.reason.textContent, /未能確認/);
+  assert.doesNotMatch(controls.status.textContent, /已連接/);
+  assert.deepEqual(actions, [["connect"], ["yuu"], ["close"]]);
 });

@@ -266,10 +266,24 @@ class Session:
     def action(self, cookie: str, tab: str, args: Any) -> dict[str, bool]:
         self.check(cookie)
         require(isinstance(args, list) and args and isinstance(args[0], str))
+        if args[0] == "ready":
+            # A manual reconnect may outlast an emulator restart. Do not
+            # claim a tab, wake the device or extend either session deadline.
+            require(args == ["ready"] and tab and (not self.tab or self.tab == tab))
+            ready = (
+                not self.streaming.locked()
+                and phone.adb(
+                    "shell", "getprop", "sys.boot_completed", timeout=3
+                ).strip()
+                == b"1"
+            )
+            return {"ready": ready}
         if args == ["connect"] and not self.streaming.locked():
             self.tab = tab
         require(tab and self.tab == tab)
-        self.idle = time.monotonic() + IDLE
+        # A late wake after a reboot must not grant a fresh idle window.
+        if args != ["connect"]:
+            self.idle = time.monotonic() + IDLE
         if args == ["close"]:
             self.finish()
             return {"private": True}
@@ -305,7 +319,9 @@ class Session:
             phone.adb(
                 "shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"
             )
-            return {"yuu": phone.installed(phone.YUU)}
+            installed = phone.installed(phone.YUU)
+            self.check(cookie)
+            return {"yuu": installed}
         if args in (["store"], ["yuu"]):
             result = phone.launch(args[0])
             return {"ok": args == ["store"] or result["foreground"] == phone.YUU}

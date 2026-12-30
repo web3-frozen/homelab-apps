@@ -302,6 +302,9 @@ def test_reboot_preserves_data_and_identity(tmp_path, monkeypatch):
     run.assert_called_once_with([boot.ADB, "start-server"], check=True, timeout=15)
     assert not {"-wipe-data", "-writable-system", "-no-auth"} & set(boot.ARGS)
     assert boot.ARGS[boot.ARGS.index("-accel") + 1] == "on"
+    assert boot.ARGS[boot.ARGS.index("-gpu") + 1] == "swiftshader"
+    assert "hw.gpu.mode=swiftshader" in boot.CONFIG.splitlines()
+    assert "-Vulkan" not in boot.ARGS
     profile = home / "avd/phone.ini"
     assert "target=android-36.1" in profile.read_text()
     profile.write_text("target=android-34\n")
@@ -466,6 +469,29 @@ def test_recycled_pid_retries_once_under_the_same_writer_lock(
     output = capsys.readouterr().out
     assert "recycled" in output and "Android booted" in output
     assert "experimental feature" not in output
+
+
+def test_native_crash_reports_only_fixed_diagnostics(
+    tmp_path, restarting_phone, capsys
+):
+    boot, avd, first, _ = restarting_phone
+    first.stdout = io.BytesIO(
+        b"Boot completed in 500 ms\n"
+        b"ERROR | gfxstream: restricted payload\n"
+        b"ERROR | Vulkan: restricted payload\n"
+        b"ERROR | ADB: restricted payload\n"
+        b"PANIC | restricted payload\n"
+    )
+    first.wait.return_value = -11
+    with pytest.raises(SystemExit, match=r"status -11 \(SIGSEGV\)"):
+        boot.start_phone(tmp_path)
+    assert boot.subprocess.Popen.call_count == 1
+    assert (avd / "userdata-qemu.img").read_bytes() == b"persistent"
+    log = capsys.readouterr()
+    assert not log.err and "restricted" not in log.out
+    assert log.out.count("SDK graphics error.") == 2
+    assert log.out.count("SDK ADB error.") == 1
+    assert log.out.count("SDK error.") == 1
 
 
 @pytest.mark.parametrize(
