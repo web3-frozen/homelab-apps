@@ -177,6 +177,7 @@ class Session:
         self.flows: dict[str, tuple[int, str, str]] = {}
         self.owner = ""
         self.tab = ""
+        self.draining_tab = ""
         self.handoff: Handoff | None = None
         self.expires = self.idle = 0.0
         self.streaming = threading.Lock()
@@ -263,6 +264,7 @@ class Session:
         (phone.STATE / "private").touch(mode=0o600)
         self.owner = ""
         self.tab = ""
+        self.draining_tab = ""
         self.discard_handoff()
         self.flows.clear()
         (phone.WEB / "active").unlink(missing_ok=True)
@@ -292,11 +294,16 @@ class Session:
         if args in (["close"], ["prepare-resume"]):
             # A reload has a new tab ID. The authenticated owner can recover
             # a dead display, but cannot take over a different live tab.
-            require(not self.streaming.locked() or self.tab == tab or self.handoff)
+            require(
+                not self.streaming.locked() or tab == (self.tab or self.draining_tab)
+            )
         if args == ["close"]:
             self.finish()
             return {"private": True}
         if args == ["prepare-resume"]:
+            # Keep the draining capture's owner for close/cancel only.
+            if self.tab:
+                self.draining_tab = self.tab
             self.tab = ""  # revoke display and input, including queued frames
             (phone.WEB / "confirming").touch(mode=0o600)
             self.handoff = Handoff(
@@ -342,6 +349,7 @@ class Session:
             installed = phone.installed(phone.YUU)
             self.check(cookie)
             self.tab = tab
+            self.draining_tab = ""
             return {"yuu": installed}
         require(self.tab == tab)
         self.idle = time.monotonic() + IDLE
@@ -356,6 +364,7 @@ class Session:
 
     def resume(self, cookie: str, expires: float) -> dict[str, bool]:
         # Never grant from an app or a sign-in screen. Home runs at most once.
+        require(time.monotonic() < min(expires, self.expires, self.idle))
         phone.gesture("home", [])
         deadline = min(expires, self.expires, self.idle, time.monotonic() + 6)
         for attempt in range(12):

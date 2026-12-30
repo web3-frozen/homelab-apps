@@ -533,6 +533,43 @@ def test_late_display_and_cancel_cannot_override_new_consent(view, monkeypatch):
     view.phone.adb.assert_called_once_with("shell", "input", "keyevent", "KEYCODE_HOME")
 
 
+def test_owner_can_cancel_and_exit_as_their_capture_drains(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    view.phone.adb.reset_mock()
+    with view.session.streaming:
+        for _ in range(2):
+            cmd = prepare_handoff(view, owner)
+            view.session.action(owner, TAB, ["cancel-resume", cmd[1]])
+            for other in (["prepare-resume"], ["close"], ["connect"]):
+                with pytest.raises(view.Denied):
+                    view.session.action(owner, "b" * 32, other)
+            for stale in (["tap", 1, 2], ["yuu"]):
+                with pytest.raises(view.Denied):
+                    view.session.action(owner, TAB, stale)
+            assert view.session.action(owner, TAB, ["ready"]) == {"ready": False}
+        assert view.session.action(owner, TAB, ["close"]) == {"private": True}
+    view.phone.adb.assert_not_called()
+
+
+def test_consent_expiring_during_consumption_never_sends_home(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    view.phone.adb.reset_mock()
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    discard = view.session.discard_handoff
+
+    def consume():
+        discard()
+        monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+
+    monkeypatch.setattr(view.session, "discard_handoff", consume)
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    view.phone.adb.assert_not_called()
+
+
 @pytest.mark.parametrize("event", ["adb", "timeout", "idle", "absolute"])
 def test_interrupted_handoff_keeps_phone_private_and_consumes_consent(
     view, monkeypatch, event

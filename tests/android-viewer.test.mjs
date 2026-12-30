@@ -81,7 +81,7 @@ async function display(t, config = {}) {
     if (cmd[0] === "prepare-resume") return config.prepare?.() ?? Response.json({ confirmation });
     if (cmd[0] === "cancel-resume") {
       assert.equal(options.keepalive, true);
-      return Response.json({ cancelled: true });
+      return config.cancel?.() ?? Response.json({ cancelled: true });
     }
     if (cmd[0] === "ready") return config.ready?.(options.signal) ?? Response.json({ ready: true });
     if (cmd[0] === "connect") {
@@ -528,6 +528,22 @@ for (const stage of ["preparing", "confirming"]) {
     assert.deepEqual(actions, [["prepare-resume"], ["cancel-resume", confirmation]]);
   });
 }
+
+test("display waits for cancellation and old capture to finish", { timeout: 5000 }, async (t) => {
+  const cancelled = Promise.withResolvers();
+  const { controls, actions } = await display(t, { cancel: () => cancelled.promise });
+  await controls.resume.onclick();
+  const pending = controls.cancel.onclick();
+  assert.equal(controls.start.disabled, true);
+  void controls.start.onclick();
+  assert.deepEqual(actions, [["connect"], ["prepare-resume"], ["cancel-resume", confirmation]]);
+  cancelled.resolve(Response.json({ cancelled: true }));
+  await pending;
+  assert.equal(controls.start.disabled, false);
+  void controls.start.onclick();
+  while (!controls.cover.hidden) await setImmediate();
+  assert.deepEqual(actions.slice(3), [["ready"], ["connect"]]);
+});
 
 test("an offline handoff allows fresh consent, without replay or video", async (t) => {
   let attempts = 0;

@@ -25,6 +25,7 @@ let installGeneration = 0;
 let checkOnly = false;
 let confirmation;
 let consentTimeout;
+let displayStarted = false;
 
 function conceal(message, videoEnded = false) {
   touch = undefined;
@@ -62,11 +63,16 @@ function landing(message) {
 
 async function cancelHandoff(token) {
   const generation = installGeneration;
+  activeAction = "cancel-resume";
+  start.disabled = resume.disabled = true;
   try {
     const response = await request("/action", ["cancel-resume", token], AbortSignal.timeout(6000));
     if (response.ok && (await response.json()).cancelled === true) return;
   } catch {
     // On unload the browser may lose the response. The offer still expires.
+  } finally {
+    if (activeAction === "cancel-resume") activeAction = "";
+    start.disabled = resume.disabled = false;
   }
   if (!finished && generation === installGeneration && !document.hidden) {
     notice.textContent = "未能確認取消。原有確認要求會在 1 分鐘內失效，請勿在其他分頁確認。";
@@ -364,6 +370,7 @@ async function waitForPhone(channel) {
 
 async function connect(reconnecting = false) {
   if (finished || activeAction || confirmation || stream || document.hidden) return;
+  displayStarted = true;
   start.hidden = true;
   screenPanel.hidden = false;
   const channel = new AbortController();
@@ -504,7 +511,8 @@ for (const button of document.querySelectorAll("[data-action]")) {
 }
 byId("close").onclick = () => action("close");
 byId("install").onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
-start.onclick = () => connect();
+// After cancelling a handoff, the previous capture may still be draining.
+start.onclick = () => connect(displayStarted);
 resume.onclick = prepareHandoff;
 byId("cancel").onclick = dismissHandoff;
 byId("allow").onclick = () => action("resume", confirmation);
