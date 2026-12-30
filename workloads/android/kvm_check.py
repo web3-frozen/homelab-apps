@@ -1,4 +1,4 @@
-"""One disposable guest. No inbound service, credentials, taps or saved pixels."""
+"""One disposable KVM guest. No inbound service, credentials, UI input or saved pixels."""
 
 import math
 import os
@@ -9,7 +9,6 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import BinaryIO
 
@@ -144,7 +143,6 @@ def launch(proc: subprocess.Popen[bytes], mode: str) -> float:
 class Frames:
     def __init__(self) -> None:
         self.first = threading.Event()
-        self.started = threading.Event()
         self.count = 0
         self.last_started = 0.0
         self.clean_eof = False
@@ -154,13 +152,11 @@ class Frames:
         while True:
             # A frame already in progress when focus changes cannot count.
             started = time.monotonic()
-            prefix = pipe.read(1)
-            if not prefix:
+            header = pipe.read(len(viewer.HEADER))
+            if not header:
                 self.ended = time.monotonic()
                 self.clean_eof = True
                 return
-            self.started.set()
-            header = prefix + pipe.read(len(viewer.HEADER) - 1)
             if header != viewer.HEADER or len(pipe.read(viewer.FRAME)) != viewer.FRAME:
                 return
             self.count += 1
@@ -189,10 +185,6 @@ def verify_stream(
         report("no-frame-after-focus")
         raise RuntimeError
     report("frame-after-focus")
-
-
-class NoOutput(Exception):
-    """A running screenrecord has not emitted a single byte before launch."""
 
 
 def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
@@ -228,19 +220,8 @@ def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
 
         reader = threading.Thread(target=frames.drain, args=(pipe,), daemon=True)
         reader.start()
-        silent = False
         try:
-            if not frames.first.wait(viewer.FIRST_FRAME_TIMEOUT):
-                report(
-                    "first-frame-timeout", frames.started.is_set(), reader.is_alive()
-                )
-                require(capture.poll() is None and reader.is_alive())
-                if not frames.started.is_set():
-                    # Only this pre-launch case can enter the fallback.
-                    silent = True
-                    raise NoOutput
-                require(frames.first.wait(9))
-            require(capture.poll() is None)
+            require(frames.first.wait(15) and capture.poll() is None)
             report("capture-ready", frames.count)
             if not reconnect:
                 confirmed = launch(proc, "stream")
@@ -259,10 +240,6 @@ def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
             reader.join(4)
             report("frames", frames.count)
             require(not reader.is_alive())
-            if silent:
-                # The reader may have been descheduled with bytes queued
-                # in the pipe. Only drained, empty output permits snapshots.
-                require(frames.clean_eof and not frames.started.is_set())
         # A later reconnect cannot prove the first capture overlapped yuu.
         require(confirmed < frames.ended)
         verify_stream(
@@ -276,54 +253,12 @@ def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
         require(proc.poll() is None and focus() == "yuu")
 
 
-def snapshot_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
-    # Match the viewer's normal screencap fallback. Validate and discard
-    # each frame in memory. Never report success as a screenrecord stream.
-    def frame() -> None:
-        require(proc.poll() is None)
-        raw = phone.adb("shell", "-T", "screencap", timeout=30)
-        require(len(viewer.display_rgb(bytearray(raw))) == viewer.FRAME)
-
-    report("using-snapshots")
-    frame()
-    start = time.monotonic()
-    count = 1
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = None if reconnect else pool.submit(launch, proc, "stream")
-        while pending and not pending.done():
-            require(time.monotonic() - start < viewer.CAPTURE_SECONDS)
-            frame()
-            count += 1
-            time.sleep(0.25)
-        if pending:
-            pending.result()
-    require(focus() == "yuu")
-    frame()
-    require(focus() == "yuu" and time.monotonic() - start < viewer.CAPTURE_SECONDS)
-    report("snapshot-frames", count + 1)
-    report("snapshot-after-focus")
-
-
-def wakefulness() -> str:
-    power = phone.adb("shell", "dumpsys", "power", timeout=8)
-    for state in (b"Awake", b"Asleep", b"Dozing", b"Dreaming"):
-        if b"mWakefulness=" + state in power or b"mWakefulnessRaw=" + state in power:
-            return state.decode("ascii")
-    return "unknown"
-
-
 def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
-    # Both connect and reconnect wake the display in the private viewer.
-    # Use a fresh producer after confirmed focus. Never replay a launch.
-    for reconnect in (False, True):
-        require(proc.poll() is None)
-        report("before-wake", wakefulness())
-        phone.gesture("wake", [])
-        report("after-wake", wakefulness())
-        try:
-            capture_session(proc, reconnect=reconnect)
-        except NoOutput:
-            snapshot_session(proc, reconnect=reconnect)
+    capture_session(proc, reconnect=False)
+    # Raw RGB frames have no producer timestamps. Start a completely fresh
+    # producer after confirmed focus to exclude any queued pre-focus bytes.
+    # Never repeat the launch, navigation or any other input on reconnect.
+    capture_session(proc, reconnect=True)
 
 
 def exercise(proc: subprocess.Popen[bytes], packages: tuple[Path, ...]) -> None:
