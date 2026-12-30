@@ -346,17 +346,44 @@ def test_kvm_check_stops_when_adb_setup_is_needed(monkeypatch, tmp_path, capsys)
     assert "adb-setup-unavailable" in capsys.readouterr().out
 
 
+def test_kvm_check_resets_focus_after_prompt(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    proc = Mock()
+    proc.poll.return_value = None
+    clock = Mock()
+    clock.monotonic.side_effect = [10.0, 20.0]
+    monkeypatch.setattr(lab, "time", clock)
+    monkeypatch.setattr(lab, "report", Mock())
+    monkeypatch.setattr(lab.phone, "ui", Mock(return_value=[]))
+    monkeypatch.setattr(
+        lab.phone, "launch", Mock(return_value={"foreground": lab.phone.YUU})
+    )
+    monkeypatch.setattr(
+        lab, "focus", Mock(side_effect=["home", "yuu", "prompt"] + ["yuu"] * 4)
+    )
+    assert lab.launch(proc, "stream") == 20.0
+    proc.poll.return_value = -11
+    with pytest.raises(RuntimeError):
+        lab.shutdown(proc)
+    proc.terminate.assert_not_called()
+
+
 def test_kvm_check_needs_a_frame_after_verified_focus(monkeypatch, tmp_path, capsys):
     monkeypatch.syspath_prepend(str(ROOT))
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
     import kvm_check as lab
 
-    lab.verify_stream(10, 11, None, True, 45)
+    lab.verify_stream(10, 11, None, True, 45, clean_eof=False)
     with pytest.raises(RuntimeError):
-        lab.verify_stream(10, 9, None, True, 45)
+        lab.verify_stream(10, 9, None, True, 45, clean_eof=False)
     with pytest.raises(RuntimeError):
-        lab.verify_stream(10, 21, 124, False, 32)
-    lab.verify_stream(10, 21, 124, False, 121)
+        lab.verify_stream(10, 21, 124, False, 32, clean_eof=True)
+    with pytest.raises(RuntimeError):
+        lab.verify_stream(10, 21, 124, False, 121, clean_eof=False)
+    lab.verify_stream(10, 21, 124, False, 121, clean_eof=True)
     assert "capture-expired" in capsys.readouterr().out
 
 

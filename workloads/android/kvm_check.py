@@ -3,6 +3,7 @@
 import math
 import os
 import resource
+import signal
 import subprocess
 import sys
 import tempfile
@@ -103,7 +104,9 @@ def launch(proc: subprocess.Popen[bytes], mode: str) -> float:
         report(mode, "foreground", state)
         require(state != "anr")
         stable = stable + 1 if state == "yuu" else 0
-        if stable and confirmed is None:
+        if not stable:
+            confirmed = None
+        elif confirmed is None:
             confirmed = time.monotonic()
     if confirmed is None or stable < 3:
         report(mode, "prompt-blocked" if state == "prompt" else "unstable")
@@ -136,9 +139,16 @@ def launch(proc: subprocess.Popen[bytes], mode: str) -> float:
 
 
 def verify_stream(
-    focused: float, last_frame: float, code: int | None, reading: bool, elapsed: float
+    focused: float,
+    last_frame: float,
+    code: int | None,
+    reading: bool,
+    elapsed: float,
+    *,
+    clean_eof: bool,
 ) -> None:
     if code == viewer.CAPTURE_EXPIRED and elapsed >= viewer.CAPTURE_SECONDS:
+        require(clean_eof and not reading)
         report("capture-expired")
     else:
         require(code is None and reading)
@@ -152,6 +162,7 @@ def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
     # Drain the exact Android producer used by the private viewer. Count
     # complete frames locally without networking, retaining or logging them.
     first = threading.Event()
+    boundary = threading.Event()
     frames = 0
     last_frame = 0.0
     started = time.monotonic()
@@ -179,7 +190,13 @@ def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
 
         def drain() -> None:
             nonlocal frames, last_frame
-            while pipe.read(len(viewer.HEADER)) == viewer.HEADER:
+            while True:
+                header = pipe.read(len(viewer.HEADER))
+                if not header:
+                    boundary.set()
+                    return
+                if header != viewer.HEADER:
+                    return
                 if len(pipe.read(viewer.FRAME)) != viewer.FRAME:
                     return
                 frames += 1
@@ -192,12 +209,16 @@ def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
             require(first.wait(15) and capture.poll() is None)
             report("capture-ready", frames)
             confirmed = launch(proc, "stream")
+            code = capture.poll()
+            if code is not None:
+                reader.join(4)
             verify_stream(
                 confirmed,
                 last_frame,
-                capture.poll(),
+                code,
                 reader.is_alive(),
                 time.monotonic() - started,
+                clean_eof=boundary.is_set(),
             )
         finally:
             if capture.poll() is None:
@@ -225,7 +246,21 @@ def exercise(proc: subprocess.Popen[bytes], packages: tuple[Path, ...]) -> None:
     wait_ready(proc)
     streaming_launch(proc)
     require(proc.poll() is None)
-    report("both-launches-completed")
+
+
+def shutdown(proc: subprocess.Popen[bytes]) -> None:
+    status = proc.poll()
+    report("emulator-before-cleanup", status)
+    require(status is None)
+    proc.terminate()
+    try:
+        code = proc.wait(timeout=12)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=4)
+        raise
+    report("shutdown-status", code)
+    require(code in (0, -signal.SIGTERM))
 
 
 def main() -> None:
@@ -257,14 +292,8 @@ def main() -> None:
             try:
                 exercise(proc, packages)
             finally:
-                report("emulator-before-cleanup", proc.poll())
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=12)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=4)
+                shutdown(proc)
+    report("both-launches-completed")
 
 
 if __name__ == "__main__":
