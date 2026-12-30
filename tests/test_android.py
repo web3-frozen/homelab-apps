@@ -182,7 +182,10 @@ def test_rendered_phone_only_on_pve2():
         == "Memory"
     )
     configs = {o["metadata"]["name"] for o in objects if o["kind"] == "ConfigMap"}
-    assert configs == {
+    check = kinds["Job"]["spec"]["template"]["spec"]
+    code = next(v for v in check["volumes"] if v["name"] == "code")
+    assert code["configMap"]["name"].startswith("android-kvm-check-")
+    assert configs == {code["configMap"]["name"]} | {
         v["configMap"]["name"] for v in phone["volumes"] if "configMap" in v
     }
     services = {
@@ -226,6 +229,97 @@ def test_rendered_phone_only_on_pve2():
     assert home["spec"] == {
         "ipAllowList": {"sourceRange": ["221.124.77.37/32"], "ipStrategy": {"depth": 1}}
     }
+
+
+def test_temporary_kvm_check_uses_only_a_disposable_phone():
+    policy, check = yaml.safe_load_all((ROOT / "kvm-check.yaml").read_text())
+    name = "android-kvm-check"
+    assert check["kind"] == "Job" and check["metadata"]["name"] == name
+    job = check["spec"]
+    assert job["activeDeadlineSeconds"] == 1800 and job["backoffLimit"] == 0
+    pod = job["template"]["spec"]
+    assert pod["restartPolicy"] == "Never" and not pod["automountServiceAccountToken"]
+    assert pod["nodeSelector"]["kubernetes.io/hostname"] == "k3s-worker-6"
+    assert not any(pod.get(key) for key in ("hostNetwork", "hostPID", "hostIPC"))
+    assert job["template"]["metadata"]["labels"] == {"app": name}
+    network = policy["spec"]
+    assert network["podSelector"]["matchLabels"] == {"app": name}
+    assert network["ingress"] == []
+    _, prod = yaml.safe_load_all((ROOT / "network-policy.yaml").read_text())
+    dns, public = network["egress"]
+    assert dns == prod["spec"]["egress"][0]
+    assert public["to"] == prod["spec"]["egress"][1]["to"]
+    assert public["ports"] == [{"protocol": "TCP", "port": 443}]
+    for volume in pod["volumes"]:
+        if volume["name"] == "code":
+            assert volume == {"name": "code", "configMap": {"name": name}}
+        else:
+            assert (
+                set(volume) == {"name", "emptyDir"} and volume["emptyDir"]["sizeLimit"]
+            )
+    (runner,) = pod["containers"]
+    assert runner["resources"]["limits"][KVM] == 1
+    deployment = yaml.safe_load((ROOT / "deployment.yaml").read_text())
+    image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
+    for unit in pod["initContainers"] + pod["containers"]:
+        assert unit["image"] == image and not unit.get("ports")
+        context = unit["securityContext"]
+        assert (
+            not context["allowPrivilegeEscalation"]
+            and context["readOnlyRootFilesystem"]
+        )
+        assert context["capabilities"]["drop"] == ["ALL"]
+        assert not set(context["capabilities"].get("add", ())) - {"SETGID", "SETUID"}
+
+
+@pytest.mark.parametrize("event", ["ok", "existing", "anr", "offline"])
+def test_kvm_check_only_runs_on_the_new_install(event, monkeypatch, tmp_path, capsys):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    proc = Mock()
+    proc.poll.return_value = None
+    phone = lab.phone
+    check = Mock()
+    monkeypatch.setattr(lab, "wait_ready", check)
+    monkeypatch.setattr(lab, "streaming_launch", Mock())
+    monkeypatch.setattr(lab.time, "sleep", Mock())
+    monkeypatch.setattr(
+        phone, "installed", Mock(side_effect=[event == "existing", True])
+    )
+    monkeypatch.setattr(phone, "adb", Mock(return_value=b"Success"))
+    monkeypatch.setattr(phone, "launch", Mock(return_value={"foreground": phone.YUU}))
+    monkeypatch.setattr(
+        phone,
+        "ui",
+        Mock(
+            return_value=[
+                {"text": "Welcome test label", "package": phone.YUU, "content-desc": ""}
+            ]
+        ),
+    )
+    foreground = "yuu" if event == "ok" else "anr"
+    monkeypatch.setattr(lab, "focus", Mock(side_effect=["home"] + [foreground] * 6))
+    if event == "offline":
+        check.side_effect = TimeoutError()
+    if event == "ok":
+        lab.exercise(proc, (tmp_path / "fake.apk",))
+        phone.launch.assert_called_once_with("yuu")
+        phone.adb.assert_called_with("shell", "am", "force-stop", phone.YUU)
+        lab.streaming_launch.assert_called_once_with(proc)
+        messages = capsys.readouterr().out
+        assert "test label" not in messages and "welcome True" in messages
+    else:
+        with pytest.raises((RuntimeError, TimeoutError)):
+            lab.exercise(proc, (tmp_path / "fake.apk",))
+        lab.streaming_launch.assert_not_called()
+        if event == "anr":
+            phone.launch.assert_called_once_with("yuu")
+            assert phone.adb.call_count == 1
+        else:
+            phone.adb.assert_not_called()
+            phone.launch.assert_not_called()
 
 
 def test_only_control_path_is_open():
