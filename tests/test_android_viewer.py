@@ -1063,15 +1063,23 @@ def test_slow_snapshot_cannot_bunch_the_next_write(
     view.session.idle = start + view.IDLE - idle_for
     clock = Mock()
     clock.monotonic.side_effect = lambda: now
+    deadline = start + 0.4 + interval + 0.47
+    tap_at = start + 0.4 + interval - 0.075
+    captured = []
 
     def advance(seconds):
         nonlocal now
         assert seconds >= 0
-        now += seconds
+        end = now + seconds
+        if now < tap_at <= end:
+            now = tap_at
+            with view.phone.locked():
+                view.session.action(owner, TAB, ["tap", 100, 200])
+        now = end
 
     def sleep(seconds):
         advance(seconds)
-        if revoke and seconds > 0:
+        if revoke and len(captured) == 2 and seconds > 0:
             with view.phone.locked():
                 view.session.action(owner, TAB, ["close"])
 
@@ -1079,11 +1087,12 @@ def test_slow_snapshot_cannot_bunch_the_next_write(
     monkeypatch.setattr(view, "time", clock)
     fixture = tmp_path / "synthetic.rgb"
     fixture.write_bytes(struct.pack("<4I", 720, 1280, 1, 1) + bytes(view.RAW_SIZE - 16))
-    latencies = iter((0.4, 0.05))
+    latencies = iter((0.4, 0.02))
 
     @contextmanager
     def capture(cookie, action):
         assert cookie == owner and action == "screencap"
+        captured.append(now)
         advance(next(latencies))
         with fixture.open("rb") as stream:
             proc = Mock(stdout=stream)
@@ -1101,12 +1110,14 @@ def test_slow_snapshot_cannot_bunch_the_next_write(
     viewer.wfile.write.side_effect = write
     if revoke:
         with pytest.raises(view.Denied):
-            viewer.snapshots(owner, start + 1.02)
+            viewer.snapshots(owner, deadline)
         assert arrivals == pytest.approx([0.4])
         assert view.phone.dispatch(["status"]) == {"private": True}
         return
-    viewer.snapshots(owner, start + 1.02)
+    viewer.snapshots(owner, deadline)
     assert arrivals == pytest.approx([0.4, 0.4 + interval])
+    assert captured[1] >= tap_at
+    assert view.session.idle == pytest.approx(tap_at + view.IDLE, rel=0, abs=1e-6)
     viewer.wfile.write.assert_called_with(b": capture-expired\n\n")
 
 

@@ -702,6 +702,7 @@ class Viewer(BaseHTTPRequestHandler):
         # Use the normal Android display API, retaining secure-window masking.
         delivered = False
         next_write = 0.0
+        previous_latency = 0.05
         while time.monotonic() < expires:
             start = time.monotonic()
             if delivered and expires - start < 0.5:
@@ -736,17 +737,22 @@ class Viewer(BaseHTTPRequestHandler):
             if time.monotonic() >= expires:
                 break
             packet = base64.b64encode(zlib.compress(rgb, 1))
+            prepared = time.monotonic()
             # A slow capture can be followed by a much faster one. Pace the
             # writes too, outside the device lock. send_event rechecks access.
-            if (wait := min(next_write, expires) - time.monotonic()) > 0:
+            if (wait := min(next_write, expires) - prepared) > 0:
                 time.sleep(wait)
             if not self.send_event(cookie, b"data:" + packet + b"\n\n", until=expires):
                 break
             delivered = True
             sent = time.monotonic()
-            delay = snapshot_delay(sent, len(packet))
-            next_write = sent + delay
-            time.sleep(max(0.0, min(start + delay, expires) - time.monotonic()))
+            next_write = sent + snapshot_delay(sent, len(packet))
+            # Start just in time for the next write. Use the faster of two
+            # samples so one slow capture does not queue a stale frame.
+            latency = prepared - start
+            begin = next_write - min(latency, previous_latency)
+            previous_latency = latency
+            time.sleep(max(0.0, min(begin, expires) - time.monotonic()))
         if delivered:
             self.send_event(cookie, b": capture-expired\n\n")
 
