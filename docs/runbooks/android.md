@@ -1,7 +1,7 @@
 # Android test phone
 
 The `workloads` ApplicationSet discovers [android](../../workloads/android).
-One Android 14 Google Play AVD runs in a Recreate Deployment. Both the device
+One Android 16 Google Play AVD runs in a Recreate Deployment. Both the device
 plugin and emulator require PVE2 workers `k3s-worker-5` or `k3s-worker-6` (VMs
 9125 and 9126). Recheck placement in Pulumi before moving either VM. If neither
 is eligible, the phone stays Pending. Keep the two node selectors in sync.
@@ -24,6 +24,44 @@ socket. Rebooting a provisioned AVD does not re-enable it. Check for
 If ADB later goes offline, check the device and its existing identity. Never
 reset the volume or disable authentication to regain access.
 
+## Install yuu without a Google account
+
+The private operator page has an **安裝 yuu 4.40.1 APK** button. Keep the
+tab visible until Android confirms installation. A normal video timeout does
+not interrupt installation. Hiding the tab stops further requests. If Android
+already received the install request it may still complete. Reconnect and
+check the result before pressing the button again. On a provisioned phone
+outside private mode, the agent can instead call `install_yuu_apk` or run
+
+```bash
+phone="$HOME/.local/share/t3-android"
+"$phone/venv/bin/python" -I "$phone/android_mcp.py" yuu-apk
+"$phone/venv/bin/python" -I "$phone/android_mcp.py" status
+```
+
+The app is [yuu HK & Macau by Dairy Farm Company Limited](https://play.google.com/store/apps/details?id=com.yuurewards.app&gl=HK).
+The [pinned package set](../../workloads/android/yuu_apk.py) comes from
+[Aptoide](https://yuu-rewards.en.aptoide.com/app), a third-party distributor.
+Only the exact publisher-signed base, ARM64 and density files are allowed.
+The installer checks the device ABI, HTTPS response, lengths and SHA-256
+digests before a single Android package transaction. It accepts no URLs,
+uploads or extra flags. An existing installation is left untouched. If a
+download fails or a response is lost, check status before trying again.
+Google Play services, integrity requirements and yuu account verification
+still apply. Use the private screen for any personal details or codes.
+
+When updating the pins, obtain the release from a legitimate distribution
+source. On an isolated machine run `apksigner verify --verbose --print-certs`
+and `aapt dump badging` on **each** file. Require exactly one signer matching
+[yuu's published certificate](https://www.yuurewards.com/.well-known/assetlinks.json)
+for `com.yuurewards.app`, a valid v2 or newer signature, a matching version
+code and the expected split names. This set uses code 1556 and the publisher
+certificate SHA-256 fingerprint
+`7b9000c6817cc3a7ba76e213a017a1693bfe018759900387d6a1611eba5daca7`.
+Calculate each file's size and SHA-256 locally after verification. Review
+changes to the signer separately. Never trust a checksum from the download
+site as evidence of publisher identity. Keep APKs out of Git.
+
 ## Sign in from the T3 terminal
 
 Use the T3 container's terminal in this checkout. The T3 path uses the installed
@@ -41,16 +79,25 @@ bash scripts/android-session.sh login
    agent-controlled browser tabs, shared screens and recordings. Complete the
    Authentik consent for **Android Operator**. Only the enrolled operator can
    use this page. The terminal prints the fixed address with no login token.
-2. Choose **yuu 商店頁**. Use the Android on-screen keyboard to sign into a
-   dedicated Google account with the appropriate Play country. Avoid syncing
+2. Select **開啟 yuu** if installed. Otherwise choose the pinned APK above
+   or **yuu 商店頁** for Google Play. For Play, use the Android on-screen
+   keyboard to sign into a dedicated Google account. Avoid syncing
    personal contacts, saved passwords or payment methods. Never enter
    credentials in chat or the terminal. Confirm **yuu HK & Macau** by
    **Dairy Farm Company Limited** and install it in Google Play. Stop if the
-   device or region is incompatible. Do not use an APK mirror.
+   device or region is incompatible. Do not substitute an unverified download.
 3. Use **結束操作，保持暫停** to leave the phone private. To hand it back,
    finish all sensitive actions, select **返回主畫面並恢復 Agent** and confirm.
    The viewer sends Home and checks the launcher before unlocking. Run MCP
-   `status` after handover to check `yuu=true`.
+   `status` after handover to check `android_version="16"` and `yuu=true`.
+
+The 540 × 960 stream targets up to 15 fps. Large frames are paced at about
+4 MB/s. The browser keeps only the newest waiting frame and clears its pixel
+buffer when hidden. Gestures still map to the full 720 × 1280 Android display.
+If the Android virtual display stays open but sends no initial data for six
+seconds, the viewer uses in-memory Android screen captures at up to 4 fps for
+that stream. Each capture and write requires the current operator's session.
+Protected windows stay masked. Reconnect to retry the faster capture mode.
 
 The page hides the display when the tab goes into the background. An Android
 display stream can end after two minutes. Use **重新連接畫面** to start a new
@@ -90,7 +137,8 @@ This pauses the agent, forwards **loopback only** ports 15037 and 27183, opens
 [the official yuu HK & Macau page](https://play.google.com/store/apps/details?id=com.yuurewards.app&gl=HK)
 in Google Play and launches scrcpy. Sign in directly on the phone. Check that the
 publisher is Dairy Farm Company Limited and confirm Install there. If the
-device is incompatible, stop. Do not bypass integrity or use an APK mirror.
+device is incompatible, stop. Respect integrity checks and never substitute
+an unverified APK.
 
 Only one operator login can hold the phone. Concurrent login and resume attempts
 are refused until scrcpy closes and the tunnel is shut down. Control stays
@@ -115,9 +163,9 @@ of sensitive screens or account data with the agent.
 ## Agent use in T3
 
 The project-scoped `android` stdio MCP uses `status`, `open_yuu` (default
-`store`), `elements`, `screenshot`, `tap`, `swipe`, `key`, `type_text` and
-`prepare_yuu_install`. The display is 720 × 1280. On a provisioned phone the
-install request checks for the exact package. If absent, it pauses control and
+`store`), `elements`, `screenshot`, `tap`, `swipe`, `key`, `type_text`,
+`prepare_yuu_install` and `install_yuu_apk`. The Play handoff
+checks for the exact package. If absent, it pauses control and
 opens its official Google Play URI. Use the private operator session to sign in
 and confirm installation. Play can replace a listing within the same activity,
 so the agent never presses a generic Install button by coordinates.
@@ -162,9 +210,14 @@ phone="$HOME/.local/share/t3-android"
   shell access can invoke the bridge. Do not treat project scoping as a
   security boundary. The control container can use local ADB but has no KVM
   device, kubelet socket or direct mount of the AVD home.
-- Both images are pinned by digest. The emulator uses the
-  [public Play image](https://github.com/budtmo/docker-android/tree/v3.9.1-p3)
-  with the [release-signed Play system](https://developer.android.com/studio/run/managing-avds).
+- Both container images are pinned by digest. The
+  [base image](https://github.com/budtmo/docker-android/tree/v3.9.1-p3)
+  supplies emulator 37.3.10 and ADB. A separate init container downloads
+  [Google's release-signed Play system](https://developer.android.com/studio/run/managing-avds)
+  from the [official SDK catalogue](https://dl.google.com/android/repository/sys-img/google_apis_playstore/sys-img2-3.xml).
+  It verifies the pinned API 36.1 revision 4 archive before extraction and
+  mounts the cached x86_64 image read-only. This phone uses the standard
+  page-size variant with Android's ARM64 translation support.
   Review the [SDK terms](https://developer.android.com/studio/terms) for development
   and testing. The startup wrapper obtains the node-specific device group and
   drops UID and GID before starting ADB and the emulator. Only the
@@ -190,7 +243,7 @@ kubectl -n android get events --sort-by=.lastTimestamp
 kubectl -n android exec deployment/android -c emulator -- /usr/bin/python3 -I -S /boot-android/boot.py ready
 ```
 
-Expect one available phone, a bound `android-home`, a Ready certificate and
+Expect one available phone, a bound `android-home-api36`, a Ready certificate and
 one KVM device per eligible node. On a new volume Ready can mean that the
 authenticated setup interface is available. Use `status` for the Play and
 ADB state. For Pending pods, check scheduler events,
@@ -198,6 +251,14 @@ node requests and device registration before changing VM capacity. Confirm
 `/dev/kvm`, nested virtualization and the kubelet plugin path on each worker.
 For TLS issues check certificate expiry and the DNS-01 challenge. Do not
 disable verification. Avoid exporting logs or inspecting account files.
+
+The first cold start downloads about 2 GB from Google. Check the
+`prepare-image` init container if the Pod remains in Init. The original
+Android 14 volume `android-home` retains its existing private lock and data.
+It is not mounted in the new Pod. To roll back, revert the Android upgrade
+commit through GitOps, restoring the matching API 34 boot code, deployment
+and PVC reference together. Never point either system at another version's
+userdata. The retained PVC can be reattached only to its matching release.
 
 An unclean workstation shutdown can leave a stale login lock. Confirm that
 scrcpy and both port forwards have stopped on the operator's workstation.
@@ -210,8 +271,8 @@ For full removal first remove the `android` hostname through the Pulumi repo,
 retire the operator application, group and provider in Authentik, remove its
 blueprint mount and ConfigMap, remove the workload and matching T3 egress rule,
 disable the T3 MCP server, and confirm the registrar and its admission objects
-are gone. The namespace and the 16 GiB Longhorn PVC are retained. The volume
-and its backups contain the account state and ADB identity. Protect them as
+are gone. The namespace and both 16 GiB Longhorn PVCs are retained. The volumes
+and their backups contain the account state and ADB identity. Protect them as
 credentials. Sign out and separately authorize any permanent disposal.
 
 ## Refresh the MCP client and rotate its identity

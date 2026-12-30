@@ -5,11 +5,13 @@ import hashlib
 import http.client
 import os
 import ssl
+import struct
 import subprocess
 import threading
 import time
 import urllib.parse
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -397,6 +399,212 @@ def test_preflight_validates_the_trusted_issuer_without_starting_login(view, htt
     view.phone.adb.assert_not_called()
 
 
+def test_video_write_timeout_releases_lock_and_respects_revocation(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    viewer = Mock()
+    viewer.connection.gettimeout.return_value = 8
+    viewer.wfile.write.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        view.Viewer.send_event(viewer, owner, b"event")
+    assert 0 < view.WRITE_TIMEOUT <= 1
+    assert viewer.connection.settimeout.call_args_list == [
+        call(view.WRITE_TIMEOUT),
+        call(8),
+    ]
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    with view.phone.locked():
+        view.session.action(owner, TAB, ["close"])
+    with pytest.raises(view.Denied):
+        view.Viewer.send_event(viewer, owner, b"cancelled")
+    viewer.wfile.write.assert_called_once_with(b"event")
+
+
+def test_stale_pixels_are_discarded_after_waiting_for_device_lock(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    viewer = Mock()
+    clock = Mock()
+    now = time.monotonic()
+    clock.monotonic.return_value = now
+    monkeypatch.setattr(view, "time", clock)
+    lock = view.phone.locked
+
+    @contextmanager
+    def delayed():
+        with lock():
+            clock.monotonic.return_value = now + 40
+            yield
+
+    monkeypatch.setattr(view.phone, "locked", delayed)
+    assert not view.Viewer.send_event(viewer, owner, b"data:late\n\n", until=now + 5)
+    viewer.wfile.write.assert_not_called()
+
+
+def test_video_checks_android_exit_after_a_slow_action(view, tmp_path, monkeypatch):
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.respond = Mock()
+    clock = Mock()
+    clock.monotonic.return_value = 0.0
+    monkeypatch.setattr(view, "time", clock)
+    fixture = tmp_path / "synthetic.rgb"
+    fixture.write_bytes(view.HEADER + bytes(view.FRAME))
+
+    @contextmanager
+    def capture(cookie, action):
+        assert action == view.CAPTURE_COMMAND
+        with fixture.open("rb") as data:
+            proc = Mock(stdout=data)
+            proc.wait.return_value = 124
+            yield proc
+
+    def write(cookie, event, **options):
+        if event.startswith(b"data:"):
+            clock.monotonic.return_value = view.CAPTURE_SECONDS + 45
+        return True
+
+    send = Mock(side_effect=write)
+    monkeypatch.setattr(viewer, "capture", capture)
+    monkeypatch.setattr(viewer, "send_event", send)
+    viewer.video("owner")
+    assert send.call_args == call("owner", b": capture-expired\n\n")
+
+
+def test_snapshot_scales_opaque_pixels_and_validates_geometry(view):
+    source = bytearray(struct.pack("<4I", 720, 1280, 1, 1))
+    for y in range(1280):
+        source.extend(
+            bytes(
+                (
+                    y % 256,
+                    1,
+                    2,
+                    255,
+                    y % 256,
+                    3,
+                    4,
+                    255,
+                    y % 256,
+                    5,
+                    6,
+                    255,
+                    y % 256,
+                    7,
+                    8,
+                    255,
+                )
+            )
+            * 180
+        )
+    frame = view.display_rgb(source)
+    assert len(frame) == view.FRAME
+    assert frame[:9] == bytes((0, 1, 2, 0, 5, 6, 0, 7, 8))
+    assert frame[540 * 3 : 540 * 3 + 3] == bytes((2, 1, 2))
+    assert frame[-3:] == bytes((255, 7, 8))
+    for bad in (source[:-1], source + b"x", bytearray(view.RAW_SIZE)):
+        with pytest.raises(view.Denied):
+            view.display_rgb(bad)
+
+
+def test_empty_stream_uses_owner_only_captures_until_revocation(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.connection = Mock()
+    viewer.respond = Mock()
+    viewer.wfile = Mock()
+    monkeypatch.setattr(view, "FIRST_FRAME_TIMEOUT", 0)
+    start = subprocess.Popen
+    commands = []
+    frames = []
+
+    def stub(cmd, **kwargs):
+        commands.append(cmd)
+        if len(commands) == 1:
+            assert cmd[-1] == view.CAPTURE_COMMAND
+            code = "import time; time.sleep(8)"
+        else:
+            assert len(commands) == 2 and cmd[-3:] == ["shell", "-T", "screencap"]
+            header = struct.pack("<4I", 720, 1280, 1, 1)
+            code = f"import sys; sys.stdout.buffer.write({header!r} + bytes([9, 8, 7, 255])*720*1280)"
+        return start(["python3", "-I", "-S", "-c", code], **kwargs)
+
+    def receive(blob):
+        if blob.startswith(b"data:"):
+            frames.append(zlib.decompress(base64.b64decode(blob[5:])))
+            # send_event holds the operator lock through the last write.
+            view.session.action(owner, TAB, ["close"])
+
+    viewer.wfile.write.side_effect = receive
+    monkeypatch.setattr(view.subprocess, "Popen", stub)
+    with pytest.raises(view.Denied):
+        viewer.video("invalid")
+    assert not commands
+    with pytest.raises(view.Denied):
+        viewer.video(owner)
+    assert len(commands) == 2
+    assert frames == [bytes((9, 8, 7)) * 540 * 960]
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
+@pytest.mark.parametrize("final_status", [0, 1])
+def test_snapshot_finishing_after_expiry_sends_no_late_pixels(
+    view, tmp_path, monkeypatch, final_status
+):
+    viewer = view.Viewer.__new__(view.Viewer)
+    send = Mock()
+    monkeypatch.setattr(viewer, "send_event", send)
+    clock = Mock()
+    clock.monotonic.return_value = 0.0
+    monkeypatch.setattr(view, "time", clock)
+    fixture = tmp_path / "synthetic.rgb"
+    fixture.write_bytes(struct.pack("<4I", 720, 1280, 1, 1) + bytes(view.RAW_SIZE - 16))
+    count = 0
+    select_io = view.select.select
+
+    def delayed_read(*args):
+        if count == 2:
+            clock.monotonic.return_value = 45.0
+        return select_io(*args)
+
+    monkeypatch.setattr(view.select, "select", delayed_read)
+
+    @contextmanager
+    def capture(cookie, action):
+        nonlocal count
+        assert action == "screencap" and count < 2
+        count += 1
+        with fixture.open("rb") as data:
+            proc = Mock(stdout=data)
+            proc.wait.return_value = 0 if count == 1 else final_status
+            yield proc
+            clock.monotonic.return_value = 0.2 if count == 1 else 45.0
+
+    monkeypatch.setattr(viewer, "capture", capture)
+    if final_status:
+        with pytest.raises(view.Denied):
+            viewer.snapshots("owner", 1.0)
+    else:
+        viewer.snapshots("owner", 1.0)
+    assert count == 2
+    packets = [event.args[1] for event in send.call_args_list]
+    assert sum(packet.startswith(b"data:") for packet in packets) == 1
+    assert (b": capture-expired\n\n" in packets) == (final_status == 0)
+
+
+def test_only_authenticated_owner_can_request_fixed_yuu_install(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    install = Mock(return_value={"yuu": True})
+    monkeypatch.setattr(view.phone, "install_yuu_apk", install)
+    with pytest.raises(view.Denied):
+        view.session.action("other", TAB, ["yuu-apk"])
+    with pytest.raises(view.Denied):
+        view.session.action(owner, "other", ["yuu-apk"])
+    with pytest.raises(view.phone.Refused):
+        view.session.action(owner, TAB, ["yuu-apk", "url"])
+    install.assert_not_called()
+    assert view.session.action(owner, TAB, ["yuu-apk"]) == {"yuu": True}
+    install.assert_called_once_with()
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
 def test_refresh_reuses_pending_flow_and_old_entries_are_bounded(view, https):
     view.phone.dispatch(["operator"])
     _, first, _ = https()
@@ -490,18 +698,27 @@ def test_https_identity_boundary_frame_stream_and_revocation(
     assert https("/action", "POST", b'["home"]', owner)[0] == 200
     assert https("/video", "POST", b"[]", cookie)[0] == 403
     start = subprocess.Popen
+    exit_status = 124
 
     def synth(cmd, **kwargs):
-        assert (
-            "screenrecord" in cmd and "--output-format=frames" in cmd and cmd[-1] == "-"
+        assert cmd[-3:] == ["shell", "-T", view.CAPTURE_COMMAND]
+        assert cmd[-1] == (
+            "trap 'kill -TERM -- -$$' HUP; timeout --foreground -k 5 -s HUP 120 "
+            'screenrecord --output-format=frames --size 540x960 - & child=$!; wait "$child"; exit $?'
         )
+        assert "-x" not in cmd and "exec-out" not in cmd
         return start(
             [
                 "python3",
                 "-I",
                 "-S",
                 "-c",
-                f"import sys; sys.stdout.buffer.write({view.HEADER!r} + bytes({view.FRAME}))",
+                (
+                    "import sys; "
+                    f"sys.stdout.buffer.write({view.HEADER!r} + bytes({view.FRAME}) + "
+                    f"{view.HEADER!r} + bytes([1]) * {view.FRAME}); "
+                    f"sys.exit({exit_status})"
+                ),
             ],
             **kwargs,
         )
@@ -509,9 +726,20 @@ def test_https_identity_boundary_frame_stream_and_revocation(
     monkeypatch.setattr(view.subprocess, "Popen", synth)
     status, headers, body = https("/video", "POST", b"[]", owner)
     assert status == 200 and "no-store" in headers["Cache-Control"]
-    assert zlib.decompress(base64.b64decode(body.split(b"data:")[1])) == bytes(
-        view.FRAME
-    )
+    frames = [
+        zlib.decompress(base64.b64decode(line[5:]))
+        for line in body.splitlines()
+        if line.startswith(b"data:")
+    ]
+    # EOF still flushes the last pending update when Android stops capture.
+    assert frames == [bytes(view.FRAME), bytes([1]) * view.FRAME]
+    assert b": capture-expired" not in body
+    monkeypatch.setattr(view, "CAPTURE_SECONDS", 0)
+    status, _, body = https("/video", "POST", b"[]", owner)
+    assert status == 200 and body.endswith(b": capture-expired\n\n")
+    for exit_status in (0, 17):
+        status, _, body = https("/video", "POST", b"[]", owner)
+        assert status == 200 and b": capture-expired" not in body
     assert https("/action", "POST", b'["close"]', owner)[0] == 200
     assert https("/video", "POST", b"[]", owner)[0] == 403
     log = capsys.readouterr()

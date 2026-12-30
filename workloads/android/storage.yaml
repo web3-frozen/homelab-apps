@@ -1,7 +1,23 @@
+# Retain the original Android 14 phone and private lock for rollback. Its
+# userdata and ADB identity must never be mounted on a newer system image.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: android-home
+  namespace: android
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 16Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: android-home-api36
   namespace: android
   annotations:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false

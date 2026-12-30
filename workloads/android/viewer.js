@@ -5,18 +5,28 @@
 const byId = (id) => document.getElementById(id);
 const canvas = byId("phone");
 const context = canvas.getContext("2d", { alpha: false });
+const frame = context.createImageData(canvas.width, canvas.height);
 const cover = byId("cover");
 const notice = byId("status");
 const tab = crypto.randomUUID().replaceAll("-", "");
 let stream;
 let touch;
 let busy = false;
+let deviceDeadline = 0;
 let finished = false;
+let installGeneration = 0;
 
-function conceal(message) {
+function conceal(message, videoEnded = false) {
   touch = undefined;
   stream?.abort();
   stream = undefined;
+  frame.data.fill(0);
+  // A normal end of Android's 120s capture does not end this visible,
+  // authenticated tab. Hiding, exiting or losing the connection does.
+  if (!videoEnded) {
+    installGeneration++;
+    byId("install").disabled = false;
+  }
   context.clearRect(0, 0, canvas.width, canvas.height);
   cover.textContent = message;
   cover.hidden = false;
@@ -43,11 +53,24 @@ function request(path, args, signal) {
 async function action(...args) {
   if (busy || finished) return false;
   busy = true;
+  const generation = installGeneration;
+  let checkScheduled = false;
   try {
-    const response = await request("/action", args, AbortSignal.timeout(55000));
+    if (args[0] === "yuu-apk") {
+      byId("install").disabled = true;
+      notice.textContent = "正在下載和驗證 yuu，請保持此頁開啟。";
+    }
+    // Two package checks (20s each) and one install (45s) can share a request.
+    const timeout = ["yuu-apk", "yuu"].includes(args[0]) ? 100000 : 55000;
+    if (args[0] === "yuu-apk" || args[0] === "yuu") {
+      deviceDeadline = performance.now() + timeout;
+    }
+    const response = await request("/action", args, AbortSignal.timeout(timeout));
     if (!response.ok) {
-      notice.textContent = args[0] === "yuu"
-        ? "未能開啟 yuu，請先在 Play 商店確認安裝完成。"
+      notice.textContent = args[0] === "yuu-apk"
+        ? "無法確認安裝，請先檢查應用程式清單。"
+        : args[0] === "yuu"
+        ? "未能開啟 yuu，請先確認安裝完成。"
         : "操作未獲確認。請先核對畫面，如已逾時請在 T3 重新執行登入指令。";
       return false;
     }
@@ -61,9 +84,28 @@ async function action(...args) {
         ? "已停止串流。要再次操作，請在 T3 終端重新執行登入指令。"
         : "手機已返回主畫面，可以關閉此頁。";
     } else if (args[0] === "connect") {
+      byId("package").hidden = result.yuu;
       notice.textContent = result.yuu
         ? "已偵測到 yuu。可開啟 App 或返回主畫面。"
-        : "按「yuu 商店頁」即可在手機開啟官方下載頁。";
+        : "直接安裝使用 Aptoide 的發行商簽署版本，毋須登入 Google。";
+    } else if (args[0] === "yuu-apk") {
+      if (result.downloading === true) {
+        // Only a confirmed download in progress can schedule the next
+        // request. Never retry a lost installation response or a hidden tab.
+        const check = () => {
+          if (finished || generation !== installGeneration || document.hidden) return;
+          if (busy) setTimeout(check, 500);
+          else void action("yuu-apk");
+        };
+        if (generation === installGeneration && !document.hidden) {
+          checkScheduled = true;
+          setTimeout(check, 2000);
+        }
+        return true;
+      }
+      if (result.yuu !== true) throw new Error("Missing package confirmation");
+      byId("package").hidden = true;
+      notice.textContent = "yuu 已安裝，可以按「開啟 yuu」。";
     } else {
       notice.textContent = "已連接。請在手機畫面上直接操作。";
     }
@@ -74,16 +116,27 @@ async function action(...args) {
     return false;
   } finally {
     busy = false;
+    deviceDeadline = 0;
+    if (args[0] === "yuu-apk" && !checkScheduled && generation === installGeneration) {
+      byId("install").disabled = false;
+    }
   }
 }
 
+function unpack(encoded) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(encoded);
+  const raw = atob(encoded);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
 async function draw(encoded, channel) {
-  const packed = Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0));
+  const packed = unpack(encoded);
   const decoded = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate"));
   const rgb = new Uint8Array(await new Response(decoded).arrayBuffer());
   if (rgb.length !== canvas.width * canvas.height * 3) throw new Error("Frame size");
-  if (channel !== stream || document.hidden || finished) return;
-  const frame = context.createImageData(canvas.width, canvas.height);
+  if (channel !== stream || channel.signal.aborted || document.hidden || finished) return;
   for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
     frame.data[j] = rgb[i];
     frame.data[j + 1] = rgb[i + 1];
@@ -96,6 +149,31 @@ async function draw(encoded, channel) {
   byId("resume").hidden = !byId("confirm").hidden;
 }
 
+// Drain the network while decoding. Keep at most one waiting frame, so a
+// slow browser catches up immediately instead of replaying old screens.
+function latestFrame(channel) {
+  let pending;
+  let decoding = false;
+  channel.signal.addEventListener("abort", () => { pending = undefined; }, { once: true });
+  return async (encoded) => {
+    if (channel !== stream || channel.signal.aborted) return;
+    pending = encoded;
+    if (decoding) return;
+    decoding = true;
+    try {
+      while (pending && channel === stream && !channel.signal.aborted) {
+        const current = pending;
+        pending = undefined;
+        await draw(current, channel);
+      }
+    } catch {
+      channel.abort();
+    } finally {
+      decoding = false;
+    }
+  };
+}
+
 async function connect() {
   if (finished || busy || stream || document.hidden) return;
   const channel = new AbortController();
@@ -103,9 +181,21 @@ async function connect() {
   byId("retry").hidden = true;
   cover.textContent = "正在連接手機…";
   let watchdog;
+  let expired = false;
+  let videoEnded = false;
+  const checkStream = () => {
+    // Installation and launch hold the device lock that also guards
+    // heartbeats. Give only the current request its bounded reply window.
+    const remaining = deviceDeadline - performance.now();
+    if (remaining > 0 && stream === channel && !document.hidden) {
+      watchdog = setTimeout(checkStream, Math.min(15000, remaining));
+    } else {
+      channel.abort();
+    }
+  };
   const heartbeat = () => {
     clearTimeout(watchdog);
-    watchdog = setTimeout(() => channel.abort(), 15000);
+    watchdog = setTimeout(checkStream, 15000);
   };
   try {
     if (!("DecompressionStream" in window)) {
@@ -119,26 +209,32 @@ async function connect() {
       notice.textContent = "同時只能使用一個分頁。請關閉其他分頁，或在 T3 重新執行登入指令。";
       return;
     }
+    const render = latestFrame(channel);
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     while (stream === channel) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        videoEnded = expired && !buffer && !channel.signal.aborted;
+        break;
+      }
       heartbeat();
       buffer += value;
-      if (buffer.length > 3000000) throw new Error("Stream limit");
       let end;
       while ((end = buffer.indexOf("\n\n")) !== -1) {
+        if (end > 3000000) throw new Error("Stream limit");
         const event = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
-        if (event.startsWith("data:")) await draw(event.slice(5), channel);
+        expired = event === ": capture-expired";
+        if (event.startsWith("data:")) void render(event.slice(5));
       }
+      if (buffer.length > 3000000) throw new Error("Stream limit");
     }
   } catch {
     if (channel === stream) notice.textContent = "串流中斷。請重新連接畫面或在 T3 重新執行登入指令。";
   } finally {
     clearTimeout(watchdog);
-    if (channel === stream) conceal("畫面連線已結束");
+    if (channel === stream) conceal("畫面連線已結束", videoEnded);
   }
 }
 
@@ -161,10 +257,14 @@ canvas.addEventListener("pointerup", (event) => {
   touch = undefined;
   const end = point(event);
   const duration = Math.round(performance.now() - time);
-  if (Math.hypot(start[0] - end[0], start[1] - end[1]) < 12 && duration < 500) {
+  const distance = Math.hypot(start[0] - end[0], start[1] - end[1]);
+  if (distance < 12 && duration < 500) {
     void action("tap", ...start);
   } else {
-    void action("swipe", ...start, ...end, Math.min(3000, Math.max(100, duration)));
+    // Android starts the gesture on pointerup. Shorten quick flicks without
+    // changing deliberate slow drags or long presses.
+    const replay = distance >= 100 && duration < 450 ? Math.round(duration * 0.55) : duration;
+    void action("swipe", ...start, ...end, Math.min(3000, Math.max(80, replay)));
   }
 });
 canvas.addEventListener("contextmenu", (event) => event.preventDefault());
@@ -172,6 +272,7 @@ for (const button of document.querySelectorAll("[data-action]")) {
   button.onclick = () => action(button.dataset.action);
 }
 byId("close").onclick = () => action("close");
+byId("install").onclick = () => action("yuu-apk");
 byId("resume").onclick = () => {
   byId("resume").hidden = true;
   byId("confirm").hidden = false;

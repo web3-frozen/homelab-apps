@@ -20,6 +20,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # read-only ConfigMap, -I -S
+import yuu_apk
+
 YUU = "com.yuurewards.app"
 STORE = "com.android.vending"
 ADB = "/opt/android/platform-tools/adb"
@@ -30,6 +33,7 @@ TLS = Path("/tls")
 CLIENT = Path("/control/client.crt")
 SETUP = Path("/setup/phone.sock")
 KEYS = {"home", "back", "enter", "wake", "delete"}
+download: yuu_apk.Download | None = None
 
 
 class Refused(Exception):
@@ -78,7 +82,9 @@ def adb(*args: str) -> bytes:
         capture_output=True,
         stdin=subprocess.DEVNULL,
         check=False,
-        timeout=45 if "uiautomator" in args or "-W" in args else 20,
+        timeout=45
+        if "uiautomator" in args or "-W" in args or "install-multiple" in args
+        else 20,
     )
     if result.returncode:
         raise Refused("Device operation failed. Check boot and ADB readiness.")
@@ -89,6 +95,40 @@ def installed(package: str) -> bool:
     # pm path returns exit 1 for an absent package on some Android releases.
     output = adb("shell", "pm", "list", "packages", package)
     return f"package:{package}".encode() in output.splitlines()
+
+
+def install_yuu_apk() -> dict[str, bool]:
+    # Called only under the device lock after private and setup checks, or by
+    # the current authenticated browser operator. There are no caller inputs.
+    global download
+    if download and download.worker.is_alive():
+        return {"downloading": True}
+    if installed(YUU):
+        if download:
+            download.directory.cleanup()
+            download = None
+        return {"yuu": True}
+    if download is None:
+        abis = adb("shell", "getprop", "ro.product.cpu.abilist").strip().split(b",")
+        if b"arm64-v8a" not in abis:
+            raise Refused("This device does not advertise ARM64 support.")
+        download = yuu_apk.Download()
+        return {"downloading": True}
+    ready, download = download, None
+    try:
+        if len(ready.files) != len(yuu_apk.PARTS):
+            raise Refused("Could not verify the yuu package download.")
+        for path, (_, _, digest) in zip(ready.files, yuu_apk.PARTS):
+            yuu_apk.verify(path, digest)
+        # ADB's default is to replace an installed package. -R refuses it.
+        reply = adb("install-multiple", "-R", *map(str, ready.files))
+        if b"Success" not in reply.splitlines() or not installed(YUU):
+            raise Refused("Android did not confirm the yuu installation.")
+        return {"yuu": True}
+    except OSError:
+        raise Refused("Could not verify the yuu package files.") from None
+    finally:
+        ready.directory.cleanup()
 
 
 def foreground() -> str:
@@ -149,16 +189,34 @@ def launch(action: str) -> dict[str, str]:
             STORE,
         ]
     else:
-        if not installed(YUU):
-            raise Refused("Install yuu HK & Macau in Google Play first.")
-        intent = [
+        # A launcher activity need not have CATEGORY_DEFAULT. Resolve the
+        # exact package's launcher as Android does, then launch it explicitly.
+        launcher = [
             "-a",
             "android.intent.action.MAIN",
             "-c",
             "android.intent.category.LAUNCHER",
+        ]
+        result = adb(
+            "shell",
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            *launcher,
             "-p",
             YUU,
-        ]
+        )
+        component = result.strip().split(b"\n")[-1]
+        if (
+            len(component) > 512
+            or not component.startswith(YUU.encode() + b"/")
+            or not re.fullmatch(
+                rb"\.?[A-Za-z_][A-Za-z0-9_.]*", component.split(b"/", 1)[1]
+            )
+        ):
+            raise Refused("Cannot find the installed yuu HK & Macau launcher.")
+        intent = [*launcher, "-n", component.decode("ascii")]
     result = adb("shell", "am", "start", "-W", *intent)
     if b"Status: ok" not in result:
         raise Refused("Android did not confirm the launch.")
@@ -229,11 +287,17 @@ def dispatch(request: Any) -> Any:
         raise Refused("Private mode. Only the operator can resume control.")
     if SETUP.is_socket():
         return initial_setup(request)
+    if request == ["yuu-apk"]:
+        return install_yuu_apk()
     if request == ["status"]:
+        release = adb("shell", "getprop", "ro.build.version.release").strip()
+        if not re.fullmatch(rb"[0-9]{1,2}(?:\.[0-9]{1,2})?", release):
+            raise Refused("Cannot verify Android version.")
         return {
             "private": False,
             "setup_required": False,
             "node": os.environ.get("NODE_NAME"),
+            "android_version": release.decode("ascii"),
             "booted": adb("shell", "getprop", "sys.boot_completed").strip() == b"1",
             "play_store": installed(STORE),
             "yuu": installed(YUU),
@@ -377,6 +441,7 @@ if __name__ == "__main__":
         private_mode(sys.argv[1])
     elif len(sys.argv) == 1:
         context()
+        yuu_apk.clean_staging()
         socketserver.TCPServer.allow_reuse_address = True
         with socketserver.TCPServer(("0.0.0.0", 8443), Handler) as server:
             server.serve_forever()

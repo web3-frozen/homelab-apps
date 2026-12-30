@@ -30,7 +30,7 @@ if [[ -n ${KUBERNETES_SERVICE_HOST:-} || ${HOSTNAME:-} == t3code-* || $1 == web 
   "$phone/venv/bin/python" -I "$phone/android_mcp.py" operator
   echo "Agent 已暫停。請於 5 分鐘內在獲准網絡的私人瀏覽器開啟"
   echo "https://android.dummysui.monster/"
-  echo "使用 Authentik 登入。只在手機畫面輸入 Google 帳戶及驗證碼。"
+  echo "使用 Authentik 登入。可直接安裝 yuu APK，或使用 Play 商店。只在手機畫面輸入帳戶及驗證碼。"
   echo "完成後可在操作頁選擇「返回主畫面並恢復 Agent」。關閉頁面會保留暫停狀態。"
   exit 0
 fi
@@ -39,7 +39,7 @@ if [[ $1 == pause || $1 == resume ]]; then control "$1"; exit 0; fi
 for tool in adb scrcpy kubectl; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 done
-kubectl -n android rollout status deployment/android --timeout=25m
+kubectl -n android rollout status deployment/android --timeout=40m
 
 # kubectl connects to loopback in the Pod. Never expose the ADB server on the LAN.
 log=$(mktemp)

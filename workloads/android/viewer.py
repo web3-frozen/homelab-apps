@@ -18,6 +18,8 @@ import threading
 import time
 import urllib.parse
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,23 @@ WINDOW, IDLE, LIFETIME = 300, 180, 900
 WIDTH, HEIGHT = 540, 960
 FRAME = WIDTH * HEIGHT * 3
 HEADER = struct.pack("<5I", FRAME + 16, WIDTH, HEIGHT, WIDTH * 3, 3)
+FRAME_INTERVAL = 1 / 15
+CAPTURE_SECONDS = 120
+CAPTURE_EXPIRED = 124  # Android toybox timeout, propagated by ADB shell v2
+# ADB gives its shell an isolated process group and sends only that shell
+# SIGHUP on disconnect. Keep both helpers in that group. An interruptible
+# wait lets the shell retire its own group immediately, even before a frame.
+# This fixed program must never include request, browser or device data.
+CAPTURE_COMMAND = (
+    "trap 'kill -TERM -- -$$' HUP; "
+    f"timeout --foreground -k 5 -s HUP {CAPTURE_SECONDS} "
+    f"screenrecord --output-format=frames --size {WIDTH}x{HEIGHT} - "
+    '& child=$!; wait "$child"; exit $?'
+)
+STREAM_BYTES_PER_SECOND = 4_000_000
+WRITE_TIMEOUT = 0.75
+FIRST_FRAME_TIMEOUT = 6.0
+RAW_SIZE = 16 + 720 * 1280 * 4
 
 
 class Denied(Exception):
@@ -46,6 +65,22 @@ class Denied(Exception):
 def require(condition: object) -> None:
     if not condition:
         raise Denied
+
+
+def display_rgb(raw: bytearray) -> bytearray:
+    """Scale Android 16 screencap RGBA8888 to the existing 540 x 960 RGB stream."""
+    require(len(raw) == RAW_SIZE and struct.unpack_from("<3I", raw) == (720, 1280, 1))
+    result = bytearray(FRAME)
+    src, dst = memoryview(raw)[16:], memoryview(result)
+    # Take three of every four pixels in each dimension, dropping alpha.
+    for y in range(HEIGHT):
+        source = (4 * y + 2) // 3 * 720 * 4
+        line = src[source : source + 720 * 4]
+        out = dst[y * WIDTH * 3 : (y + 1) * WIDTH * 3]
+        for column, pixel in enumerate((0, 2, 3)):
+            for channel in range(3):
+                out[3 * column + channel :: 9] = line[4 * pixel + channel :: 16]
+    return result
 
 
 def request_auth(
@@ -274,6 +309,8 @@ class Session:
         if args in (["store"], ["yuu"]):
             phone.launch(args[0])
             return {"ok": True}
+        if args == ["yuu-apk"]:
+            return phone.install_yuu_apk()
         return phone.gesture(args[0], args[1:])
 
 
@@ -477,9 +514,27 @@ class Viewer(BaseHTTPRequestHandler):
                     "text/javascript; charset=utf-8",
                 )
 
-    def video(self, cookie: str) -> None:
-        # Android's virtual display streams RGB888 frames to stdout. Never
-        # create a recording, screenshot file, shared cache or history.
+    def send_event(
+        self, cookie: str, event: bytes, *, until: float | None = None
+    ) -> bool:
+        # Revocation must cover the last byte sent. A stalled stream must
+        # also release the device lock promptly for input or operator exit.
+        with phone.locked():
+            session.check(cookie)
+            if until is not None and time.monotonic() >= until:
+                return False
+            timeout = self.connection.gettimeout()
+            try:
+                self.connection.settimeout(WRITE_TIMEOUT)
+                self.wfile.write(event)
+                return True
+            finally:
+                self.connection.settimeout(timeout)
+
+    @contextmanager
+    def capture(self, cookie: str, *args: str) -> Iterator[subprocess.Popen[bytes]]:
+        # Only the two fixed calls below can start a capture. No files, shared
+        # cache or history. Recheck ownership both at launch and at each write.
         with phone.locked():
             session.check(cookie)
             proc = subprocess.Popen(
@@ -491,57 +546,19 @@ class Viewer(BaseHTTPRequestHandler):
                     "5037",
                     "-s",
                     "emulator-5554",
-                    "exec-out",
-                    "screenrecord",
-                    "--output-format=frames",
-                    "--size",
-                    f"{WIDTH}x{HEIGHT}",
-                    "--time-limit",
-                    "120",
-                    "-",
+                    # The pinned platform-tools and API 36 support shell v2.
+                    # -T keeps binary stdout intact and propagates Android's
+                    # process status, unlike exec-out on transport EOF.
+                    "shell",
+                    "-T",
+                    *args,
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
         try:
-            assert proc.stdout is not None
-            self.started = True
-            self.respond(200, kind="text/event-stream")
-            self.wfile.write(b": connected\n\n")
-            fd = proc.stdout.fileno()
-            buf = bytearray()
-            latest = bytearray()
-            next_frame = 0.0
-            heartbeat = time.monotonic() + 2
-            while True:
-                # Coalesce bursty updates, but always deliver the last one
-                # even if the display immediately stops changing.
-                wait = max(0.0, next_frame - time.monotonic()) if latest else 1.0
-                ready, _, _ = select.select([fd], [], [], wait)
-                now = time.monotonic()
-                if now >= heartbeat:
-                    with phone.locked():
-                        session.check(cookie)
-                        self.wfile.write(b": live\n\n")
-                    heartbeat = now + 2
-                if ready:
-                    chunk = os.read(fd, min(65536, FRAME + len(HEADER) - len(buf)))
-                    if not chunk:
-                        break
-                    buf.extend(chunk)
-                    if len(buf) == FRAME + len(HEADER):
-                        require(buf.startswith(HEADER))
-                        latest, buf = buf, bytearray()
-                if latest and now >= next_frame:
-                    packet = base64.b64encode(
-                        zlib.compress(memoryview(latest)[len(HEADER) :], 2)
-                    )
-                    with phone.locked():
-                        session.check(cookie)
-                        self.wfile.write(b"data:" + packet + b"\n\n")
-                    latest.clear()
-                    next_frame = now + 0.16
+            yield proc
         finally:
             proc.terminate()
             try:
@@ -551,6 +568,115 @@ class Viewer(BaseHTTPRequestHandler):
                 proc.wait()
             if proc.stdout:
                 proc.stdout.close()
+
+    def snapshots(self, cookie: str, expires: float) -> None:
+        # A renderer can start screenrecord but never produce its first frame.
+        # Use the normal Android display API, retaining secure-window masking.
+        delivered = False
+        while time.monotonic() < expires:
+            start = time.monotonic()
+            if delivered and expires - start < 0.5:
+                time.sleep(max(0.0, expires - start))
+                break
+            raw = bytearray()
+            with self.capture(cookie, "screencap") as proc:
+                assert proc.stdout is not None
+                fd = proc.stdout.fileno()
+                # Waiting for the device lock is not capture time. If an
+                # action delays a heartbeat, drain a ready pipe before timing
+                # out. RAW_SIZE also bounds the total bytes we can drain.
+                deadline = time.monotonic() + 30
+                heartbeat = time.monotonic() + 2
+                while True:
+                    ready, _, _ = select.select([fd], [], [], 1.0)
+                    now = time.monotonic()
+                    require(ready or now < deadline)
+                    if now >= heartbeat:
+                        self.send_event(cookie, b": live\n\n")
+                        heartbeat = now + 2
+                    if ready:
+                        chunk = os.read(fd, min(65536, RAW_SIZE + 1 - len(raw)))
+                        if not chunk:
+                            break
+                        raw.extend(chunk)
+                        require(len(raw) <= RAW_SIZE)
+                require(proc.wait(timeout=3) == 0)
+            # Validate an in-flight final capture through completion. Do not
+            # send its pixels if the stream ended while Android was working.
+            rgb = display_rgb(raw)
+            if time.monotonic() >= expires:
+                break
+            packet = base64.b64encode(zlib.compress(rgb, 1))
+            if not self.send_event(cookie, b"data:" + packet + b"\n\n", until=expires):
+                break
+            delivered = True
+            delay = max(0.25, len(packet) / STREAM_BYTES_PER_SECOND)
+            time.sleep(max(0.0, start + delay - time.monotonic()))
+        if delivered:
+            self.send_event(cookie, b": capture-expired\n\n")
+
+    def video(self, cookie: str) -> None:
+        # The Android 16 RGB frame loop does not consult the screenrecord
+        # encoder's --time-limit. Bound it in Android.
+        expires = time.monotonic() + CAPTURE_SECONDS
+        with self.capture(cookie, CAPTURE_COMMAND) as proc:
+            assert proc.stdout is not None
+            self.started = True
+            self.respond(200, kind="text/event-stream")
+            self.send_event(cookie, b": connected\n\n")
+            fd = proc.stdout.fileno()
+            buf = bytearray()
+            latest = bytearray()
+            next_frame = 0.0
+            heartbeat = time.monotonic() + 2
+            first = time.monotonic() + FIRST_FRAME_TIMEOUT
+            while True:
+                # Coalesce bursty updates, but always deliver the last one
+                # even if the display immediately stops changing.
+                wait = max(0.0, next_frame - time.monotonic()) if latest else 1.0
+                ready, _, _ = select.select([fd], [], [], wait)
+                now = time.monotonic()
+                # A long package transaction can block a heartbeat until
+                # after Android has exited. Drain queued bytes and check its
+                # exit code before declaring the capture stalled.
+                if not ready and now > expires + 6:
+                    return
+                if now >= heartbeat:
+                    self.send_event(cookie, b": live\n\n")
+                    heartbeat = now + 2
+                eof = False
+                if ready:
+                    chunk = os.read(fd, min(65536, FRAME + len(HEADER) - len(buf)))
+                    eof = not chunk
+                    buf.extend(chunk)
+                    if len(buf) == FRAME + len(HEADER):
+                        require(buf.startswith(HEADER))
+                        latest, buf = buf, bytearray()
+                if latest and (now >= next_frame or eof):
+                    packet = base64.b64encode(
+                        zlib.compress(memoryview(latest)[len(HEADER) :], 1)
+                    )
+                    self.send_event(cookie, b"data:" + packet + b"\n\n", until=expires)
+                    latest.clear()
+                    # Preserve fast UI motion without sending photo-sized
+                    # frames faster than the tunnel can usefully deliver.
+                    next_frame = now + max(
+                        FRAME_INTERVAL, len(packet) / STREAM_BYTES_PER_SECOND
+                    )
+                if eof:
+                    # A dropped or truncated capture must never be treated
+                    # as a normal rotation by an in-progress APK request.
+                    if (
+                        next_frame
+                        and not buf
+                        and now >= expires
+                        and proc.wait(timeout=3) == CAPTURE_EXPIRED
+                    ):
+                        self.send_event(cookie, b": capture-expired\n\n")
+                    return
+                if not next_frame and not buf and now >= first and proc.poll() is None:
+                    break
+        self.snapshots(cookie, expires)
 
 
 class Server(ThreadingHTTPServer):
@@ -579,6 +705,7 @@ def expire_idle() -> None:
 
 
 if __name__ == "__main__":
+    phone.yuu_apk.clean_staging()
     with phone.locked():
         if (phone.WEB / "active").exists():
             session.finish()
