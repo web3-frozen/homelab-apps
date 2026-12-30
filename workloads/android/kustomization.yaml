@@ -14,15 +14,18 @@ configMapGenerator:
     namespace: android
     files:
       - boot.py
+      - system_image.py
   - name: android-control
     namespace: android
     files:
       - control.py
+      - yuu_apk.py
       - client.crt
   - name: android-viewer
     namespace: android
     files:
       - control.py
+      - yuu_apk.py
       - viewer.py
       - viewer.html
       - viewer.js

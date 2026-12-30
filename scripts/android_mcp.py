@@ -4,11 +4,13 @@
 # ///
 """Project-local stdio MCP for the private Android device."""
 
+import asyncio
 import base64
 import json
 import socket
 import ssl
 import sys
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,30 +33,67 @@ mcp = FastMCP(
 )
 
 
-def command(*args: str | int) -> Any:
+def identity_context() -> ssl.SSLContext:
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(IDENTITY / "client.crt", IDENTITY / "client.key")
+    return context
+
+
+def decode_result(line: bytes) -> Any:
+    if not line.endswith(b"\n"):
+        raise ToolError("Incomplete Android response.")
+    response = json.loads(line)
+    if "error" in response:
+        raise ToolError(response["error"])
+    return response["result"]
+
+
+def command(*args: str | int) -> Any:
     try:
-        context.load_cert_chain(IDENTITY / "client.crt", IDENTITY / "client.key")
+        context = identity_context()
         with (
             socket.create_connection(SERVICE, timeout=5) as raw,
             context.wrap_socket(raw, server_hostname=SERVER_NAME) as conn,
         ):
-            conn.settimeout(70)
+            # Status can issue four ADB queries. Launch also resolves the activity.
+            conn.settimeout(100 if args in (("yuu",), ("status",)) else 70)
             conn.sendall(json.dumps(args).encode() + b"\n")
             with conn.makefile("rb") as reader:
                 line = reader.readline(7_000_000)
-        if not line.endswith(b"\n"):
-            raise ToolError("Incomplete Android response.")
-        response = json.loads(line)
+        return decode_result(line)
     except (OSError, ValueError) as exc:
         # Never retry a tap automatically, even if the response was lost.
         raise ToolError(
             f"Android connection failed ({type(exc).__name__}). Check status before retrying."
         ) from None
-    if "error" in response:
-        raise ToolError(response["error"])
-    return response["result"]
+
+
+async def apk_request() -> Any:
+    # Keep connection setup and the send in this cancellable task. A detached
+    # thread could finish a TLS handshake and send after MCP cancellation.
+    try:
+        async with asyncio.timeout(10):
+            reader, writer = await asyncio.open_connection(
+                *SERVICE,
+                ssl=identity_context(),
+                server_hostname=SERVER_NAME,
+                ssl_handshake_timeout=5,
+                ssl_shutdown_timeout=3,
+                limit=4096,
+            )
+        try:
+            async with asyncio.timeout(100):
+                writer.write(b'["yuu-apk"]\n')
+                await writer.drain()
+                return decode_result(await reader.readline())
+        finally:
+            writer.close()
+            await writer.wait_closed()
+    except (OSError, ValueError) as exc:
+        raise ToolError(
+            f"Android connection failed ({type(exc).__name__}). Check status before retrying."
+        ) from None
 
 
 @mcp.tool()
@@ -67,6 +106,21 @@ def status() -> dict[str, Any]:
 def open_yuu(destination: Literal["store", "yuu"] = "store") -> dict[str, str]:
     """Open the official yuu HK & Macau Play listing, or launch the installed app."""
     return command(destination)
+
+
+@mcp.tool()
+async def install_yuu_apk() -> dict[str, bool]:
+    """Install the pinned publisher-signed yuu split set. Never replace an app."""
+    deadline = time.monotonic() + 210
+    while True:
+        result = await apk_request()
+        if result == {"yuu": True}:
+            return {"yuu": True}
+        if result != {"downloading": True} or time.monotonic() >= deadline:
+            raise ToolError("Could not verify yuu installation. Check status.")
+        # Only poll while the server explicitly confirms it has not yet
+        # attempted installation. Never replay a failed or lost response.
+        await asyncio.sleep(2)
 
 
 @mcp.tool()
@@ -138,6 +192,7 @@ if __name__ == "__main__":
         ["status"],
         ["store"],
         ["install"],
+        ["yuu-apk"],
         ["yuu"],
         ["operator"],
         ["operator-check"],
@@ -145,7 +200,12 @@ if __name__ == "__main__":
     ):
         try:
             action = sys.argv[1]
-            result = prepare_yuu_install() if action == "install" else command(action)
+            if action == "install":
+                result = prepare_yuu_install()
+            elif action == "yuu-apk":
+                result = asyncio.run(install_yuu_apk())
+            else:
+                result = command(action)
             if action in ("operator", "pause"):
                 expected = {"private": True}
                 if action == "operator":
@@ -160,5 +220,5 @@ if __name__ == "__main__":
             sys.exit(str(exc))
     else:
         sys.exit(
-            "Use status, store, install, yuu, pause, operator, operator-check or stdio MCP."
+            "Use status, store, install, yuu-apk, yuu, pause, operator, operator-check or stdio MCP."
         )

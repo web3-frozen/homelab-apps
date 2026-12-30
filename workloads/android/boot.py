@@ -17,7 +17,8 @@ from pathlib import Path
 SDK = Path(os.environ["ANDROID_HOME"])
 ADB = str(SDK / "platform-tools/adb")
 EMULATOR = str(SDK / "emulator/emulator")
-IMAGE = "system-images/android-34/google_apis_playstore/x86_64"
+TARGET = "android-36.1"
+IMAGE = f"system-images/{TARGET}/google_apis_playstore/x86_64"
 SETUP = Path("/setup/phone.sock")
 PENDING = Path.home() / ".android/initial-setup"
 CONFIG = f"""AvdId=phone
@@ -26,7 +27,7 @@ PlayStore.enabled=true
 abi.type=x86_64
 hw.cpu.arch=x86_64
 hw.cpu.ncore=2
-hw.ramSize=2560
+hw.ramSize=3072
 hw.device.name=pixel_6
 hw.keyboard=yes
 hw.lcd.width=720
@@ -77,20 +78,28 @@ def drop_privileges() -> None:
 
 def prepare(home: Path) -> None:
     if not (SDK / IMAGE / "system.img").is_file():
-        sys.exit("Missing API 34 Google Play image")
+        sys.exit("Missing API 36.1 Google Play image")
     android = home / ".android"
     phone = android / "avd/phone.avd"
+    profile = phone.parent / "phone.ini"
+    if phone.exists() and (
+        not profile.is_file()
+        or f"target={TARGET}" not in profile.read_text().splitlines()
+    ):
+        sys.exit("Refusing to reuse a different or unidentified Android profile")
     if not phone.exists():
         # A new phone may need USB debugging enabled through Android Settings.
         # Never open this path for an existing device or after provisioning.
-        android.mkdir(parents=True, exist_ok=True)
+        phone.parent.mkdir(parents=True, exist_ok=True)
         (android / "initial-setup").touch(mode=0o600)
-    phone.mkdir(parents=True, exist_ok=True)
+        # Publish the target before the first AVD directory exists. A power
+        # loss during creation must never leave an unidentified phone.
+        staging = profile.with_suffix(".tmp")
+        staging.write_text(f"avd.ini.encoding=UTF-8\npath={phone}\ntarget={TARGET}\n")
+        staging.replace(profile)
+        phone.mkdir()
     # Only regenerate the device description, never its disks, keys or accounts.
     (phone / "config.ini").write_text(CONFIG)
-    (phone.parent / "phone.ini").write_text(
-        f"avd.ini.encoding=UTF-8\npath={phone}\ntarget=android-34\n"
-    )
     key = android / "adbkey"
     if not key.exists():
         subprocess.run([ADB, "keygen", str(key)], check=True, timeout=15)

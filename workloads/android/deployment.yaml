@@ -7,8 +7,8 @@ metadata:
     app: android
 spec:
   replicas: 1
-  # 15 minutes for startup, plus image pull, PVC attachment and scheduling.
-  progressDeadlineSeconds: 1500
+  # First boot can need a Google SDK download as well as a cold AVD boot.
+  progressDeadlineSeconds: 2400
   revisionHistoryLimit: 2
   strategy:
     type: Recreate
@@ -49,8 +49,10 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: prepare-home
+          # Pinned emulator 37.3.10 and platform-tools. The API 34 system
+          # bundled with this runner is unused. Mount the Google SDK below.
           image: &image budtmo/docker-android:emulator_playstore_14.0_v3.9.1-p3@sha256:af534a3f8d968e9e86a10d39dd7bbed874f4f7686f9d269389e701089eb7df70
-          command: [/usr/bin/mkdir, -p, -m, "0700", /data/home, /data/control]
+          command: [/usr/bin/mkdir, -p, -m, "0700", /data/home, /data/control, /data/sdk]
           securityContext: &unprivileged
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -66,6 +68,24 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+        - name: prepare-image
+          image: *image
+          command: [/usr/bin/python3, -I, -S, /boot-android/system_image.py]
+          securityContext: *unprivileged
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          volumeMounts:
+            - name: boot
+              mountPath: /boot-android
+              readOnly: true
+            - name: data
+              mountPath: /images
+              subPath: sdk
       containers:
         - name: emulator
           image: *image
@@ -94,7 +114,7 @@ spec:
               ephemeral-storage: 1Gi
               devices.homelab.local/kvm: 1
             limits:
-              cpu: "2"
+              cpu: "3"
               memory: 5Gi
               ephemeral-storage: 3Gi
               devices.homelab.local/kvm: 1
@@ -126,6 +146,10 @@ spec:
             - name: data
               mountPath: /home/androidusr
               subPath: home
+            - name: data
+              mountPath: /opt/android/system-images/android-36.1/google_apis_playstore/x86_64
+              subPath: sdk/acdfbae7ed778026b9527a87b1813b481360c6050cab3d2f1c1e3ce9e9fdf420/x86_64
+              readOnly: true
             - name: tmp
               mountPath: /tmp
             - name: shm
@@ -148,8 +172,9 @@ spec:
               cpu: 25m
               memory: 48Mi
             limits:
-              cpu: 250m
+              cpu: 500m
               memory: 192Mi
+              ephemeral-storage: 384Mi
           ports:
             - name: control
               containerPort: 8443
@@ -169,6 +194,8 @@ spec:
               subPath: control
             - name: control-tmp
               mountPath: /tmp
+            - name: control-packages
+              mountPath: /packages
             - name: handoff
               mountPath: /handoff
             - name: setup
@@ -186,8 +213,9 @@ spec:
               cpu: 25m
               memory: 48Mi
             limits:
-              cpu: 500m
+              cpu: "1"
               memory: 192Mi
+              ephemeral-storage: 384Mi
           ports:
             - name: operator
               containerPort: 8444
@@ -207,6 +235,8 @@ spec:
               subPath: control
             - name: viewer-tmp
               mountPath: /tmp
+            - name: viewer-packages
+              mountPath: /packages
             - name: handoff
               mountPath: /handoff
             - name: setup
@@ -215,7 +245,7 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: android-home
+            claimName: android-home-api36
         - name: boot
           configMap:
             name: android-boot
@@ -237,6 +267,12 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 16Mi
+        - name: viewer-packages
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: control-packages
+          emptyDir:
+            sizeLimit: 256Mi
         - name: tls
           secret:
             secretName: android-control-tls
