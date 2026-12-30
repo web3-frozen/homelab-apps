@@ -403,6 +403,7 @@ def dispatch(request: Any) -> Any:
             raise Refused("Finish initial setup before login.")
         drain_setup_gesture()
         (STATE / "private").touch(mode=0o600)
+        (STATE / "releasing").unlink(missing_ok=True)
         # A new pause or operator request cancels any in-flight offer to
         # resume. Only the authenticated viewer can create a fresh offer.
         (WEB / "confirming").unlink(missing_ok=True)
@@ -415,7 +416,15 @@ def dispatch(request: Any) -> Any:
         # Record the request even if the viewer has yet to clear its old lock.
         (WEB / "pending").touch(mode=0o600)
         return {"private": True, "operator_requested": True}
-    if any(p.exists() for p in (STATE / "private", STATE / "login", WEB / "active")):
+    if any(
+        p.exists()
+        for p in (
+            STATE / "private",
+            STATE / "releasing",
+            STATE / "login",
+            WEB / "active",
+        )
+    ):
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
@@ -559,8 +568,10 @@ def private_mode(action: str) -> None:
             if login.exists():
                 sys.exit("Operator login still active. Close scrcpy before resuming.")
             marker.unlink(missing_ok=True)
+            (STATE / "releasing").unlink(missing_ok=True)
         elif action in {"pause", "begin-login", "end-login"}:
             marker.touch(mode=0o600)
+            (STATE / "releasing").unlink(missing_ok=True)
             if action == "begin-login":
                 if SETUP.is_socket():
                     sys.exit("Finish initial setup before login. Agent paused.")

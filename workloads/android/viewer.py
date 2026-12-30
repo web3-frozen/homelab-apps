@@ -273,8 +273,10 @@ class Session:
         if release_by is None:
             active.unlink(missing_ok=True)
             return
-        # Keep the second gate on tmpfs while persistent storage is busy.
-        # Both checks and any rollback run under the shared device lock.
+        # A durable gate survives a process exit, slow unlink or failed
+        # rollback. Only the final commit below authorizes agent requests.
+        releasing = phone.STATE / "releasing"
+        releasing.touch(mode=0o600, exist_ok=False)
         try:
             require(time.monotonic() < release_by)
             private.unlink()
@@ -282,9 +284,10 @@ class Session:
             active.unlink()
             require(time.monotonic() < release_by)
         except (Denied, OSError):
-            private.touch(mode=0o600)
             active.unlink(missing_ok=True)
+            releasing.replace(private)
             raise
+        releasing.unlink()
 
     def discard_handoff(self) -> None:
         self.handoff = None

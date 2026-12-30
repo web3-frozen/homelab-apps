@@ -600,6 +600,51 @@ def test_deadline_crossed_while_closing_cannot_grant_control(view, monkeypatch, 
     assert view.phone.dispatch(["status"]) == {"private": True}
 
 
+def test_failed_release_and_rollback_remain_private_across_restart(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    unlink, touch, replace = Path.unlink, Path.touch, Path.replace
+    private = view.phone.STATE / "private"
+    active = view.phone.WEB / "active"
+
+    def stall(path, **kwargs):
+        unlink(path, **kwargs)
+        if path == active:
+            monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+
+    def fail_touch(path, **kwargs):
+        if path == private and not active.exists():
+            raise OSError("test persistent storage failure")
+        return touch(path, **kwargs)
+
+    def fail_replace(path, target):
+        if target == private:
+            raise OSError("test persistent storage failure")
+        return replace(path, target)
+
+    with monkeypatch.context() as slow:
+        slow.setattr(Path, "unlink", stall)
+        slow.setattr(Path, "touch", fail_touch)
+        slow.setattr(Path, "replace", fail_replace)
+        slow.setattr(view.time, "sleep", Mock())
+        slow.setattr(
+            view.phone,
+            "foreground",
+            Mock(return_value="com.android.launcher3/.Launcher"),
+        )
+        with pytest.raises(OSError):
+            view.session.action(owner, TAB, command)
+    view.phone.adb.reset_mock()
+    view.session = view.Session()
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    with pytest.raises(view.phone.Refused):
+        view.phone.dispatch(["yuu"])
+    view.phone.adb.assert_not_called()
+    assert view.phone.dispatch(["pause"]) == {"private": True}
+    assert private.exists() and not (view.phone.STATE / "releasing").exists()
+
+
 @pytest.mark.parametrize("event", ["adb", "timeout", "idle", "absolute"])
 def test_interrupted_handoff_keeps_phone_private_and_consumes_consent(
     view, monkeypatch, event
