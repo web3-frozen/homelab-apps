@@ -6,6 +6,7 @@ import base64
 import hashlib
 import http.client
 import json
+import mmap
 import os
 import re
 import secrets
@@ -22,7 +23,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))  # -I -S, only the read-only application mount
@@ -164,6 +165,12 @@ def pending() -> int:
     return 0
 
 
+class Handoff(NamedTuple):
+    tab: str
+    confirmation: str
+    expires: float
+
+
 class Session:
     """One browser per phone. Operations run under the same lock as MCP and scrcpy."""
 
@@ -171,6 +178,8 @@ class Session:
         self.flows: dict[str, tuple[int, str, str]] = {}
         self.owner = ""
         self.tab = ""
+        self.draining_tab = ""
+        self.handoff: Handoff | None = None
         self.expires = self.idle = 0.0
         self.streaming = threading.Lock()
 
@@ -226,7 +235,13 @@ class Session:
         authorize(fields["code"][0], verifier)
         with phone.locked():
             require(not self.owner and pending() == generation)
-            (phone.WEB / "active").touch(mode=0o600, exist_ok=False)
+            active = phone.WEB / "active"
+            if active.exists():
+                # The previous owner was revoked but tmpfs cleanup failed.
+                # Only a fresh, verified login can reclaim this orphan.
+                self.finish(expired=True)
+                require(pending() == generation)
+            active.touch(mode=0o600, exist_ok=False)
             (phone.WEB / "pending").unlink()
             self.flows.clear()
             self.owner = secrets.token_urlsafe(32)
@@ -251,21 +266,109 @@ class Session:
             # terminal launch across an idle timeout, never a browser grant.
             self.finish(expired=True)
 
-    def finish(self, resume: bool = False, *, expired: bool = False) -> None:
+    def finish(self, *, expired: bool = False, release_by: float | None = None) -> None:
         # A dropped tab, a timeout and a sidecar restart must all fail closed.
-        (phone.STATE / "private").touch(mode=0o600)
+        private, active = phone.STATE / "private", phone.WEB / "active"
+        private.touch(mode=0o600)
         self.owner = ""
         self.tab = ""
+        self.draining_tab = ""
+        self.discard_handoff()
         self.flows.clear()
-        (phone.WEB / "active").unlink(missing_ok=True)
         if not expired:
             (phone.WEB / "pending").unlink(missing_ok=True)
-        if resume:
-            (phone.STATE / "private").unlink()
+        if release_by is None:
+            active.unlink(missing_ok=True)
+            return
+        # A zero byte on the PVC keeps control paused across process exits,
+        # slow unlinks and failed rollbacks. Prepare and fault in the page
+        # before the deadline check so no directory operation commits consent.
+        releasing = phone.STATE / "releasing"
+        try:
+            fd = os.open(releasing, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except OSError:
+            # The persistent private marker has not been removed.
+            active.unlink(missing_ok=True)
+            raise
+        try:
+            os.ftruncate(fd, 1)
+            with mmap.mmap(fd, 1, access=mmap.ACCESS_WRITE) as gate:
+                gate[0] = 0
+                os.fsync(fd)
+                directory = os.open(phone.STATE, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+                require(time.monotonic() < release_by)
+                private.unlink()
+                require(time.monotonic() < release_by)
+                active.unlink()
+                gate[0] = 0
+                require(time.monotonic() < release_by)
+                # This in-memory decision is the grant. The controller
+                # consumes it under the same lock on its first request.
+                gate[0] = 1
+        except (Denied, OSError):
+            active.unlink(missing_ok=True)
+            releasing.replace(private)
+            raise
+        finally:
+            os.close(fd)
 
-    def action(self, cookie: str, tab: str, args: Any) -> dict[str, bool]:
+    def discard_handoff(self) -> None:
+        self.handoff = None
+        (phone.WEB / "confirming").unlink(missing_ok=True)
+
+    def action(
+        self, cookie: str, tab: str, args: Any
+    ) -> dict[str, bool] | dict[str, str]:
         self.check(cookie)
-        require(isinstance(args, list) and args and isinstance(args[0], str))
+        require(tab and isinstance(args, list) and args and isinstance(args[0], str))
+        # The owner may be unable to stream. Reserve only the consent dialog,
+        # never a display, input rights or extra session time. The marker is
+        # shared with control.py so a new pause can cancel an outstanding offer.
+        if self.handoff and (
+            time.monotonic() >= self.handoff.expires
+            or not (phone.WEB / "confirming").exists()
+        ):
+            self.discard_handoff()
+        require(not self.handoff or self.handoff.tab == tab)
+        if args in (["close"], ["prepare-resume"]):
+            # A reload has a new tab ID. The authenticated owner can recover
+            # a dead display, but cannot take over a different live tab.
+            require(
+                not self.streaming.locked() or tab == (self.tab or self.draining_tab)
+            )
+        if args == ["close"]:
+            self.finish()
+            return {"private": True}
+        if args == ["prepare-resume"]:
+            # Keep the draining capture's owner for close/cancel only.
+            if self.tab:
+                self.draining_tab = self.tab
+            self.tab = ""  # revoke display and input, including queued frames
+            (phone.WEB / "confirming").touch(mode=0o600)
+            self.handoff = Handoff(
+                tab, secrets.token_urlsafe(24), time.monotonic() + 60
+            )
+            return {"confirmation": self.handoff.confirmation}
+        if args[0] in ("cancel-resume", "resume"):
+            offer = self.handoff
+            if not offer:
+                raise Denied
+            require(
+                len(args) == 2
+                and isinstance(args[1], str)
+                and args[1].isascii()
+                and secrets.compare_digest(args[1], offer.confirmation)
+            )
+            self.discard_handoff()
+            if args[0] == "cancel-resume":
+                return {"cancelled": True}
+            return self.resume(cookie, offer.expires)
+        # A late connect must not invalidate a visible confirmation.
+        require(not self.handoff)
         if args[0] == "ready":
             # A manual reconnect may outlast an emulator restart. Do not
             # claim a tab, wake the device or extend either session deadline.
@@ -278,41 +381,8 @@ class Session:
                 == b"1"
             )
             return {"ready": ready}
-        if args == ["connect"] and not self.streaming.locked():
-            self.tab = tab
-        require(tab and self.tab == tab)
-        # A late wake after a reboot must not grant a fresh idle window.
-        if args != ["connect"]:
-            self.idle = time.monotonic() + IDLE
-        if args == ["close"]:
-            self.finish()
-            return {"private": True}
-        if args == ["resume"]:
-            # No handover from a sign-in screen. Ask Android to bring the
-            # launcher forward and check actual focus under the device lock.
-            phone.gesture("home", [])
-            deadline = time.monotonic() + 6
-            for attempt in range(12):
-                time.sleep(0.25)
-                if time.monotonic() >= deadline:
-                    break
-                try:
-                    package = phone.foreground().partition("/")[0]
-                except phone.Refused:
-                    # A transition can briefly have no focused window.
-                    # No more input, and keep the lock if focus stays unknown.
-                    if attempt == 11:
-                        raise
-                    continue
-                if package in {
-                    "com.google.android.apps.nexuslauncher",
-                    "com.android.launcher3",
-                }:
-                    self.check(cookie)
-                    self.finish(resume=True)
-                    return {"private": False}
-            raise Denied
         if args == ["connect"]:
+            require(not self.streaming.locked())
             phone.gesture("wake", [])
             # This AVD has a hardware keyboard. Enable Android's soft keyboard
             # so credentials never pass through an input-text or clipboard API.
@@ -321,7 +391,11 @@ class Session:
             )
             installed = phone.installed(phone.YUU)
             self.check(cookie)
+            self.tab = tab
+            self.draining_tab = ""
             return {"yuu": installed}
+        require(self.tab == tab)
+        self.idle = time.monotonic() + IDLE
         if args in (["store"], ["yuu"]):
             result = phone.launch(args[0])
             return {"ok": args == ["store"] or result["foreground"] == phone.YUU}
@@ -330,6 +404,31 @@ class Session:
         if args == ["yuu-status"]:
             return phone.yuu_status()
         return phone.gesture(args[0], args[1:])
+
+    def resume(self, cookie: str, expires: float) -> dict[str, bool]:
+        # Never grant from an app or a sign-in screen. Home runs at most once.
+        require(time.monotonic() < min(expires, self.expires, self.idle))
+        phone.gesture("home", [])
+        deadline = min(expires, self.expires, self.idle, time.monotonic() + 6)
+        for attempt in range(12):
+            time.sleep(0.25)
+            require(time.monotonic() < deadline)
+            try:
+                package = phone.foreground().partition("/")[0]
+            except phone.Refused:
+                # Focus can be absent while the launcher starts.
+                if attempt == 11:
+                    raise
+                continue
+            if package in {
+                "com.google.android.apps.nexuslauncher",
+                "com.android.launcher3",
+            }:
+                self.check(cookie)
+                require(time.monotonic() < deadline)
+                self.finish(release_by=deadline)
+                return {"private": False}
+        raise Denied
 
 
 session = Session()
@@ -539,6 +638,7 @@ class Viewer(BaseHTTPRequestHandler):
         # also release the device lock promptly for input or operator exit.
         with phone.locked():
             session.check(cookie)
+            require(session.tab)
             if until is not None and time.monotonic() >= until:
                 return False
             timeout = self.connection.gettimeout()
@@ -555,6 +655,7 @@ class Viewer(BaseHTTPRequestHandler):
         # cache or history. Recheck ownership both at launch and at each write.
         with phone.locked():
             session.check(cookie)
+            require(session.tab)
             proc = subprocess.Popen(
                 [
                     phone.ADB,

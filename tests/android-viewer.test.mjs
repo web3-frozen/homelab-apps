@@ -6,6 +6,7 @@ import { deflateSync } from "node:zlib";
 import { setImmediate } from "node:timers/promises";
 
 const source = await readFile(new URL("../workloads/android/viewer.js", import.meta.url), "utf8");
+const confirmation = "x".repeat(32);
 
 async function display(t, config = {}) {
   const events = {};
@@ -23,6 +24,8 @@ async function display(t, config = {}) {
     events[name] = callback;
   }
   const document = { getElementById, hidden: false, addEventListener, querySelectorAll: () => buttons };
+  getElementById("finish").hidden = false;
+  for (const id of ["screen", "confirm", "controls", "retry"]) getElementById(id).hidden = true;
   const rendered = Promise.withResolvers();
   const paints = [];
   let paintBuffer;
@@ -34,7 +37,7 @@ async function display(t, config = {}) {
     width: 540, height: 960, addEventListener,
     getBoundingClientRect: () => ({ top: 10, left: 10, width: 360, height: 640 }),
     setPointerCapture() {},
-    getContext: () => ({
+    getContext: () => config.noCanvas ? null : ({
       createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
       clearRect: () => { cleared = true; },
       putImageData(image) {
@@ -54,6 +57,7 @@ async function display(t, config = {}) {
     assert.equal(options.redirect, "error");
     assert.match(options.headers["X-Android-Tab"], /^[a-f0-9]{32}$/);
     if (path === "/video") {
+      if (config.landing) assert.fail("Handoff must not start a video");
       const body = new ReadableStream({
         start(controller) {
           stream = controller;
@@ -74,6 +78,11 @@ async function display(t, config = {}) {
     assert.equal(path, "/action");
     const cmd = JSON.parse(options.body);
     actions.push(cmd);
+    if (cmd[0] === "prepare-resume") return config.prepare?.() ?? Response.json({ confirmation });
+    if (cmd[0] === "cancel-resume") {
+      assert.equal(options.keepalive, true);
+      return config.cancel?.() ?? Response.json({ cancelled: true });
+    }
     if (cmd[0] === "ready") return config.ready?.(options.signal) ?? Response.json({ ready: true });
     if (cmd[0] === "connect") {
       if (actions.length > 1 && config.reconnect) return config.reconnect(options.signal);
@@ -99,6 +108,11 @@ async function display(t, config = {}) {
     AbortController, performance: clock, clearTimeout,
     AbortSignal: { timeout(ms) { budgets.push(ms); return AbortSignal.timeout(ms); } },
     setTimeout(fn, ms) {
+      if (ms === 1000) {
+        if (config.enableConsent) return config.enableConsent(fn);
+        fn();
+        return;
+      }
       if (config.watchdog && ms === 15000) return config.watchdog(fn);
       if (config.wait && ms === 4000) return config.wait(fn);
       if (config.deadline && ms === 120000) return config.deadline(fn);
@@ -106,6 +120,9 @@ async function display(t, config = {}) {
       return setTimeout(fn, ms);
     },
   }, { timeout: 1000 });
+  assert.deepEqual(actions, []);
+  if (config.landing) return { controls, events, document, actions, paints };
+  void controls.start.onclick();
   assert.deepEqual(Array.from(await rendered.promise), [91, 91, 91, 255]);
   await setImmediate();
   assert.ok(stream);
@@ -376,11 +393,13 @@ for (const phase of ["ready", "reconnect"]) {
     await controls.retry.onclick();
     assert.match(controls.reason.textContent, /T3/);
     assert.equal(controls.retry.hidden, false);
+    assert.equal(controls.resume.hidden, false);
     assert.equal(reloads, 0);
     document.hidden = true;
     events.visibilitychange();
     document.hidden = false;
     assert.match(controls.retry.textContent, /重新整理/);
+    assert.equal(controls.resume.hidden, false);
     await controls.retry.onclick();
     assert.equal(reloads, 1);
     assert.deepEqual(actions, [["connect"], ["ready"], ...(phase === "ready" ? [] : [["connect"]])]);
@@ -480,16 +499,140 @@ test("live display maps taps, clamps swipes and clears when hidden", { timeout: 
   assert.ok(!("keydown" in events || "paste" in events));
 });
 
+test("a double click or held pointer cannot accept an offer, even after cancellation", async (t) => {
+  const enable = [];
+  const { controls, actions } = await display(t, {
+    landing: true, enableConsent: (callback) => enable.push(callback),
+  });
+  await controls.resume.onclick();
+  assert.equal(controls.allow.disabled, true);
+  await controls.allow.onclick({ detail: 2 });
+  await controls.cancel.onclick();
+  await controls.resume.onclick();
+  enable[0]();
+  assert.equal(controls.allow.disabled, true);
+  controls.allow.onpointerdown({ button: 0, isPrimary: true });
+  enable[1]();
+  assert.equal(controls.allow.disabled, false);
+  await controls.allow.onclick({ detail: 1 });
+  controls.allow.onpointerdown({ button: 0, isPrimary: true });
+  await controls.allow.onclick({ detail: 2 });
+  assert.deepEqual(actions, [["prepare-resume"], ["cancel-resume", confirmation], ["prepare-resume"]]);
+  // Keyboard activation after the warning is a deliberate new action.
+  await controls.allow.onclick({ detail: 0 });
+  assert.deepEqual(actions.at(-1), ["resume", confirmation]);
+});
+
+test("the private landing can hand off without a wake, yuu launch or video", async (t) => {
+  const { controls, actions, paints } = await display(t, { landing: true, noCanvas: true });
+  assert.equal(controls.screen.hidden, true);
+  await controls.allow.onclick();
+  assert.deepEqual(actions, []);
+  await controls.resume.onclick();
+  assert.equal(controls.confirm.hidden, false);
+  assert.deepEqual(actions, [["prepare-resume"]]);
+  await controls.allow.onclick();
+  await controls.allow.onclick();
+  assert.deepEqual(actions, [["prepare-resume"], ["resume", confirmation]]);
+  assert.deepEqual(paints, []);
+  assert.match(controls.badge.textContent, /已恢復/);
+});
+
+for (const stage of ["preparing", "confirming"]) {
+  test("hide cancels an unsubmitted handoff while " + stage, async (t) => {
+    const prepared = Promise.withResolvers();
+    const { controls, actions, events, document } = await display(t, {
+      landing: true, prepare: () => prepared.promise,
+    });
+    const pending = controls.resume.onclick();
+    if (stage === "confirming") {
+      prepared.resolve(Response.json({ confirmation }));
+      await pending;
+    }
+    document.hidden = true;
+    events.visibilitychange();
+    document.hidden = false;
+    if (stage === "preparing") prepared.resolve(Response.json({ confirmation }));
+    await pending;
+    assert.equal(controls.confirm.hidden, true);
+    await controls.allow.onclick();
+    assert.deepEqual(actions, [["prepare-resume"], ["cancel-resume", confirmation]]);
+  });
+}
+
+test("display waits for cancellation and old capture to finish", { timeout: 5000 }, async (t) => {
+  const cancelled = Promise.withResolvers();
+  const { controls, actions } = await display(t, { cancel: () => cancelled.promise });
+  await controls.resume.onclick();
+  const pending = controls.cancel.onclick();
+  assert.equal(controls.start.disabled, true);
+  void controls.start.onclick();
+  assert.deepEqual(actions, [["connect"], ["prepare-resume"], ["cancel-resume", confirmation]]);
+  cancelled.resolve(Response.json({ cancelled: true }));
+  await pending;
+  assert.equal(controls.start.disabled, false);
+  void controls.start.onclick();
+  while (!controls.cover.hidden) await setImmediate();
+  assert.deepEqual(actions.slice(3), [["ready"], ["connect"]]);
+});
+
+test("an offline handoff allows fresh consent, without replay or video", async (t) => {
+  let attempts = 0;
+  const { controls, actions } = await display(t, {
+    landing: true, resume: () => ++attempts === 1
+      ? new Response(null, { status: 503 }) : Response.json({ private: false }),
+  });
+  await controls.resume.onclick();
+  await controls.allow.onclick();
+  assert.equal(controls.finish.hidden, false);
+  assert.equal(controls.resume.hidden, false);
+  assert.equal(controls.confirm.hidden, true);
+  assert.match(controls.badge.textContent, /未確認/);
+  await controls.allow.onclick();
+  assert.equal(attempts, 1);
+  await controls.resume.onclick();
+  await controls.allow.onclick();
+  assert.deepEqual(actions, [
+    ["prepare-resume"], ["resume", confirmation],
+    ["prepare-resume"], ["resume", confirmation],
+  ]);
+  assert.match(controls.badge.textContent, /已恢復/);
+});
+
+test("a dropped video still offers consent without a reconnect", async (t) => {
+  const { controls, actions, endVideo, paintBuffer } = await display(t);
+  endVideo(false);
+  while (controls.cover.hidden) await setImmediate();
+  assert.equal(controls.resume.hidden, false);
+  await controls.resume.onclick();
+  assert.ok(paintBuffer.every((v) => v === 0));
+  await controls.allow.onclick();
+  assert.deepEqual(actions, [["connect"], ["prepare-resume"], ["resume", confirmation]]);
+});
+
+test("a lost handoff result is never replayed and never claims success", async (t) => {
+  const { controls, actions } = await display(t, {
+    landing: true, resume: () => { throw new TypeError("disconnected"); },
+  });
+  await controls.resume.onclick();
+  await controls.allow.onclick();
+  await controls.allow.onclick();
+  assert.deepEqual(actions, [["prepare-resume"], ["resume", confirmation]]);
+  assert.match(controls.badge.textContent, /未確認/);
+  assert.match(controls.status.textContent, /pause/);
+});
+
 test("handing back to the agent needs a second deliberate click", { timeout: 5000 }, async (t) => {
   const { controls, actions, concealed } = await display(t);
-  controls.resume.onclick();
+  await controls.resume.onclick();
   assert.equal(controls.confirm.hidden, false);
-  controls.cancel.onclick();
+  await controls.cancel.onclick();
   assert.equal(controls.confirm.hidden, true);
-  assert.deepEqual(actions, [["connect"]]);
-  controls.resume.onclick();
   await controls.allow.onclick();
-  assert.deepEqual(actions.at(-1), ["resume"]);
+  assert.deepEqual(actions, [["connect"], ["prepare-resume"], ["cancel-resume", confirmation]]);
+  await controls.resume.onclick();
+  await controls.allow.onclick();
+  assert.deepEqual(actions.at(-1), ["resume", confirmation]);
   assert.equal(controls.finish.hidden, true);
   assert.ok(concealed());
   assert.match(controls.badge.textContent, /已恢復/);
@@ -506,16 +649,16 @@ test("ending a session never resumes control", { timeout: 5000 }, async (t) => {
 test("a confirmed handover excludes close until its reply", { timeout: 5000 }, async (t) => {
   const reply = Promise.withResolvers();
   const { controls, actions } = await display(t, { resume: () => reply.promise });
-  controls.resume.onclick();
+  await controls.resume.onclick();
   const pending = controls.allow.onclick();
   assert.equal(controls.close.disabled, true);
   await controls.close.onclick();
-  assert.deepEqual(actions, [["connect"], ["resume"]]);
+  assert.deepEqual(actions, [["connect"], ["prepare-resume"], ["resume", confirmation]]);
   reply.resolve(new Response(null, { status: 403 }));
   await pending;
   assert.equal(controls.close.disabled, false);
   await controls.close.onclick();
-  assert.deepEqual(actions, [["connect"], ["resume"], ["close"]]);
+  assert.deepEqual(actions, [["connect"], ["prepare-resume"], ["resume", confirmation], ["close"]]);
 });
 
 test("end clears live pixels immediately even when another action and close are pending", { timeout: 5000 }, async (t) => {

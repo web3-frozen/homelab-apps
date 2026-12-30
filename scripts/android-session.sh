@@ -30,8 +30,8 @@ if [[ -n ${KUBERNETES_SERVICE_HOST:-} || ${HOSTNAME:-} == t3code-* || $1 == web 
   "$phone/venv/bin/python" -I "$phone/android_mcp.py" operator
   echo "Agent 已暫停。請於 5 分鐘內在獲准網絡的私人瀏覽器開啟"
   echo "https://android.dummysui.monster/"
-  echo "使用 Authentik 登入。可直接安裝 yuu APK，或使用 Play 商店。只在手機畫面輸入帳戶及驗證碼。"
-  echo "完成後可在操作頁選擇「返回主畫面並恢復 Agent」。關閉頁面會保留暫停狀態。"
+  echo "使用 Authentik 登入。如要交接，選「交給 Agent」再按「確認恢復」，毋須開啟手機畫面或 yuu。"
+  echo "如要自行操作，選「顯示手機畫面」。只在手機畫面輸入帳戶及驗證碼。關閉頁面會保留暫停狀態。"
   exit 0
 fi
 

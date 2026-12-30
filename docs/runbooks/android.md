@@ -99,7 +99,8 @@ request. Wait for the terminal to print the address.
    agent-controlled browser tabs, shared screens and recordings. Complete the
    Authentik consent for **Android Operator**. Only the enrolled operator can
    use this page. The terminal prints the fixed address with no login token.
-2. Select **開啟 yuu** if installed. Otherwise choose the pinned APK above
+2. Select **顯示手機畫面** for private use, then **開啟 yuu** if installed.
+   Otherwise choose the pinned APK above
    or **yuu 商店頁** for Google Play. For Play, use the Android on-screen
    keyboard to sign into a dedicated Google account. Avoid syncing
    personal contacts, saved passwords or payment methods. Never enter
@@ -107,9 +108,29 @@ request. Wait for the terminal to print the address.
    **Dairy Farm Company Limited** and install it in Google Play. Stop if the
    device or region is incompatible. Do not substitute an unverified download.
 3. Use **結束操作，保持暫停** to leave the phone private. To hand it back,
-   finish all sensitive actions, select **返回主畫面並恢復 Agent** and confirm.
-   The viewer sends Home and checks the launcher before unlocking. Run MCP
-   `status` after handover to check `android_version="16"` and `yuu=true`.
+   finish all sensitive actions, select **交給 Agent** and read the privacy
+   warning, then press **確認恢復** within one minute. The confirmation is
+   disabled for the first second to prevent accidental double taps. This works from
+   the initial page or after video drops. You can skip step 2 entirely.
+
+The initial page starts no capture and sends no device input. The first
+handoff click clears the display and requests a single-use confirmation tied
+to the owner and tab. A new pause cancels it. Cancel or hide the tab to
+withdraw an offer. If the browser loses contact, the offer expires after
+one minute. A reloaded tab of the same authenticated browser can take over
+once there is no active stream or outstanding offer. Neither handoff click
+extends the session. The second click sends Home once. Control resumes only
+after Android reports a supported launcher in the foreground. A persistent
+`releasing` marker blocks agent access through cleanup, including failed
+rollbacks. Under the device lock, the viewer checks the deadline after
+the file removals and sets a single preallocated byte to record approval.
+The controller consumes only a complete approval on the next request.
+A new pause or operator request restores the private marker first.
+An offline phone has to finish booting first. After handoff check MCP
+`status` for `private=false`,
+`android_version="16"` and `yuu=true`. If a response was lost, check status
+before doing anything else. Use `bash scripts/android-session.sh pause` to
+ensure the phone stays private.
 
 The 540 × 960 stream targets up to 20 fps. Large frames are paced at about
 4 MB/s. The browser decodes the newest frame in each burst and can skip a

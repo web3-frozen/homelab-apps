@@ -392,6 +392,21 @@ def drain_setup_gesture() -> None:
             fcntl.flock(gesture, fcntl.LOCK_EX)
 
 
+def release_pending() -> bool:
+    # Caller holds the device lock. Only the exact committed byte authorizes
+    # cleanup. Missing data, a legacy empty marker or a torn grant stay private.
+    gate = STATE / "releasing"
+    try:
+        with gate.open("rb") as stream:
+            committed = stream.read(2) == b"\x01"
+    except FileNotFoundError:
+        return False
+    if not committed:
+        return True
+    gate.unlink()
+    return False
+
+
 def dispatch(request: Any) -> Any:
     if not isinstance(request, list) or not request or not isinstance(request[0], str):
         raise Refused("Invalid command.")
@@ -403,6 +418,10 @@ def dispatch(request: Any) -> Any:
             raise Refused("Finish initial setup before login.")
         drain_setup_gesture()
         (STATE / "private").touch(mode=0o600)
+        (STATE / "releasing").unlink(missing_ok=True)
+        # A new pause or operator request cancels any in-flight offer to
+        # resume. Only the authenticated viewer can create a fresh offer.
+        (WEB / "confirming").unlink(missing_ok=True)
         if request == ["pause"]:
             (WEB / "pending").unlink(missing_ok=True)
             return {"private": True}
@@ -412,7 +431,17 @@ def dispatch(request: Any) -> Any:
         # Record the request even if the viewer has yet to clear its old lock.
         (WEB / "pending").touch(mode=0o600)
         return {"private": True, "operator_requested": True}
-    if any(p.exists() for p in (STATE / "private", STATE / "login", WEB / "active")):
+    if (
+        any(
+            p.exists()
+            for p in (
+                STATE / "private",
+                STATE / "login",
+                WEB / "active",
+            )
+        )
+        or release_pending()
+    ):
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
@@ -551,12 +580,15 @@ def private_mode(action: str) -> None:
             sys.exit("Browser operator session active. Close it before resuming.")
         if action in {"resume", "begin-login", "pause"}:
             (WEB / "pending").unlink(missing_ok=True)
+            (WEB / "confirming").unlink(missing_ok=True)
         if action == "resume":
             if login.exists():
                 sys.exit("Operator login still active. Close scrcpy before resuming.")
             marker.unlink(missing_ok=True)
+            (STATE / "releasing").unlink(missing_ok=True)
         elif action in {"pause", "begin-login", "end-login"}:
             marker.touch(mode=0o600)
+            (STATE / "releasing").unlink(missing_ok=True)
             if action == "begin-login":
                 if SETUP.is_socket():
                     sys.exit("Finish initial setup before login. Agent paused.")

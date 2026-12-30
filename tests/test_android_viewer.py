@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import http.client
+import json
 import os
 import ssl
 import struct
@@ -68,6 +69,11 @@ def grant(view, monkeypatch):
     assert owner != nonce
     view.session.action(owner, TAB, ["connect"])
     return owner
+
+
+def prepare_handoff(view, owner, tab=TAB):
+    result = view.session.action(owner, tab, ["prepare-resume"])
+    return ["resume", result["confirmation"]]
 
 
 def test_separate_oidc_binding_only_names_the_operator():
@@ -274,14 +280,18 @@ def test_only_the_owner_can_act_and_consent_from_the_launcher(view, monkeypatch)
     monkeypatch.setattr(
         phone, "foreground", Mock(return_value="com.google.android.gms/.Login")
     )
+    confirm = prepare_handoff(view, owner)
     with pytest.raises(view.Denied):
-        view.session.action(owner, TAB, ["resume"])
+        view.session.action(owner, TAB, confirm)
+    phone.foreground.assert_called()
     assert phone.dispatch(["status"]) == {"private": True}
     phone.foreground.side_effect = [
         phone.Refused("No focused window"),
         "com.google.android.apps.nexuslauncher/.Main",
     ]
-    assert view.session.action(owner, TAB, ["resume"]) == {"private": False}
+    assert view.session.action(owner, TAB, prepare_handoff(view, owner)) == {
+        "private": False
+    }
     assert not (phone.STATE / "private").exists()
     assert not (phone.WEB / "active").exists()
     with pytest.raises(view.Denied):
@@ -397,6 +407,397 @@ def test_preflight_validates_the_trusted_issuer_without_starting_login(view, htt
     view.request_auth.return_value["issuer"] = "https://other.invalid/"
     assert https(method="HEAD")[0] == 403
     view.phone.adb.assert_not_called()
+
+
+def test_authenticated_handoff_needs_no_screen_or_wake(view, https, monkeypatch):
+    nonce, data = begin(view)
+    monkeypatch.setattr(view, "authorize", Mock())
+    owner = view.session.authenticate(nonce, data)
+    cookie = f"{view.COOKIE}={owner}"
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    monkeypatch.setattr(
+        view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+    )
+    deadlines = view.session.idle, view.session.expires
+
+    def post(command, identity=cookie, **headers):
+        return https(
+            "/action", "POST", json.dumps(command).encode(), identity, **headers
+        )
+
+    start = ["prepare-resume"]
+    assert post(start, "")[0] == 403
+    assert post(start, Origin="https://other.invalid")[0] == 403
+    assert post(start, **{"X-Android-Operator": "0"})[0] == 403
+    assert post(start + ["unexpected"])[0] == 403
+    assert post(["resume"])[0] == 403
+    assert post(["resume", "x" * 32])[0] == 403
+    status, headers, body = post(start)
+    assert status == 200 and "no-store" in headers["Cache-Control"]
+    confirm = ["resume", json.loads(body)["confirmation"]]
+    assert post(confirm, "")[0] == 403
+    assert post(confirm, **{"X-Android-Tab": "b" * 32})[0] == 403
+    assert post(start, **{"X-Android-Tab": "b" * 32})[0] == 403
+    assert post(["connect"], **{"X-Android-Tab": "b" * 32})[0] == 403
+    assert post(["yuu"])[0] == 403
+    assert https("/video", "POST", b"[]", cookie)[0] == 403
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    assert (view.session.idle, view.session.expires) == deadlines
+    view.phone.adb.assert_not_called()
+
+    status, _, body = post(confirm)
+    assert status == 200 and json.loads(body) == {"private": False}
+    assert post(confirm)[0] == 403
+    view.phone.adb.assert_called_once_with("shell", "input", "keyevent", "KEYCODE_HOME")
+    assert not view.session.owner and not (view.phone.STATE / "private").exists()
+
+
+@pytest.mark.parametrize(
+    "event", ["close", "timeout", "idle", "pause", "new", "cancel"]
+)
+def test_handoff_cannot_be_replayed_after_a_change(view, monkeypatch, event):
+    nonce, data = begin(view)
+    monkeypatch.setattr(view, "authorize", Mock())
+    owner = view.session.authenticate(nonce, data)
+    now = time.monotonic()
+    monkeypatch.setattr(view.time, "monotonic", lambda: now)
+    cmd = prepare_handoff(view, owner)
+    if event == "close":
+        assert view.session.action(owner, TAB, ["close"]) == {"private": True}
+    elif event == "timeout":
+        now += 61
+    elif event == "idle":
+        view.session.idle = now
+    elif event == "pause":
+        view.phone.dispatch(["pause"])
+    elif event == "new":
+        prepare_handoff(view, owner)
+    elif event == "cancel":
+        assert view.session.action(owner, TAB, ["cancel-resume", cmd[1]]) == {
+            "cancelled": True
+        }
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, cmd)
+    view.phone.adb.assert_not_called()
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
+@pytest.mark.parametrize("failed_wake", [True, False])
+def test_new_owner_tab_recovers_without_wake_or_capture(view, monkeypatch, failed_wake):
+    nonce, data = begin(view)
+    monkeypatch.setattr(view, "authorize", Mock())
+    owner = view.session.authenticate(nonce, data)
+    if failed_wake:
+        view.phone.adb.side_effect = view.phone.Refused()
+        with pytest.raises(view.phone.Refused):
+            view.session.action(owner, TAB, ["connect"])
+        assert not view.session.tab
+        view.phone.adb.side_effect = None
+    else:
+        view.session.action(owner, TAB, ["connect"])
+        with view.session.streaming:
+            for cmd in (["close"], ["prepare-resume"]):
+                with pytest.raises(view.Denied):
+                    view.session.action(owner, "b" * 32, cmd)
+    view.phone.adb.reset_mock()
+    deadlines = view.session.idle, view.session.expires
+    cmd = prepare_handoff(view, owner, "b" * 32)
+    assert not view.session.tab
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, ["cancel-resume", cmd[1]])
+    assert view.session.action(owner, "b" * 32, ["cancel-resume", cmd[1]]) == {
+        "cancelled": True
+    }
+    assert not (view.phone.WEB / "confirming").exists()
+    assert (view.session.idle, view.session.expires) == deadlines
+    assert view.session.action(owner, "c" * 32, ["close"]) == {"private": True}
+    view.phone.adb.assert_not_called()
+
+
+def test_late_display_and_cancel_cannot_override_new_consent(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    view.phone.adb.reset_mock()
+    first = prepare_handoff(view, owner)
+    second = prepare_handoff(view, owner)
+    for late in (["connect"], ["yuu"], ["tap", 1, 2], ["cancel-resume", first[1]]):
+        with pytest.raises(view.Denied):
+            view.session.action(owner, TAB, late)
+    with pytest.raises(view.Denied):
+        view.Viewer.send_event(Mock(), owner, b"stale video")
+    view.phone.adb.assert_not_called()
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    monkeypatch.setattr(
+        view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+    )
+    assert view.session.action(owner, TAB, second) == {"private": False}
+    view.phone.adb.assert_called_once_with("shell", "input", "keyevent", "KEYCODE_HOME")
+
+
+def test_owner_can_cancel_and_exit_as_their_capture_drains(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    view.phone.adb.reset_mock()
+    with view.session.streaming:
+        for _ in range(2):
+            cmd = prepare_handoff(view, owner)
+            view.session.action(owner, TAB, ["cancel-resume", cmd[1]])
+            for other in (["prepare-resume"], ["close"], ["connect"]):
+                with pytest.raises(view.Denied):
+                    view.session.action(owner, "b" * 32, other)
+            for stale in (["tap", 1, 2], ["yuu"]):
+                with pytest.raises(view.Denied):
+                    view.session.action(owner, TAB, stale)
+            assert view.session.action(owner, TAB, ["ready"]) == {"ready": False}
+        assert view.session.action(owner, TAB, ["close"]) == {"private": True}
+    view.phone.adb.assert_not_called()
+
+
+def test_consent_expiring_during_consumption_never_sends_home(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    view.phone.adb.reset_mock()
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    discard = view.session.discard_handoff
+
+    def consume():
+        discard()
+        monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+
+    monkeypatch.setattr(view.session, "discard_handoff", consume)
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    view.phone.adb.assert_not_called()
+
+
+@pytest.mark.parametrize("event", ["active", "private", "io-error"])
+def test_deadline_crossed_while_closing_cannot_grant_control(view, monkeypatch, event):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    unlink = Path.unlink
+
+    def unlink_slowly(path, **kwargs):
+        unlink(path, **kwargs)
+        if path == view.phone.STATE / "private":
+            assert (view.phone.WEB / "active").exists()
+            assert view.phone.dispatch(["status"]) == {"private": True}
+            if event == "io-error":
+                raise OSError("test failure after unlink")
+        if path.name == event:
+            monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+
+    monkeypatch.setattr(Path, "unlink", unlink_slowly)
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    monkeypatch.setattr(
+        view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+    )
+    with pytest.raises(OSError if event == "io-error" else view.Denied):
+        view.session.action(owner, TAB, command)
+    assert not view.session.owner
+    assert (view.phone.STATE / "private").exists()
+    assert not (view.phone.WEB / "active").exists()
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
+def test_handoff_cannot_be_committed_by_slow_final_unlink(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    gate = view.phone.STATE / "releasing"
+    unlink = Path.unlink
+
+    def stall(path, **kwargs):
+        if path == gate:
+            monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+        unlink(path, **kwargs)
+
+    with monkeypatch.context() as slow:
+        slow.setattr(Path, "unlink", stall)
+        slow.setattr(view.time, "sleep", Mock())
+        slow.setattr(
+            view.phone,
+            "foreground",
+            Mock(return_value="com.android.launcher3/.Launcher"),
+        )
+        assert view.session.action(owner, TAB, command) == {"private": False}
+        assert view.time.monotonic() < expiry
+    # The controller can consume a committed grant after expiry. Only the
+    # decision itself must fit inside the authenticated consent interval.
+    assert gate.read_bytes() == b"\x01"
+    monkeypatch.setattr(view.time, "monotonic", lambda: expiry + 1)
+    monkeypatch.setattr(view.phone, "phone_health", Mock(return_value={"ok": True}))
+    assert view.phone.dispatch(["health"]) == {"ok": True}
+    assert not gate.exists()
+
+
+@pytest.mark.parametrize("data", [b"", b"\0", b"\x01\x01", b"unrecognized"])
+def test_incomplete_release_never_allows_agent_input(view, data):
+    gate = view.phone.STATE / "releasing"
+    gate.write_bytes(data)
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    with pytest.raises(view.phone.Refused):
+        view.phone.dispatch(["yuu"])
+    view.phone.adb.assert_not_called()
+    assert gate.exists()
+
+
+def test_slow_release_preparation_keeps_phone_private(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    gate = view.phone.STATE / "releasing"
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    monkeypatch.setattr(
+        view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+    )
+
+    def stall(_fd):
+        assert gate.read_bytes() == b"\0"
+        assert view.phone.dispatch(["status"]) == {"private": True}
+        monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+
+    monkeypatch.setattr(view.os, "fsync", stall)
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    assert (view.phone.STATE / "private").exists()
+
+
+@pytest.mark.parametrize("command", ["pause", "operator"])
+def test_new_pause_cancels_unconsumed_grant(view, command):
+    gate = view.phone.STATE / "releasing"
+    gate.write_bytes(b"\x01")
+    assert view.phone.dispatch([command])["private"]
+    assert not gate.exists()
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    view.phone.adb.assert_not_called()
+
+
+def test_fresh_authenticated_operator_recovers_failed_release_creation(
+    view, monkeypatch
+):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    phone = view.phone
+    gate = phone.STATE / "releasing"
+    active = phone.WEB / "active"
+    real_open = os.open
+
+    def full(path, *args, **kwargs):
+        if path == gate:
+            raise OSError("no space for release")
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(view.os, "open", full)
+        fault.setattr(view.time, "sleep", Mock())
+        fault.setattr(
+            phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+        )
+        with pytest.raises(OSError, match="no space"):
+            view.session.action(owner, TAB, command)
+    assert not view.session.owner and not active.exists()
+    assert phone.dispatch(["status"]) == {"private": True}
+    phone.adb.reset_mock()
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    # Even if the tmpfs cleanup also failed, only a new verified operator
+    # can reclaim the orphaned marker. An invalid login cannot clear it.
+    active.touch(mode=0o600)
+    nonce, data = begin(view)
+    view.authorize.side_effect = view.Denied
+    with pytest.raises(view.Denied):
+        view.session.authenticate(nonce, data)
+    assert active.exists() and not view.session.owner
+    nonce, data = begin(view)
+    view.authorize.side_effect = None
+    new_owner = view.session.authenticate(nonce, data)
+    assert new_owner != owner and active.exists()
+    assert phone.dispatch(["status"]) == {"private": True}
+    with pytest.raises(view.Denied):
+        view.session.action(new_owner, TAB, command)
+    assert view.session.action(new_owner, TAB, ["close"]) == {"private": True}
+    assert not active.exists()
+    phone.adb.assert_not_called()
+
+
+def test_failed_release_and_rollback_remain_private_across_restart(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    unlink, touch, replace = Path.unlink, Path.touch, Path.replace
+    private = view.phone.STATE / "private"
+    active = view.phone.WEB / "active"
+
+    def stall(path, **kwargs):
+        unlink(path, **kwargs)
+        if path == active:
+            monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+
+    def fail_touch(path, **kwargs):
+        if path == private and not active.exists():
+            raise OSError("test persistent storage failure")
+        return touch(path, **kwargs)
+
+    def fail_replace(path, target):
+        if target == private:
+            raise OSError("test persistent storage failure")
+        return replace(path, target)
+
+    with monkeypatch.context() as slow:
+        slow.setattr(Path, "unlink", stall)
+        slow.setattr(Path, "touch", fail_touch)
+        slow.setattr(Path, "replace", fail_replace)
+        slow.setattr(view.time, "sleep", Mock())
+        slow.setattr(
+            view.phone,
+            "foreground",
+            Mock(return_value="com.android.launcher3/.Launcher"),
+        )
+        with pytest.raises(OSError):
+            view.session.action(owner, TAB, command)
+    view.phone.adb.reset_mock()
+    view.session = view.Session()
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    with pytest.raises(view.phone.Refused):
+        view.phone.dispatch(["yuu"])
+    view.phone.adb.assert_not_called()
+    assert view.phone.dispatch(["pause"]) == {"private": True}
+    assert private.exists() and not (view.phone.STATE / "releasing").exists()
+
+
+@pytest.mark.parametrize("event", ["adb", "timeout", "idle", "absolute"])
+def test_interrupted_handoff_keeps_phone_private_and_consumes_consent(
+    view, monkeypatch, event
+):
+    owner = grant(view, monkeypatch)
+    view.phone.adb.reset_mock()
+    now = time.monotonic()
+    monkeypatch.setattr(view.time, "monotonic", lambda: now)
+    monkeypatch.setattr(view.time, "sleep", Mock())
+
+    def focused():
+        nonlocal now
+        if event == "timeout":
+            now += 61
+        elif event == "idle":
+            now += 2
+        elif event == "absolute":
+            view.session.expires = now
+        return "com.android.launcher3/.Launcher"
+
+    monkeypatch.setattr(view.phone, "foreground", focused)
+    if event == "adb":
+        view.phone.adb.side_effect = view.phone.Refused()
+    view.session.idle = now + 1
+    command = prepare_handoff(view, owner)
+    with pytest.raises((view.Denied, view.phone.Refused)):
+        view.session.action(owner, TAB, command)
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    view.phone.adb.assert_called_once_with("shell", "input", "keyevent", "KEYCODE_HOME")
+    assert view.phone.dispatch(["status"]) == {"private": True}
 
 
 def test_reconnect_probe_is_owner_only_read_only_and_cannot_extend_idle(
