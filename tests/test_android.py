@@ -294,6 +294,196 @@ def test_reboot_preserves_data_and_identity(tmp_path, monkeypatch):
     )
 
 
+COLLISION = b"FATAL | Running multiple emulators with the same AVD is an experimental feature.\n"
+
+
+@pytest.fixture
+def restarting_phone(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import boot
+
+    monkeypatch.setattr(boot, "SDK", tmp_path / "sdk")
+    image = boot.SDK / boot.IMAGE / "system.img"
+    image.parent.mkdir(parents=True)
+    image.touch()
+    avd = tmp_path / ".android/avd/phone.avd"
+    avd.mkdir(parents=True)
+    (avd.parent / "phone.ini").write_text(f"target={boot.TARGET}\n")
+    (tmp_path / ".android/adbkey").touch()
+    (avd / "multiinstance.lock").touch()
+    (avd / "hardware-qemu.ini.lock").write_bytes(b"17\x00")
+    (avd / "userdata-qemu.img").write_bytes(b"persistent")
+    monkeypatch.setattr(boot, "SETUP", tmp_path / "setup.sock")
+    monkeypatch.setattr(boot, "PENDING", tmp_path / "initial-setup")
+    monkeypatch.setattr(boot.subprocess, "run", Mock())
+    monkeypatch.setattr(boot.signal, "signal", Mock())
+
+    def child(pid, returncode, output):
+        proc = MagicMock(pid=pid, stdout=io.BytesIO(output))
+        proc.__enter__.return_value = proc
+        proc.wait.return_value = returncode
+        return proc
+
+    first = child(17, 1, COLLISION)
+    second = child(18, 0, b"Boot completed in 22500 ms\n")
+    monkeypatch.setattr(boot.subprocess, "Popen", Mock(side_effect=[first, second]))
+    return boot, avd, first, second
+
+
+def test_recycled_pid_retries_once_under_the_same_writer_lock(
+    tmp_path, restarting_phone, capsys
+):
+    boot, avd, first, second = restarting_phone
+    lock = avd / "hardware-qemu.ini.lock"
+    inode = lock.stat().st_ino
+
+    def second_start(*args, **kwargs):
+        first.wait.assert_called_once_with()
+        with pytest.raises(SystemExit, match="in use"):
+            boot.start_phone(tmp_path)
+        return second
+
+    second.__enter__.side_effect = second_start
+    boot.start_phone(tmp_path)
+    boot.subprocess.run.assert_called_once_with(
+        [boot.ADB, "start-server"], check=True, timeout=15
+    )
+    assert [c.args for c in boot.subprocess.Popen.call_args_list] == [(boot.ARGS,)] * 2
+    assert lock.stat().st_ino == inode and lock.read_bytes() == b"17\x00"
+    assert (avd / "userdata-qemu.img").read_bytes() == b"persistent"
+    assert not boot.PENDING.exists()
+    output = capsys.readouterr().out
+    assert "recycled" in output and "Android booted" in output
+    assert "experimental feature" not in output
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "foreign",
+        "malformed",
+        "absent",
+        "changed",
+        "code",
+        "booted",
+        "other",
+        "term",
+        "busy",
+    ],
+)
+def test_never_retry_an_unverified_or_interrupted_start(
+    tmp_path, restarting_phone, case, capsys
+):
+    boot, avd, first, _ = restarting_phone
+    lock = avd / "hardware-qemu.ini.lock"
+    if case == "foreign":
+        lock.write_bytes(b"23\x00")
+    if case == "malformed":
+        lock.write_bytes(b"17\x00unknown")
+    if case == "absent":
+        lock.unlink()
+    if case == "changed":
+
+        def change_owner():
+            lock.write_bytes(b"22\x00")
+            return 1
+
+        first.wait.side_effect = change_owner
+    if case == "code":
+        first.wait.return_value = 2
+    if case == "booted":
+        first.stdout = io.BytesIO(b"Boot completed in 23 ms\n" + COLLISION)
+    if case == "other":
+        first.stdout = io.BytesIO(b"FATAL | unexpected diagnostic payload\n")
+    if case == "term":
+
+        def lines():
+            boot.signal.signal.call_args.args[1](boot.signal.SIGTERM, None)
+            yield COLLISION
+
+        first.stdout = lines()
+    with (avd / "multiinstance.lock").open() as kernel:
+        if case == "busy":
+
+            def occupy():
+                fcntl.flock(kernel, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return 1
+
+            first.wait.side_effect = occupy
+        with pytest.raises(SystemExit):
+            boot.start_phone(tmp_path)
+    assert boot.subprocess.Popen.call_count == 1
+    assert "unexpected diagnostic payload" not in capsys.readouterr().out
+
+
+def test_never_prepare_an_in_use_avd(tmp_path, restarting_phone):
+    boot, avd, _, _ = restarting_phone
+    with (avd / "multiinstance.lock").open() as kernel:
+        fcntl.flock(kernel, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(SystemExit, match="in use"):
+            boot.start_phone(tmp_path)
+    assert not (avd / "config.ini").exists()
+    boot.subprocess.run.assert_not_called()
+    boot.subprocess.Popen.assert_not_called()
+
+
+def test_sdk_lock_held_during_prepare_and_released_for_the_sdk(
+    tmp_path, restarting_phone
+):
+    boot, avd, _, normal = restarting_phone
+    with (avd / "multiinstance.lock").open() as direct:
+
+        def verify_exclusion(*args, **kwargs):
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(direct, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def acquire_as_sdk(*args, **kwargs):
+            fcntl.flock(direct, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return normal
+
+        boot.subprocess.run.side_effect = verify_exclusion
+        boot.subprocess.Popen.side_effect = acquire_as_sdk
+        boot.start_phone(tmp_path)
+        boot.subprocess.run.assert_called_once()
+        boot.subprocess.Popen.assert_called_once()
+
+
+def test_pid_conflict_is_never_retried_twice(tmp_path, restarting_phone):
+    boot, _, _, second = restarting_phone
+    second.pid = 17
+    second.stdout = io.BytesIO(COLLISION)
+    second.wait.return_value = 1
+    with pytest.raises(SystemExit, match="status 1"):
+        boot.start_phone(tmp_path)
+    assert boot.subprocess.Popen.call_count == 2
+
+
+@pytest.mark.parametrize("filename", ["multiinstance.lock", "hardware-qemu.ini.lock"])
+def test_recovery_does_not_follow_lock_symlinks(tmp_path, restarting_phone, filename):
+    boot, avd, _, _ = restarting_phone
+    lock = avd / filename
+    lock.unlink()
+    lock.symlink_to(avd / "userdata-qemu.img")
+    with pytest.raises(OSError):
+        boot.start_phone(tmp_path)
+    assert not (avd / "config.ini").exists()
+    boot.subprocess.run.assert_not_called()
+    boot.subprocess.Popen.assert_not_called()
+
+
+def test_ordinary_start_needs_no_previous_lock_files(tmp_path, restarting_phone):
+    boot, avd, _, normal = restarting_phone
+    (avd / "multiinstance.lock").unlink()
+    (avd / "hardware-qemu.ini.lock").unlink()
+    boot.subprocess.Popen.side_effect = [normal]
+    boot.start_phone(tmp_path)
+    boot.subprocess.run.assert_called_once_with(
+        [boot.ADB, "start-server"], check=True, timeout=15
+    )
+    boot.subprocess.Popen.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "failure", ["redirect", "range", "length", "ignored", "eof", None]
 )

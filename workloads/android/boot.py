@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import select
 import signal
 import socketserver
@@ -12,6 +13,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 SDK = Path(os.environ["ANDROID_HOME"])
@@ -76,7 +79,7 @@ def drop_privileges() -> None:
         sys.exit("Android user cannot open the allocated KVM device")
 
 
-def prepare(home: Path) -> None:
+def prepare(home: Path) -> int | None:
     if not (SDK / IMAGE / "system.img").is_file():
         sys.exit("Missing API 36.1 Google Play image")
     android = home / ".android"
@@ -98,12 +101,14 @@ def prepare(home: Path) -> None:
         staging.write_text(f"avd.ini.encoding=UTF-8\npath={phone}\ntarget={TARGET}\n")
         staging.replace(profile)
         phone.mkdir()
-    # Only regenerate the device description, never its disks, keys or accounts.
-    (phone / "config.ini").write_text(CONFIG)
-    key = android / "adbkey"
-    if not key.exists():
-        subprocess.run([ADB, "keygen", str(key)], check=True, timeout=15)
-    subprocess.run([ADB, "start-server"], check=True, timeout=15)
+    with instance_lock(phone) as previous:
+        # Only regenerate the device description, never its disks, keys or accounts.
+        (phone / "config.ini").write_text(CONFIG)
+        key = android / "adbkey"
+        if not key.exists():
+            subprocess.run([ADB, "keygen", str(key)], check=True, timeout=15)
+        subprocess.run([ADB, "start-server"], check=True, timeout=15)
+        return previous
 
 
 def console(*args: str, deadline: float | None = None) -> bytes:
@@ -216,36 +221,128 @@ def power_off() -> None:
         console("kill")
 
 
-def run_emulator() -> None:
-    # The SDK prints its boot properties (including the ADB identity) by
-    # default. Emit lifecycle events only, keeping raw output out of Loki.
-    SETUP.unlink(missing_ok=True)
-    with subprocess.Popen(
-        ARGS, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-    ) as proc:
+def marker_pid(avd: Path) -> int | None:
+    """Read only the SDK's NUL-terminated Linux PID marker."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        marker = os.open(avd / "hardware-qemu.ini.lock", flags)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(marker)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            sys.exit("Invalid SDK process marker")
+        value = os.read(marker, 12)
+        if re.fullmatch(rb"[1-9][0-9]{0,9}\x00", value):
+            return int(value[:-1])
+        return None
+    finally:
+        os.close(marker)
 
-        def terminate(*_: object) -> None:
+
+@contextmanager
+def instance_lock(avd: Path) -> Iterator[int | None]:
+    """Exclude direct SDK writers during preparation, including first boot."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CREAT
+    fd = os.open(avd / "multiinstance.lock", flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            sys.exit("Invalid SDK instance lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Android device is in use")
+        yield marker_pid(avd)
+    finally:
+        # The SDK takes this same kernel lock during normal startup.
+        os.close(fd)
+
+
+def start_phone(home: Path) -> None:
+    # Keep one supervisor per PVC even between SDK processes. Acquire the
+    # directory lock before rewriting the device description or starting ADB.
+    directory = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Android device is in use")
+        avd = home / ".android/avd/phone.avd"
+        previous = prepare(home)
+        run_emulator(avd, previous)
+    finally:
+        os.close(directory)
+
+
+def run_emulator(avd: Path, previous: int | None) -> None:
+    stopping = False
+    active: subprocess.Popen[bytes] | None = None
+
+    def terminate(*_: object) -> None:
+        nonlocal stopping
+        stopping = True
+        if active is not None:
             # preStop can return just before the guest has finished powering off.
             try:
-                proc.wait(timeout=8)
+                active.wait(timeout=8)
             except subprocess.TimeoutExpired:
-                proc.terminate()
+                active.terminate()
 
-        signal.signal(signal.SIGTERM, terminate)
-        print("Starting the Google Play phone with KVM", flush=True)
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            if b"Boot completed in" in line:
-                print("Android booted. Waiting for ADB and Google Play.", flush=True)
-                if PENDING.is_file() and not SETUP.exists():
-                    threading.Thread(target=serve_setup, daemon=True).start()
-            elif b"ERROR" in line or b"PANIC" in line:
-                print(
-                    "SDK error. Check KVM, disk space and device readiness.", flush=True
-                )
-        code = proc.wait()
-        if code:
+    signal.signal(signal.SIGTERM, terminate)
+    SETUP.unlink(missing_ok=True)
+    for attempt in range(2):
+        if stopping:
+            return
+        conflict = booted = False
+        with subprocess.Popen(
+            ARGS, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        ) as proc:
+            active = proc
+            if stopping:
+                proc.terminate()
+            print("Starting the Google Play phone with KVM", flush=True)
+            # Never log the SDK output. It includes the ADB identity.
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if b"Boot completed in" in line:
+                    booted = True
+                    print(
+                        "Android booted. Waiting for ADB and Google Play.", flush=True
+                    )
+                    if PENDING.is_file() and not SETUP.exists():
+                        threading.Thread(target=serve_setup, daemon=True).start()
+                elif (
+                    b"FATAL" in line
+                    and b"Running multiple emulators with the same AVD" in line
+                ):
+                    conflict = True
+                    print("SDK reported an AVD instance conflict.", flush=True)
+                elif any(level in line for level in (b"ERROR", b"PANIC", b"FATAL")):
+                    print(
+                        "SDK error. Check KVM, disk space and device readiness.",
+                        flush=True,
+                    )
+            code = proc.wait()
+            active = None
+        if not code:
+            return
+        # A new PID namespace can give this process the very PID recorded by
+        # the previous worker. Once reaped, let the SDK reclaim its own marker
+        # on one normal launch. Never remove lock files or skip SDK checks.
+        if not (
+            attempt == 0
+            and code == 1
+            and conflict
+            and not booted
+            and not stopping
+            and previous == proc.pid
+        ):
             sys.exit(f"Emulator stopped with status {code}")
+        with instance_lock(avd) as current:
+            if current != previous:
+                sys.exit("SDK process marker changed after launch")
+        print("SDK detected a recycled process ID. Retrying once.", flush=True)
 
 
 def probe(live: bool) -> None:
@@ -295,8 +392,7 @@ def main() -> None:
         return
     if len(sys.argv) != 1:
         sys.exit("Unknown boot operation")
-    prepare(home)
-    run_emulator()
+    start_phone(home)
 
 
 if __name__ == "__main__":
