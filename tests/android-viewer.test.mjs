@@ -75,7 +75,10 @@ async function display(t, config = {}) {
     const cmd = JSON.parse(options.body);
     actions.push(cmd);
     if (cmd[0] === "ready") return config.ready?.(options.signal) ?? Response.json({ ready: true });
-    if (cmd[0] === "connect" && actions.length > 1 && config.reconnect) return config.reconnect();
+    if (cmd[0] === "connect") {
+      if (actions.length > 1 && config.reconnect) return config.reconnect(options.signal);
+      return Response.json({ yuu: false });
+    }
     if (cmd[0] === "yuu-apk") return config.install();
     if (cmd[0] === "yuu-status") return config.packageStatus();
     if (cmd[0] === "yuu" && config.openYuu) return config.openYuu();
@@ -268,10 +271,16 @@ test("unexpected EOF cancels all remaining install requests", { timeout: 5000 },
 });
 
 test("one reconnect waits through a reboot without replaying the last tap", { timeout: 5000 }, async (t) => {
-  const steps = [new Response(null, { status: 503 }), Response.json({ ready: false }), Response.json({ ready: true })];
+  const steps = [new TypeError("disconnected"), new Response(null, { status: 503 }),
+    Response.json({ ready: false }), Response.json({ ready: true })];
   const waits = [];
   const { controls, events, endVideo, paints, actions, paintBuffer } = await display(t, {
-    ready: () => steps.shift(), wait: fn => waits.push(fn),
+    ready() {
+      const step = steps.shift();
+      if (step instanceof Error) throw step;
+      return step;
+    },
+    wait: fn => waits.push(fn),
   });
   const tap = { pointerId: 1, isPrimary: true, button: 0, clientX: 190, clientY: 330 };
   events.pointerdown(tap);
@@ -284,7 +293,7 @@ test("one reconnect waits through a reboot without replaying the last tap", { ti
   assert.equal(controls.retry.hidden, false);
   void controls.retry.onclick();
   void controls.retry.onclick();
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     await setImmediate();
     assert.equal(waits.length, 1);
     assert.match(controls.reason.textContent, /等候/);
@@ -293,7 +302,8 @@ test("one reconnect waits through a reboot without replaying the last tap", { ti
     waits.shift()();
   }
   while (paints.length < 2) await setImmediate();
-  assert.deepEqual(actions, [["connect"], ["tap", 360, 640], ["ready"], ["ready"], ["ready"], ["connect"]]);
+  assert.deepEqual(actions, [["connect"], ["tap", 360, 640],
+    ["ready"], ["ready"], ["ready"], ["ready"], ["connect"]]);
   assert.equal(controls.cover.hidden, true);
 });
 
@@ -343,6 +353,30 @@ for (const phase of ["ready", "reconnect"]) {
     assert.deepEqual(actions, [["connect"], ["ready"], ...(phase === "ready" ? [] : [["connect"]])]);
   });
 }
+
+test("close cancels a pending wake and a late reply cannot reveal the screen", { timeout: 5000 }, async (t) => {
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const { controls, endVideo, actions, paints, paintBuffer } = await display(t, {
+    reconnect(signal) { started.resolve(signal); return pending.promise; },
+  });
+  endVideo(false);
+  while (controls.cover.hidden) await setImmediate();
+  const retry = controls.retry.onclick();
+  const signal = await started.promise;
+  await controls.close.onclick();
+  pending.resolve(Response.json({ yuu: true }));
+  await setImmediate();
+  assert.equal(signal.aborted, true);
+  await retry;
+  assert.deepEqual(actions, [["connect"], ["ready"], ["connect"], ["close"]]);
+  assert.deepEqual(paints, [91]);
+  assert.ok(paintBuffer.every(value => !value));
+  assert.equal(controls.cover.hidden, false);
+  assert.equal(controls.retry.hidden, true);
+  assert.equal(controls.finish.hidden, true);
+  assert.match(controls.reason.textContent, /操作已結束/);
+});
 
 test("a lost wake response stops the reconnect without sending it twice", { timeout: 5000 }, async (t) => {
   const { controls, endVideo, actions } = await display(t, {

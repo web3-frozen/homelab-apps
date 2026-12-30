@@ -86,9 +86,7 @@ async function action(...args) {
     const response = await request("/action", args, AbortSignal.timeout(timeout));
     if (!response.ok) {
       if (packageAction) offerPackageCheck();
-      notice.textContent = args[0] === "connect"
-        ? connectionIssue(response.status)
-        : packageAction
+      notice.textContent = packageAction
         ? "無法確認安裝，請稍後檢查安裝狀態。"
         : args[0] === "yuu"
         ? "未能確認 yuu 是否已開啟，請檢查手機畫面。"
@@ -104,13 +102,6 @@ async function action(...args) {
       notice.textContent = result.private
         ? "已停止串流。要再次操作，請在 T3 終端重新執行登入指令。"
         : "手機已返回主畫面，可以關閉此頁。";
-    } else if (args[0] === "connect") {
-      byId("package").hidden = result.yuu;
-      notice.textContent = result.yuu
-        ? "已偵測到 yuu。可開啟 App 或返回主畫面。"
-        : checkOnly
-        ? "Android 尚未確認安裝。請稍後按「檢查 yuu 安裝狀態」。"
-        : "直接安裝使用 Aptoide 的發行商簽署版本，毋須登入 Google。";
     } else if (packageAction) {
       if (result.pending === true || result.yuu === false) {
         offerPackageCheck();
@@ -146,9 +137,7 @@ async function action(...args) {
   } catch {
     // The operation may have reached Android. Never replay a tap or handoff.
     if (packageAction) offerPackageCheck();
-    notice.textContent = args[0] === "connect"
-      ? unavailable
-      : "未收到確認，請勿重複提交。請核對手機畫面和 T3 的狀態。";
+    notice.textContent = "未收到確認，請勿重複提交。請核對手機畫面和 T3 的狀態。";
     return false;
   } finally {
     busy = false;
@@ -226,13 +215,19 @@ async function waitForPhone(channel) {
   const deadline = setTimeout(() => channel.abort(), 120000);
   try {
     while (!channel.signal.aborted && !document.hidden) {
-      const response = await request("/action", ["ready"], channel.signal);
-      if (response.ok) {
-        const { ready } = await response.json();
-        if (ready === true) return;
-        if (ready !== false) return unavailable;
-      } else if (![502, 503, 504].includes(response.status)) {
-        return connectionIssue(response.status);
+      try {
+        const response = await request("/action", ["ready"], channel.signal);
+        if (response.ok) {
+          const result = await response.json();
+          if (result?.ready === true) return;
+          if (result?.ready !== false) return unavailable;
+        } else if (![502, 503, 504].includes(response.status)) {
+          return connectionIssue(response.status);
+        }
+      } catch (error) {
+        // Fetch reports a dropped connection as TypeError. Only this
+        // read-only probe can be repeated after a transport failure.
+        if (error?.name !== "TypeError") return unavailable;
       }
       if (channel.signal.aborted || document.hidden) break;
       reason.textContent = "手機暫時離線，正在等候重連，最多 2 分鐘。";
@@ -281,10 +276,23 @@ async function connect(reconnecting = false) {
       }
       reason.textContent = "正在連接手機…";
     }
-    if (!await action("connect") || channel !== stream) {
-      message = notice.textContent;
+    // Keep the one-shot wake on the stream's abort signal, outside the
+    // action queue. Closing must work while the wake reply is in flight.
+    watchdog = setTimeout(() => channel.abort(), 55000);
+    const wake = await request("/action", ["connect"], channel.signal);
+    if (!wake.ok) {
+      message = connectionIssue(wake.status);
       return;
     }
+    const { yuu } = await wake.json();
+    if (channel.signal.aborted || channel !== stream || document.hidden || finished) return;
+    if (typeof yuu !== "boolean") return;
+    byId("package").hidden = yuu;
+    notice.textContent = yuu
+      ? "已偵測到 yuu。可開啟 App 或返回主畫面。"
+      : checkOnly
+      ? "Android 尚未確認安裝。請稍後按「檢查 yuu 安裝狀態」。"
+      : "直接安裝使用 Aptoide 的發行商簽署版本，毋須登入 Google。";
     heartbeat();
     const response = await request("/video", [], channel.signal);
     if (!response.ok || response.headers.get("Content-Type") !== "text/event-stream") {

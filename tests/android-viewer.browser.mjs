@@ -54,6 +54,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
     }
     res.writeHead(200, { "Content-Type": "application/json" });
     if (cmd[0] === "ready") return res.end(JSON.stringify({ ready: true }));
+    if (cmd[0] === "connect") return res.end(JSON.stringify({ yuu: false }));
     if (cmd[0] === "yuu-apk") return res.end(JSON.stringify({ pending: true }));
     if (cmd[0] === "yuu-status") return res.end(JSON.stringify({ yuu: true }));
     if (cmd[0] === "yuu") return res.end(JSON.stringify({ ok: false }));
