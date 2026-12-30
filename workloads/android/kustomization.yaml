@@ -8,6 +8,7 @@ resources:
   - service.yaml
   - operator.yaml
   - deployment.yaml
+  - kvm-check.yaml
 
 configMapGenerator:
   - name: android-boot
@@ -29,5 +30,14 @@ configMapGenerator:
       - viewer.py
       - viewer.html
       - viewer.js
+  - name: android-kvm-check
+    namespace: android
+    files:
+      - boot.py
+      - system_image.py
+      - control.py
+      - yuu_apk.py
+      - viewer.py
+      - kvm_check.py
 generatorOptions:
   immutable: true
