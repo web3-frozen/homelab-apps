@@ -228,6 +228,7 @@ def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
 
         reader = threading.Thread(target=frames.drain, args=(pipe,), daemon=True)
         reader.start()
+        silent = False
         try:
             if not frames.first.wait(viewer.FIRST_FRAME_TIMEOUT):
                 report(
@@ -236,6 +237,7 @@ def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
                 require(capture.poll() is None and reader.is_alive())
                 if not frames.started.is_set():
                     # Only this pre-launch case can enter the fallback.
+                    silent = True
                     raise NoOutput
                 require(frames.first.wait(9))
             require(capture.poll() is None)
@@ -257,6 +259,10 @@ def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
             reader.join(4)
             report("frames", frames.count)
             require(not reader.is_alive())
+            if silent:
+                # The reader may have been descheduled with bytes queued
+                # in the pipe. Only drained, empty output permits snapshots.
+                require(frames.clean_eof and not frames.started.is_set())
         # A later reconnect cannot prove the first capture overlapped yuu.
         require(confirmed < frames.ended)
         verify_stream(

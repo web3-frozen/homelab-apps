@@ -561,7 +561,7 @@ def test_kvm_check_snapshot_uses_real_frame_parser_and_never_relaunches(
     lab.launch.assert_not_called()
 
 
-@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("partial", ["none", "first", "late"])
 def test_kvm_check_only_silent_running_capture_can_use_snapshots(
     monkeypatch, tmp_path, partial
 ):
@@ -570,7 +570,7 @@ def test_kvm_check_only_silent_running_capture_can_use_snapshots(
     import kvm_check as lab
 
     frames = lab.Frames()
-    if partial:
+    if partial == "first":
         frames.started.set()
     monkeypatch.setattr(lab, "Frames", Mock(return_value=frames))
     monkeypatch.setattr(lab.viewer, "FIRST_FRAME_TIMEOUT", 0)
@@ -578,12 +578,19 @@ def test_kvm_check_only_silent_running_capture_can_use_snapshots(
     monkeypatch.setattr(lab, "launch", Mock())
     thread = Mock()
     thread.is_alive.side_effect = [True, True, False]
+
+    def finish_reader(_timeout):
+        if partial == "late":
+            frames.started.set()
+        frames.clean_eof = partial == "none"
+
+    thread.join.side_effect = finish_reader
     monkeypatch.setattr(lab.threading, "Thread", Mock(return_value=thread))
     capture = MagicMock()
     capture.__enter__.return_value = capture
     capture.poll.return_value = None
     monkeypatch.setattr(lab.subprocess, "Popen", Mock(return_value=capture))
-    with pytest.raises(RuntimeError if partial else lab.NoOutput):
+    with pytest.raises(lab.NoOutput if partial == "none" else RuntimeError):
         lab.capture_session(Mock(), reconnect=False)
     lab.launch.assert_not_called()
     capture.terminate.assert_called_once()
