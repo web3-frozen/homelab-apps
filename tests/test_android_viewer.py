@@ -674,6 +674,54 @@ def test_new_pause_cancels_unconsumed_grant(view, command):
     view.phone.adb.assert_not_called()
 
 
+def test_fresh_authenticated_operator_recovers_failed_release_creation(
+    view, monkeypatch
+):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    phone = view.phone
+    gate = phone.STATE / "releasing"
+    active = phone.WEB / "active"
+    real_open = os.open
+
+    def full(path, *args, **kwargs):
+        if path == gate:
+            raise OSError("no space for release")
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(view.os, "open", full)
+        fault.setattr(view.time, "sleep", Mock())
+        fault.setattr(
+            phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+        )
+        with pytest.raises(OSError, match="no space"):
+            view.session.action(owner, TAB, command)
+    assert not view.session.owner and not active.exists()
+    assert phone.dispatch(["status"]) == {"private": True}
+    phone.adb.reset_mock()
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    # Even if the tmpfs cleanup also failed, only a new verified operator
+    # can reclaim the orphaned marker. An invalid login cannot clear it.
+    active.touch(mode=0o600)
+    nonce, data = begin(view)
+    view.authorize.side_effect = view.Denied
+    with pytest.raises(view.Denied):
+        view.session.authenticate(nonce, data)
+    assert active.exists() and not view.session.owner
+    nonce, data = begin(view)
+    view.authorize.side_effect = None
+    new_owner = view.session.authenticate(nonce, data)
+    assert new_owner != owner and active.exists()
+    assert phone.dispatch(["status"]) == {"private": True}
+    with pytest.raises(view.Denied):
+        view.session.action(new_owner, TAB, command)
+    assert view.session.action(new_owner, TAB, ["close"]) == {"private": True}
+    assert not active.exists()
+    phone.adb.assert_not_called()
+
+
 def test_failed_release_and_rollback_remain_private_across_restart(view, monkeypatch):
     owner = grant(view, monkeypatch)
     command = prepare_handoff(view, owner)

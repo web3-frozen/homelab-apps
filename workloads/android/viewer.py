@@ -235,7 +235,13 @@ class Session:
         authorize(fields["code"][0], verifier)
         with phone.locked():
             require(not self.owner and pending() == generation)
-            (phone.WEB / "active").touch(mode=0o600, exist_ok=False)
+            active = phone.WEB / "active"
+            if active.exists():
+                # The previous owner was revoked but tmpfs cleanup failed.
+                # Only a fresh, verified login can reclaim this orphan.
+                self.finish(expired=True)
+                require(pending() == generation)
+            active.touch(mode=0o600, exist_ok=False)
             (phone.WEB / "pending").unlink()
             self.flows.clear()
             self.owner = secrets.token_urlsafe(32)
@@ -278,7 +284,12 @@ class Session:
         # slow unlinks and failed rollbacks. Prepare and fault in the page
         # before the deadline check so no directory operation commits consent.
         releasing = phone.STATE / "releasing"
-        fd = os.open(releasing, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        try:
+            fd = os.open(releasing, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except OSError:
+            # The persistent private marker has not been removed.
+            active.unlink(missing_ok=True)
+            raise
         try:
             os.ftruncate(fd, 1)
             with mmap.mmap(fd, 1, access=mmap.ACCESS_WRITE) as gate:
