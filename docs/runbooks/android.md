@@ -234,6 +234,24 @@ phone="$HOME/.local/share/t3-android"
 
 ## Diagnose and stop
 
+If the private URL returns HTTP 503 with `no available server`, check
+`bash scripts/android-session.sh check` in T3. The headless control Service
+also loses its DNS address when the Pod has no ready endpoint. Renewing a
+private session cannot bring a failed emulator back online. In Argo CD,
+check the Android Pod's container states and the emulator's previous
+lifecycle messages. Verify node health and the single volume attachment
+before taking any recovery action.
+
+An unclean worker restart can leave an AVD process marker behind. Linux can
+assign that same process ID to the next emulator inside a new container.
+The startup supervisor holds an exclusive lock on the phone home, checks
+the SDK instance lock and starts the emulator normally. Only a matching
+pre-boot SDK conflict with the recycled ID permits one fresh launch after
+the first child exits and the locks are checked again. The SDK handles
+its own stale marker. Never delete AVD lock files, force-detach a volume,
+or start a second copy of this phone. If the conflict persists, check for
+another writer and keep the data and private lock intact.
+
 The first boot and a fresh ARM64 app installation can leave Android busy
 even after the Play package becomes available. Check `status` before launching.
 An Android acknowledgement alone does not confirm yuu has opened. Check
