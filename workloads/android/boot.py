@@ -22,6 +22,7 @@ SDK = Path(os.environ["ANDROID_HOME"])
 ADB = str(SDK / "platform-tools/adb")
 EMULATOR = str(SDK / "emulator/emulator")
 TARGET = "android-36.1"
+GPU_MODE = "swangle"
 IMAGE = f"system-images/{TARGET}/google_apis_playstore/x86_64"
 SETUP = Path("/setup/phone.sock")
 PENDING = Path.home() / ".android/initial-setup"
@@ -39,7 +40,7 @@ hw.lcd.width=720
 hw.lcd.height=1280
 hw.lcd.density=320
 hw.gpu.enabled=yes
-hw.gpu.mode=swiftshader
+hw.gpu.mode={GPU_MODE}
 disk.dataPartition.size=6G
 image.sysdir.1={IMAGE}/
 tag.id=google_apis_playstore
@@ -59,9 +60,8 @@ ARGS = [
     "-no-boot-anim",
     "-no-metrics",
     "-gpu",
-    "swiftshader",
-    # Keep SwiftShader GLES and KVM, but avoid the guest Vulkan path while
-    # investigating emulator SIGSEGVs during yuu startup without capture.
+    GPU_MODE,
+    # ANGLE uses SwiftShader on the host. This flag only disables guest Vulkan.
     "-feature",
     "-Vulkan",
     "-camera-back",
