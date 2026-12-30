@@ -587,6 +587,46 @@ def test_health_only_returns_bounded_metrics_and_exact_main_process(
     }
 
 
+def test_health_keeps_other_metrics_during_a_window_transition(control, monkeypatch):
+    unavailable = control.Refused("offline")
+    adb = Mock(
+        side_effect=[
+            b"mCurrentFocus=null\n",
+            b"  process=com.yuurewards.app reason=7 (INITIALIZATION FAILURE)\n",
+            b"MemAvailable: 524288 kB\n",
+            unavailable,
+        ]
+    )
+    monkeypatch.setattr(control, "adb", adb)
+    assert control.dispatch(["health"]) == {
+        "yuu_foreground": None,
+        "yuu_recent_exits": ["initialization_failed"],
+        "available_mib": 512,
+        "pressure_10s_pct": None,
+    }
+    adb.side_effect = [unavailable, unavailable, unavailable, unavailable]
+    assert all(value is None for value in control.dispatch(["health"]).values())
+
+
+def test_package_check_respects_pause_after_adb_error(control, monkeypatch):
+    run = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], 1, b"", b"offline"),
+            subprocess.CompletedProcess([], 0, b"package:com.yuurewards.app\n", b""),
+        ]
+    )
+    monkeypatch.setattr(control.subprocess, "run", run)
+    assert control.dispatch(["yuu-status"]) == {"pending": True}
+    control.private_mode("pause")
+    with pytest.raises(control.Refused, match="Private mode"):
+        control.dispatch(["yuu-status"])
+    assert run.call_count == 1
+    control.private_mode("resume")
+    assert control.dispatch(["yuu-status"]) == {"yuu": True}
+    for query in run.call_args_list:
+        assert query.args[0][-5:] == ["shell", "pm", "list", "packages", control.YUU]
+
+
 def test_yuu_launch_resolves_the_packages_own_launcher(control, monkeypatch):
     component = "com.yuurewards.app/com.dfg.anfield.activity.SplashActivity"
     adb = Mock(

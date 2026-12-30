@@ -102,8 +102,9 @@ def installed(package: str) -> bool:
 def yuu_status() -> dict[str, bool]:
     try:
         return {"yuu": installed(YUU)}
-    except subprocess.TimeoutExpired:
-        # A busy package manager cannot tell us whether the app is present.
+    except (Refused, subprocess.TimeoutExpired):
+        # Called after authorization. A failed read during startup or package
+        # processing cannot tell us whether the app is present.
         return {"pending": True}
 
 
@@ -176,8 +177,19 @@ def foreground() -> str:
 
 def phone_health() -> dict[str, Any]:
     """Only fixed, non-personal metrics. Never return dumps, PIDs or descriptions."""
-    focus = foreground().partition("/")[0]
-    exits = adb("shell", "dumpsys", "activity", "exit-info", YUU)
+
+    def metric(*args: str) -> bytes | None:
+        try:
+            return adb("shell", *args)
+        except (Refused, subprocess.TimeoutExpired):
+            return None
+
+    try:
+        in_front = foreground().partition("/")[0] == YUU
+    except (Refused, subprocess.TimeoutExpired):
+        # No focused window is normal during an activity transition.
+        in_front = None
+    exits = metric("dumpsys", "activity", "exit-info", YUU)
     reasons = {
         1: "self",
         2: "signal",
@@ -190,24 +202,25 @@ def phone_health() -> dict[str, Any]:
     }
     recent = re.findall(
         rb"(?m)^[ \t]*process=" + re.escape(YUU.encode()) + rb" reason=(\d{1,2}) ",
-        exits,
+        exits or b"",
     )
-    memory = adb("shell", "cat", "/proc/meminfo")
-    available = re.search(rb"(?m)^MemAvailable:\s+(\d{1,10}) kB$", memory)
+    memory = metric("cat", "/proc/meminfo")
+    available = re.search(rb"(?m)^MemAvailable:\s+(\d{1,10}) kB$", memory or b"")
     # Some release builds restrict access to pressure stall information.
     # Report missing data explicitly. Absence does not mean zero pressure.
     resources = ("cpu", "io", "memory")
-    try:
-        raw = adb("shell", "cat", *(f"/proc/pressure/{key}" for key in resources))
-    except (Refused, subprocess.TimeoutExpired):
-        raw = b""
-    values = re.findall(rb"(?m)^some avg10=(\d{1,3}\.\d{2}) ", raw)
+    raw = metric("cat", *(f"/proc/pressure/{key}" for key in resources))
+    values = re.findall(rb"(?m)^some avg10=(\d{1,3}\.\d{2}) ", raw or b"")
     pressure = None
     if len(values) == len(resources) and all(float(v) <= 100 for v in values):
         pressure = dict(zip(resources, map(float, values)))
     return {
-        "yuu_foreground": focus == YUU,
-        "yuu_recent_exits": [reasons.get(int(n), "other") for n in recent[:3]],
+        "yuu_foreground": in_front,
+        "yuu_recent_exits": (
+            [reasons.get(int(n), "other") for n in recent[:3]]
+            if exits is not None
+            else None
+        ),
         "available_mib": int(available[1]) // 1024 if available else None,
         "pressure_10s_pct": pressure,
     }
