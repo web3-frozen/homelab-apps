@@ -7,6 +7,8 @@ const canvas = byId("phone");
 const context = canvas.getContext("2d", { alpha: false });
 const frame = context.createImageData(canvas.width, canvas.height);
 const cover = byId("cover");
+const reason = byId("reason");
+const retry = byId("retry");
 const notice = byId("status");
 const tab = crypto.randomUUID().replaceAll("-", "");
 let stream;
@@ -29,12 +31,13 @@ function conceal(message, videoEnded = false) {
     byId("install").disabled = false;
   }
   context.clearRect(0, 0, canvas.width, canvas.height);
-  cover.textContent = message;
+  reason.textContent = message;
   cover.hidden = false;
   byId("controls").hidden = true;
   byId("confirm").hidden = true;
   byId("resume").hidden = true;
-  byId("retry").hidden = finished;
+  retry.hidden = finished;
+  retry.disabled = busy;
 }
 
 function request(path, args, signal) {
@@ -56,9 +59,17 @@ function offerPackageCheck() {
   byId("install").textContent = "檢查 yuu 安裝狀態";
 }
 
+const unavailable = "暫時未能連接手機。請稍後再試。";
+function connectionIssue(status) {
+  return status === 401 || status === 403
+    ? "請關閉其他手機分頁後重新整理。如已逾時，請在 T3 終端重新執行登入指令。"
+    : unavailable;
+}
+
 async function action(...args) {
   if (busy || finished) return false;
   busy = true;
+  retry.disabled = true;
   const generation = installGeneration;
   const packageAction = args[0] === "yuu-apk" || args[0] === "yuu-status";
   let checkScheduled = false;
@@ -75,7 +86,9 @@ async function action(...args) {
     const response = await request("/action", args, AbortSignal.timeout(timeout));
     if (!response.ok) {
       if (packageAction) offerPackageCheck();
-      notice.textContent = packageAction
+      notice.textContent = args[0] === "connect"
+        ? connectionIssue(response.status)
+        : packageAction
         ? "無法確認安裝，請稍後檢查安裝狀態。"
         : args[0] === "yuu"
         ? "未能確認 yuu 是否已開啟，請檢查手機畫面。"
@@ -109,7 +122,9 @@ async function action(...args) {
         // request. Never retry a lost installation response or a hidden tab.
         const check = () => {
           if (finished || generation !== installGeneration || document.hidden) return;
-          if (busy) setTimeout(check, 500);
+          // A manual reconnect must have time to check readiness and wake
+          // the phone without a scheduled package action taking its place.
+          if (busy || (stream && !cover.hidden)) setTimeout(check, 500);
           else void action("yuu-apk");
         };
         if (generation === installGeneration && !document.hidden) {
@@ -131,10 +146,13 @@ async function action(...args) {
   } catch {
     // The operation may have reached Android. Never replay a tap or handoff.
     if (packageAction) offerPackageCheck();
-    notice.textContent = "未收到確認，請勿重複提交。請核對手機畫面和 T3 的狀態。";
+    notice.textContent = args[0] === "connect"
+      ? unavailable
+      : "未收到確認，請勿重複提交。請核對手機畫面和 T3 的狀態。";
     return false;
   } finally {
     busy = false;
+    retry.disabled = false;
     deviceDeadline = 0;
     if (packageAction && !checkScheduled && generation === installGeneration) {
       byId("install").disabled = false;
@@ -202,12 +220,37 @@ function latestFrame(channel) {
   };
 }
 
-async function connect() {
+// Only an explicit retry can wait. Poll a read-only boot check, never the
+// wake action, a gesture, or a request whose outcome is unknown.
+async function waitForPhone(channel) {
+  const deadline = setTimeout(() => channel.abort(), 120000);
+  try {
+    while (!channel.signal.aborted && !document.hidden) {
+      const response = await request("/action", ["ready"], channel.signal);
+      if (response.ok) {
+        const { ready } = await response.json();
+        if (ready === true) return;
+        if (ready !== false) return unavailable;
+      } else if (![502, 503, 504].includes(response.status)) {
+        return connectionIssue(response.status);
+      }
+      if (channel.signal.aborted || document.hidden) break;
+      reason.textContent = "手機暫時離線，正在等候重連，最多 2 分鐘。";
+      await new Promise(resolve => setTimeout(resolve, 4000));
+    }
+    return unavailable;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+async function connect(reconnecting = false) {
   if (finished || busy || stream || document.hidden) return;
   const channel = new AbortController();
   stream = channel;
-  byId("retry").hidden = true;
-  cover.textContent = "正在連接手機…";
+  retry.hidden = true;
+  reason.textContent = "正在連接手機…";
+  let message = unavailable;
   let watchdog;
   let expired = false;
   let videoEnded = false;
@@ -227,16 +270,28 @@ async function connect() {
   };
   try {
     if (!("DecompressionStream" in window)) {
-      notice.textContent = "請使用支援串流解壓縮的新版瀏覽器。";
+      message = "請使用支援串流解壓縮的新版瀏覽器。";
       return;
     }
-    if (!await action("connect") || channel !== stream) return;
+    if (reconnecting) {
+      const error = await waitForPhone(channel);
+      if (error || channel.signal.aborted || channel !== stream || document.hidden) {
+        message = error || unavailable;
+        return;
+      }
+      reason.textContent = "正在連接手機…";
+    }
+    if (!await action("connect") || channel !== stream) {
+      message = notice.textContent;
+      return;
+    }
     heartbeat();
     const response = await request("/video", [], channel.signal);
     if (!response.ok || response.headers.get("Content-Type") !== "text/event-stream") {
-      notice.textContent = "同時只能使用一個分頁。請關閉其他分頁，或在 T3 重新執行登入指令。";
+      message = connectionIssue(response.status);
       return;
     }
+    message = "畫面連線中斷。重新連接後，請先核對手機上的操作結果。";
     const render = latestFrame(channel);
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
@@ -262,10 +317,15 @@ async function connect() {
       if (newest) void render(newest);
     }
   } catch {
-    if (channel === stream) notice.textContent = "串流中斷。請重新連接畫面或在 T3 重新執行登入指令。";
+    // Keep the stage-specific message. Never display server or device data.
+    videoEnded = false;
   } finally {
     clearTimeout(watchdog);
-    if (channel === stream) conceal("畫面連線已結束", videoEnded);
+    if (channel === stream) {
+      if (!videoEnded) notice.textContent = "如連線已逾時，請在 T3 終端執行 bash scripts/android-session.sh login。";
+      else if (!byId("install").disabled) notice.textContent = "請在這個分頁重新連接畫面。";
+      conceal(videoEnded ? "本次畫面串流已滿 2 分鐘。" : message, videoEnded);
+    }
   }
 }
 
@@ -302,7 +362,10 @@ canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 for (const button of document.querySelectorAll("[data-action]")) {
   button.onclick = () => action(button.dataset.action);
 }
-byId("close").onclick = () => action("close");
+byId("close").onclick = () => {
+  if (!cover.hidden && stream && !busy) conceal("畫面已隱藏");
+  return action("close");
+};
 byId("install").onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
 byId("resume").onclick = () => {
   byId("resume").hidden = true;
@@ -313,7 +376,7 @@ byId("cancel").onclick = () => {
   byId("resume").hidden = false;
 };
 byId("allow").onclick = () => action("resume");
-byId("retry").onclick = connect;
+retry.onclick = () => connect(true);
 function hidePhone() {
   if (!finished) conceal("畫面已隱藏");
 }

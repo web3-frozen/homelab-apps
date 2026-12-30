@@ -121,9 +121,17 @@ seconds, the viewer uses in-memory Android screen captures at up to 4 fps for
 that stream. Each capture and write requires the current operator's session.
 Protected windows stay masked. Reconnect to retry the faster capture mode.
 
-The page hides the display when the tab goes into the background. An Android
-display stream can end after two minutes. Use **重新連接畫面** to start a new
-stream without replaying the last touch. Idle sessions expire after
+The page clears the display when the tab goes into the background. The overlay
+distinguishes Android's two-minute capture limit from a dropped stream or a
+denied connection. Press **重新連接畫面** once in the same visible tab. It waits
+up to two minutes for the previous capture to stop and Android to finish
+booting. Only the authenticated read-only check repeats, every four seconds
+after a temporary outage. It does not extend the session or replay input.
+Hiding the tab or ending the session cancels the wait.
+
+After an interruption during sign-in, check the app's current state before
+requesting another code. A stream failure cannot tell you whether the app
+accepted the previous submission. Idle sessions expire after
 three minutes without an action, with a fifteen-minute maximum. Closing a tab,
 losing connectivity, timing out and restarting the Pod all leave the agent
 paused. Reuse the same browser to reconnect before expiry. After expiry run
@@ -256,6 +264,17 @@ private session cannot bring a failed emulator back online. In Argo CD,
 check the Android Pod's container states and the emulator's previous
 lifecycle messages. Verify node health and the single volume attachment
 before taking any recovery action.
+
+An emulator exit of `-11` means the host process received `SIGSEGV`. Check
+the restart time, last container state and memory pressure separately.
+`SDK graphics error.` means the filtered SDK message mentioned graphics.
+It cannot establish the cause of the crash. Never log the full SDK output.
+The phone keeps KVM and SwiftShader OpenGL ES, with
+[guest Vulkan disabled](https://developer.android.com/studio/run/emulator-troubleshooting)
+as a compatibility measure. Apps that require Vulkan may be unavailable.
+To restore Vulkan, revert the `-feature`, `-Vulkan` argument pair in
+[boot.py](../../workloads/android/boot.py) and the corresponding test.
+Keep the existing Android 16 volume.
 
 For repeated DNS failures or slow input, compare the worker's Ready
 transitions, available memory and I/O pressure with the timestamps of CI

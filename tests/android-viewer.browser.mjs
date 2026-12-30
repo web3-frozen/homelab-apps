@@ -17,6 +17,8 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   const packed = deflateSync(new Uint8Array(540 * 960 * 3).fill(91)).toString("base64");
   const calls = [];
   const rejected = [];
+  let video;
+  let offline = true;
   const server = createServer(async (req, res) => {
     res.setHeader("Referrer-Policy", policy);
     res.setHeader("Content-Security-Policy", csp);
@@ -37,6 +39,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
       return res.writeHead(403).end();
     }
     if (req.url === "/video") {
+      video = res;
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
       res.write(": connected\n\ndata:" + packed + "\n\n");
       return;
@@ -45,7 +48,12 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
     for await (const chunk of req) body += chunk;
     const cmd = JSON.parse(body);
     calls.push(cmd);
+    if (cmd[0] === "ready" && offline) {
+      offline = false;
+      return res.writeHead(503).end();
+    }
     res.writeHead(200, { "Content-Type": "application/json" });
+    if (cmd[0] === "ready") return res.end(JSON.stringify({ ready: true }));
     if (cmd[0] === "yuu-apk") return res.end(JSON.stringify({ pending: true }));
     if (cmd[0] === "yuu-status") return res.end(JSON.stringify({ yuu: true }));
     if (cmd[0] === "yuu") return res.end(JSON.stringify({ ok: false }));
@@ -78,8 +86,22 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.locator('[data-action="yuu"]').click();
   await page.waitForFunction(() => document.querySelector("#status").textContent.includes("尚未確認 yuu 在前景"));
   assert.deepEqual(calls.slice(2), [["yuu-apk"], ["yuu-status"], ["yuu"]]);
+  await page.setViewportSize({ width: 360, height: 640 });
+  video.end();
+  await page.locator("#retry").waitFor();
+  assert.match(await page.locator("#reason").textContent(), /中斷/);
+  assert.equal(await page.locator("#phone").evaluate(
+    el => el.getContext("2d").getImageData(0, 0, 1, 1).data[0]), 0);
+  const phone = await page.locator("#phone").boundingBox();
+  const button = await page.locator("#retry").boundingBox();
+  assert.ok(button.x >= phone.x && button.x + button.width <= phone.x + phone.width);
+  assert.ok(button.y >= phone.y && button.y + button.height <= phone.y + phone.height);
+  await page.locator("#retry").click();
+  await page.getByText(/正在等候重連/).waitFor();
+  await page.locator("#cover").waitFor({ state: "hidden" });
+  assert.deepEqual(calls.slice(5), [["ready"], ["ready"], ["connect"]]);
   await page.locator("#resume").click();
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 8);
   await page.locator("#allow").click();
   await page.locator("#finish").waitFor({ state: "hidden" });
   assert.deepEqual(calls.at(-1), ["resume"]);

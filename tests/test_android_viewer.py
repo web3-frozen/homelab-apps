@@ -399,6 +399,42 @@ def test_preflight_validates_the_trusted_issuer_without_starting_login(view, htt
     view.phone.adb.assert_not_called()
 
 
+def test_reconnect_probe_is_owner_only_read_only_and_cannot_extend_idle(
+    view, https, monkeypatch
+):
+    cookie = f"{view.COOKIE}={grant(view, monkeypatch)}"
+    adb = view.phone.adb
+    adb.reset_mock()
+    idle, expires = view.session.idle, view.session.expires
+
+    def probe(owner=cookie, data=b'["ready"]', **headers):
+        return https("/action", "POST", data, owner, **headers)
+
+    assert probe("")[0] == 403
+    assert probe(**{"X-Android-Tab": "b" * 32})[0] == 403
+    assert probe(Origin="https://other.invalid")[0] == 403
+    assert probe(data=b'["ready","wake"]')[0] == 403
+    with view.session.streaming:
+        assert probe()[2] == b'{"ready": false}'
+    adb.assert_not_called()
+    adb.side_effect = [view.phone.Refused(), b"0\n", b"1\n"]
+    assert probe()[0] == 503
+    assert probe()[2] == b'{"ready": false}'
+    status, headers, body = probe()
+    assert status == 200 and body == b'{"ready": true}'
+    assert "no-store" in headers["Cache-Control"] and "Set-Cookie" not in headers
+    assert (
+        adb.call_args_list
+        == [call("shell", "getprop", "sys.boot_completed", timeout=3)] * 3
+    )
+    assert (view.session.idle, view.session.expires) == (idle, expires)
+    assert view.session.tab == TAB
+    view.session.idle = 0
+    assert probe()[0] == 403
+    assert adb.call_count == 3
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
 def test_video_write_timeout_releases_lock_and_respects_revocation(view, monkeypatch):
     owner = grant(view, monkeypatch)
     viewer = Mock()

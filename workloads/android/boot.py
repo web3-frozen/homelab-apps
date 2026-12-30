@@ -60,6 +60,9 @@ ARGS = [
     "-no-metrics",
     "-gpu",
     "swiftshader",
+    # Keep software GLES. Avoid the separate Vulkan path on this headless host.
+    "-feature",
+    "-Vulkan",
     "-camera-back",
     "none",
     "-camera-front",
@@ -362,14 +365,24 @@ def run_emulator(avd: Path, previous: Marker | None) -> None:
                     conflict = True
                     print("SDK reported an AVD instance conflict.", flush=True)
                 elif any(level in line for level in (b"ERROR", b"PANIC", b"FATAL")):
-                    print(
-                        "SDK error. Check KVM, disk space and device readiness.",
-                        flush=True,
-                    )
+                    # A hint for diagnosis, never the SDK line or a substring.
+                    if re.search(
+                        rb"gfxstream|vulkan|opengl|\bEGL|ColorBuffer|FrameBuffer",
+                        line,
+                        re.IGNORECASE,
+                    ):
+                        print("SDK graphics error.", flush=True)
+                    else:
+                        print(
+                            "SDK error. Check KVM, disk space and device readiness.",
+                            flush=True,
+                        )
             code = proc.wait()
             active = None
         if not code:
             return
+        if code == -signal.SIGSEGV:
+            sys.exit(f"Emulator stopped with status {code} (SIGSEGV)")
         # A new PID namespace can give this process the very PID recorded by
         # the previous worker. Once reaped, let the SDK reclaim its own marker
         # on one normal launch. Never remove lock files or skip SDK checks.
