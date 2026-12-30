@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))  # -I -S, only the read-only application mount
@@ -164,6 +164,12 @@ def pending() -> int:
     return 0
 
 
+class Handoff(NamedTuple):
+    tab: str
+    confirmation: str
+    expires: float
+
+
 class Session:
     """One browser per phone. Operations run under the same lock as MCP and scrcpy."""
 
@@ -171,6 +177,7 @@ class Session:
         self.flows: dict[str, tuple[int, str, str]] = {}
         self.owner = ""
         self.tab = ""
+        self.handoff: Handoff | None = None
         self.expires = self.idle = 0.0
         self.streaming = threading.Lock()
 
@@ -256,6 +263,7 @@ class Session:
         (phone.STATE / "private").touch(mode=0o600)
         self.owner = ""
         self.tab = ""
+        self.discard_handoff()
         self.flows.clear()
         (phone.WEB / "active").unlink(missing_ok=True)
         if not expired:
@@ -263,9 +271,48 @@ class Session:
         if resume:
             (phone.STATE / "private").unlink()
 
-    def action(self, cookie: str, tab: str, args: Any) -> dict[str, bool]:
+    def discard_handoff(self) -> None:
+        self.handoff = None
+        (phone.WEB / "confirming").unlink(missing_ok=True)
+
+    def action(
+        self, cookie: str, tab: str, args: Any
+    ) -> dict[str, bool] | dict[str, str]:
         self.check(cookie)
-        require(isinstance(args, list) and args and isinstance(args[0], str))
+        require(tab and isinstance(args, list) and args and isinstance(args[0], str))
+        # The owner may be unable to stream. Reserve only the consent dialog,
+        # never a display, input rights or extra session time. The marker is
+        # shared with control.py so a new pause can cancel an outstanding offer.
+        if self.handoff and (
+            time.monotonic() >= self.handoff.expires
+            or not (phone.WEB / "confirming").exists()
+        ):
+            self.discard_handoff()
+        require(not self.handoff or self.handoff.tab == tab)
+        if args == ["close"]:
+            require(not self.tab or self.tab == tab)
+            self.finish()
+            return {"private": True}
+        if args == ["prepare-resume"]:
+            require(not self.tab or self.tab == tab)
+            (phone.WEB / "confirming").touch(mode=0o600)
+            self.handoff = Handoff(
+                tab, secrets.token_urlsafe(24), time.monotonic() + 60
+            )
+            return {"confirmation": self.handoff.confirmation}
+        if args[0] == "resume":
+            offer = self.handoff
+            require(not self.tab or self.tab == tab)
+            if not offer:
+                raise Denied
+            self.discard_handoff()
+            require(
+                len(args) == 2
+                and isinstance(args[1], str)
+                and args[1].isascii()
+                and secrets.compare_digest(args[1], offer.confirmation)
+            )
+            return self.resume(cookie, offer.expires)
         if args[0] == "ready":
             # A manual reconnect may outlast an emulator restart. Do not
             # claim a tab, wake the device or extend either session deadline.
@@ -281,37 +328,11 @@ class Session:
         if args == ["connect"] and not self.streaming.locked():
             self.tab = tab
         require(tab and self.tab == tab)
+        if self.handoff:
+            self.discard_handoff()
         # A late wake after a reboot must not grant a fresh idle window.
         if args != ["connect"]:
             self.idle = time.monotonic() + IDLE
-        if args == ["close"]:
-            self.finish()
-            return {"private": True}
-        if args == ["resume"]:
-            # No handover from a sign-in screen. Ask Android to bring the
-            # launcher forward and check actual focus under the device lock.
-            phone.gesture("home", [])
-            deadline = time.monotonic() + 6
-            for attempt in range(12):
-                time.sleep(0.25)
-                if time.monotonic() >= deadline:
-                    break
-                try:
-                    package = phone.foreground().partition("/")[0]
-                except phone.Refused:
-                    # A transition can briefly have no focused window.
-                    # No more input, and keep the lock if focus stays unknown.
-                    if attempt == 11:
-                        raise
-                    continue
-                if package in {
-                    "com.google.android.apps.nexuslauncher",
-                    "com.android.launcher3",
-                }:
-                    self.check(cookie)
-                    self.finish(resume=True)
-                    return {"private": False}
-            raise Denied
         if args == ["connect"]:
             phone.gesture("wake", [])
             # This AVD has a hardware keyboard. Enable Android's soft keyboard
@@ -330,6 +351,30 @@ class Session:
         if args == ["yuu-status"]:
             return phone.yuu_status()
         return phone.gesture(args[0], args[1:])
+
+    def resume(self, cookie: str, expires: float) -> dict[str, bool]:
+        # Never grant from an app or a sign-in screen. Home runs at most once.
+        phone.gesture("home", [])
+        deadline = min(expires, self.expires, self.idle, time.monotonic() + 6)
+        for attempt in range(12):
+            time.sleep(0.25)
+            require(time.monotonic() < deadline)
+            try:
+                package = phone.foreground().partition("/")[0]
+            except phone.Refused:
+                # Focus can be absent while the launcher starts.
+                if attempt == 11:
+                    raise
+                continue
+            if package in {
+                "com.google.android.apps.nexuslauncher",
+                "com.android.launcher3",
+            }:
+                self.check(cookie)
+                require(time.monotonic() < deadline)
+                self.finish(resume=True)
+                return {"private": False}
+        raise Denied
 
 
 session = Session()

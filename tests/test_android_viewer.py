@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import http.client
+import json
 import os
 import ssl
 import struct
@@ -68,6 +69,11 @@ def grant(view, monkeypatch):
     assert owner != nonce
     view.session.action(owner, TAB, ["connect"])
     return owner
+
+
+def prepare_handoff(view, owner, tab=TAB):
+    result = view.session.action(owner, tab, ["prepare-resume"])
+    return ["resume", result["confirmation"]]
 
 
 def test_separate_oidc_binding_only_names_the_operator():
@@ -274,14 +280,18 @@ def test_only_the_owner_can_act_and_consent_from_the_launcher(view, monkeypatch)
     monkeypatch.setattr(
         phone, "foreground", Mock(return_value="com.google.android.gms/.Login")
     )
+    confirm = prepare_handoff(view, owner)
     with pytest.raises(view.Denied):
-        view.session.action(owner, TAB, ["resume"])
+        view.session.action(owner, TAB, confirm)
+    phone.foreground.assert_called()
     assert phone.dispatch(["status"]) == {"private": True}
     phone.foreground.side_effect = [
         phone.Refused("No focused window"),
         "com.google.android.apps.nexuslauncher/.Main",
     ]
-    assert view.session.action(owner, TAB, ["resume"]) == {"private": False}
+    assert view.session.action(owner, TAB, prepare_handoff(view, owner)) == {
+        "private": False
+    }
     assert not (phone.STATE / "private").exists()
     assert not (phone.WEB / "active").exists()
     with pytest.raises(view.Denied):
@@ -397,6 +407,111 @@ def test_preflight_validates_the_trusted_issuer_without_starting_login(view, htt
     view.request_auth.return_value["issuer"] = "https://other.invalid/"
     assert https(method="HEAD")[0] == 403
     view.phone.adb.assert_not_called()
+
+
+def test_authenticated_handoff_needs_no_screen_or_wake(view, https, monkeypatch):
+    nonce, data = begin(view)
+    monkeypatch.setattr(view, "authorize", Mock())
+    owner = view.session.authenticate(nonce, data)
+    cookie = f"{view.COOKIE}={owner}"
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    monkeypatch.setattr(
+        view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+    )
+    deadlines = view.session.idle, view.session.expires
+
+    def post(command, identity=cookie, **headers):
+        return https(
+            "/action", "POST", json.dumps(command).encode(), identity, **headers
+        )
+
+    start = ["prepare-resume"]
+    assert post(start, "")[0] == 403
+    assert post(start, Origin="https://other.invalid")[0] == 403
+    assert post(start, **{"X-Android-Operator": "0"})[0] == 403
+    assert post(start + ["unexpected"])[0] == 403
+    assert post(["resume"])[0] == 403
+    assert post(["resume", "x" * 32])[0] == 403
+    status, headers, body = post(start)
+    assert status == 200 and "no-store" in headers["Cache-Control"]
+    confirm = ["resume", json.loads(body)["confirmation"]]
+    assert post(confirm, "")[0] == 403
+    assert post(confirm, **{"X-Android-Tab": "b" * 32})[0] == 403
+    assert post(start, **{"X-Android-Tab": "b" * 32})[0] == 403
+    assert post(["connect"], **{"X-Android-Tab": "b" * 32})[0] == 403
+    assert post(["yuu"])[0] == 403
+    assert https("/video", "POST", b"[]", cookie)[0] == 403
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    assert (view.session.idle, view.session.expires) == deadlines
+    view.phone.adb.assert_not_called()
+
+    status, _, body = post(confirm)
+    assert status == 200 and json.loads(body) == {"private": False}
+    assert post(confirm)[0] == 403
+    view.phone.adb.assert_called_once_with("shell", "input", "keyevent", "KEYCODE_HOME")
+    assert not view.session.owner and not (view.phone.STATE / "private").exists()
+
+
+@pytest.mark.parametrize(
+    "event", ["close", "timeout", "idle", "pause", "new", "connect"]
+)
+def test_handoff_cannot_be_replayed_after_a_change(view, monkeypatch, event):
+    nonce, data = begin(view)
+    monkeypatch.setattr(view, "authorize", Mock())
+    owner = view.session.authenticate(nonce, data)
+    now = time.monotonic()
+    monkeypatch.setattr(view.time, "monotonic", lambda: now)
+    cmd = prepare_handoff(view, owner)
+    if event == "close":
+        assert view.session.action(owner, TAB, ["close"]) == {"private": True}
+    elif event == "timeout":
+        now += 61
+    elif event == "idle":
+        view.session.idle = now
+    elif event == "pause":
+        view.phone.dispatch(["pause"])
+    elif event == "new":
+        prepare_handoff(view, owner)
+    elif event == "connect":
+        view.session.action(owner, TAB, ["connect"])
+        view.phone.adb.reset_mock()
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, cmd)
+    view.phone.adb.assert_not_called()
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
+@pytest.mark.parametrize("event", ["adb", "timeout", "idle", "absolute"])
+def test_interrupted_handoff_keeps_phone_private_and_consumes_consent(
+    view, monkeypatch, event
+):
+    owner = grant(view, monkeypatch)
+    view.phone.adb.reset_mock()
+    now = time.monotonic()
+    monkeypatch.setattr(view.time, "monotonic", lambda: now)
+    monkeypatch.setattr(view.time, "sleep", Mock())
+
+    def focused():
+        nonlocal now
+        if event == "timeout":
+            now += 61
+        elif event == "idle":
+            now += 2
+        elif event == "absolute":
+            view.session.expires = now
+        return "com.android.launcher3/.Launcher"
+
+    monkeypatch.setattr(view.phone, "foreground", focused)
+    if event == "adb":
+        view.phone.adb.side_effect = view.phone.Refused()
+    view.session.idle = now + 1
+    command = prepare_handoff(view, owner)
+    with pytest.raises((view.Denied, view.phone.Refused)):
+        view.session.action(owner, TAB, command)
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    view.phone.adb.assert_called_once_with("shell", "input", "keyevent", "KEYCODE_HOME")
+    assert view.phone.dispatch(["status"]) == {"private": True}
 
 
 def test_reconnect_probe_is_owner_only_read_only_and_cannot_extend_idle(

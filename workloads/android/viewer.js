@@ -4,15 +4,18 @@
 // URL, browser storage, console or a second window.
 const byId = (id) => document.getElementById(id);
 const canvas = byId("phone");
-const context = canvas.getContext("2d", { alpha: false });
-const frame = context.createImageData(canvas.width, canvas.height);
 const cover = byId("cover");
 const reason = byId("reason");
 const retry = byId("retry");
 const notice = byId("status");
+const screenPanel = byId("screen");
+const start = byId("start");
+const resume = byId("resume");
 const denied = "請關閉其他手機分頁後重新整理。如已逾時，請在 T3 終端重新執行登入指令。";
 const unavailable = "暫時未能連接手機。請稍後再試。";
 const tab = crypto.randomUUID().replaceAll("-", "");
+let context;
+let frame;
 let stream;
 let touch;
 let activeAction = "";
@@ -20,30 +23,69 @@ let deviceDeadline = 0;
 let finished = false;
 let installGeneration = 0;
 let checkOnly = false;
+let confirmation;
+let consentTimeout;
 
 function conceal(message, videoEnded = false) {
   touch = undefined;
   stream?.abort();
   stream = undefined;
-  frame.data.fill(0);
+  frame?.data.fill(0);
   // A normal end of Android's 120s capture does not end this visible,
   // authenticated tab. Hiding, exiting or losing the connection does.
   if (!videoEnded) {
     installGeneration++;
     byId("install").disabled = false;
   }
-  context.clearRect(0, 0, canvas.width, canvas.height);
+  context?.clearRect(0, 0, canvas.width, canvas.height);
   reason.textContent = message;
   cover.hidden = false;
   byId("controls").hidden = true;
+  clearTimeout(consentTimeout);
+  confirmation = undefined;
   byId("confirm").hidden = true;
-  byId("resume").hidden = true;
+  resume.hidden = finished || message === denied;
   retry.hidden = finished;
   retry.disabled = Boolean(activeAction);
   // An old tab may still own the capture. Only a deliberate page reload
   // can claim a new tab after it releases the stream.
   retry.textContent = message === denied ? "重新整理頁面" : "重新連接畫面";
   retry.onclick = message === denied ? () => window.location.reload() : () => connect(true);
+}
+
+function landing(message) {
+  conceal("");
+  screenPanel.hidden = true;
+  start.hidden = finished;
+  notice.textContent = message;
+}
+
+async function prepareHandoff() {
+  if (activeAction || finished || confirmation || document.hidden) return;
+  landing("正在核對私人連線…");
+  activeAction = "prepare-resume";
+  start.disabled = resume.disabled = true;
+  const generation = installGeneration;
+  try {
+    const response = await request("/action", ["prepare-resume"], AbortSignal.timeout(12000));
+    const result = response.ok ? await response.json() : null;
+    if (finished || generation !== installGeneration || document.hidden) return;
+    if (!response.ok || typeof result?.confirmation !== "string" ||
+        !/^[A-Za-z0-9_-]{32}$/.test(result.confirmation)) {
+      notice.textContent = connectionIssue(response.status);
+      return;
+    }
+    confirmation = result.confirmation;
+    start.hidden = resume.hidden = true;
+    byId("confirm").hidden = false;
+    notice.textContent = "手機畫面已關閉，Agent 仍然暫停。";
+    consentTimeout = setTimeout(() => landing("確認已逾時，Agent 仍然暫停。"), 60000);
+  } catch {
+    if (!finished && generation === installGeneration) notice.textContent = unavailable;
+  } finally {
+    if (activeAction === "prepare-resume") activeAction = "";
+    start.disabled = resume.disabled = false;
+  }
 }
 
 function request(path, args, signal) {
@@ -71,10 +113,17 @@ function connectionIssue(status) {
 
 async function action(...args) {
   const closing = args[0] === "close";
+  const resuming = args[0] === "resume";
   // A confirmed handover and close are mutually exclusive decisions.
   if (finished || (activeAction && (!closing || activeAction === "resume"))) return false;
+  if (resuming && (!confirmation || args[1] !== confirmation || document.hidden)) return false;
+  if (confirmation && !resuming && !closing) return false;
   activeAction = args[0];
-  byId("close").disabled = activeAction === "resume";
+  byId("close").disabled = resuming;
+  if (resuming) {
+    landing("正在核對 Android 主畫面…");
+    start.hidden = resume.hidden = true;
+  }
   if (closing) {
     // Terminate locally even if the device lock is busy or the network
     // has gone away. Only a confirmed close can report the server state.
@@ -102,6 +151,11 @@ async function action(...args) {
     const result = response.ok ? await response.json() : null;
     if (finished && !closing) return false;
     if (closing && result?.private !== true) throw new Error("Unconfirmed close");
+    if (resuming && response.status === 403) {
+      landing("未能確認交接。請先確認私人連線仍然有效，並檢查手機是否已開機。");
+      return false;
+    }
+    if (resuming && result?.private !== false) throw new Error("Unconfirmed handoff");
     if (!response.ok) {
       if (packageAction) offerPackageCheck();
       notice.textContent = packageAction
@@ -153,6 +207,13 @@ async function action(...args) {
     return true;
   } catch {
     // The operation may have reached Android. Never replay a tap or handoff.
+    if (resuming) {
+      finished = true;
+      byId("finish").hidden = true;
+      byId("badge").textContent = "狀態未確認";
+      notice.textContent = "未收到交接結果，請勿重複提交。要確保 Agent 暫停，請在 T3 終端執行 bash scripts/android-session.sh pause。";
+      return false;
+    }
     if (closing) {
       reason.textContent = "畫面已關閉，未能確認伺服器已結束私人操作。";
       byId("badge").textContent = "狀態未確認";
@@ -275,7 +336,9 @@ async function waitForPhone(channel) {
 }
 
 async function connect(reconnecting = false) {
-  if (finished || activeAction || stream || document.hidden) return;
+  if (finished || activeAction || confirmation || stream || document.hidden) return;
+  start.hidden = true;
+  screenPanel.hidden = false;
   const channel = new AbortController();
   stream = channel;
   retry.hidden = true;
@@ -299,6 +362,13 @@ async function connect(reconnecting = false) {
     watchdog = setTimeout(checkStream, 15000);
   };
   try {
+    // The operator can hand off from a browser with no working canvas.
+    context ??= canvas.getContext("2d", { alpha: false });
+    if (!context) {
+      message = "瀏覽器無法顯示手機畫面。仍可直接交給 Agent。";
+      return;
+    }
+    frame ??= context.createImageData(canvas.width, canvas.height);
     if (!("DecompressionStream" in window)) {
       message = "請使用支援串流解壓縮的新版瀏覽器。";
       return;
@@ -407,20 +477,16 @@ for (const button of document.querySelectorAll("[data-action]")) {
 }
 byId("close").onclick = () => action("close");
 byId("install").onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
-byId("resume").onclick = () => {
-  byId("resume").hidden = true;
-  byId("confirm").hidden = false;
-};
-byId("cancel").onclick = () => {
-  byId("confirm").hidden = true;
-  byId("resume").hidden = false;
-};
-byId("allow").onclick = () => action("resume");
+start.onclick = () => connect();
+resume.onclick = prepareHandoff;
+byId("cancel").onclick = () => landing("已取消交接，Agent 仍然暫停。");
+byId("allow").onclick = () => action("resume", confirmation);
 function hidePhone() {
-  if (!finished) conceal(reason.textContent === denied ? denied : "畫面已隱藏");
+  if (finished || activeAction === "resume") return;
+  if (screenPanel.hidden) landing("私人畫面已關閉。如需交接，請再次選擇「交給 Agent」。");
+  else conceal(reason.textContent === denied ? denied : "畫面已隱藏");
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) hidePhone();
 });
 window.addEventListener("pagehide", hidePhone);
-void connect();

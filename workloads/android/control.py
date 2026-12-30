@@ -403,6 +403,9 @@ def dispatch(request: Any) -> Any:
             raise Refused("Finish initial setup before login.")
         drain_setup_gesture()
         (STATE / "private").touch(mode=0o600)
+        # A new pause or operator request cancels any in-flight offer to
+        # resume. Only the authenticated viewer can create a fresh offer.
+        (WEB / "confirming").unlink(missing_ok=True)
         if request == ["pause"]:
             (WEB / "pending").unlink(missing_ok=True)
             return {"private": True}
@@ -551,6 +554,7 @@ def private_mode(action: str) -> None:
             sys.exit("Browser operator session active. Close it before resuming.")
         if action in {"resume", "begin-login", "pause"}:
             (WEB / "pending").unlink(missing_ok=True)
+            (WEB / "confirming").unlink(missing_ok=True)
         if action == "resume":
             if login.exists():
                 sys.exit("Operator login still active. Close scrcpy before resuming.")

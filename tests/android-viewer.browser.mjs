@@ -17,6 +17,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   const packed = deflateSync(new Uint8Array(540 * 960 * 3).fill(91)).toString("base64");
   const calls = [];
   const rejected = [];
+  const confirmation = "x".repeat(32);
   let video;
   let offline = true;
   const server = createServer(async (req, res) => {
@@ -53,6 +54,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
       return res.writeHead(503).end();
     }
     res.writeHead(200, { "Content-Type": "application/json" });
+    if (cmd[0] === "prepare-resume") return res.end(JSON.stringify({ confirmation }));
     if (cmd[0] === "ready") return res.end(JSON.stringify({ ready: true }));
     if (cmd[0] === "connect") return res.end(JSON.stringify({ yuu: false }));
     if (cmd[0] === "yuu-apk") return res.end(JSON.stringify({ pending: true }));
@@ -70,6 +72,22 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.route("**/*", (route) => new URL(route.request().url()).origin === origin
     ? route.continue() : route.abort());
   await page.goto(origin);
+  await page.setViewportSize({ width: 360, height: 640 });
+  assert.equal(await page.locator("#phone").isVisible(), false);
+  assert.deepEqual(calls, []);
+  await page.getByRole("button", { name: "交給 Agent" }).click();
+  await page.locator("#warning").waitFor();
+  assert.deepEqual(calls, [["prepare-resume"]]);
+  const confirm = await page.locator("#allow").boundingBox();
+  assert.ok(confirm.x >= 0 && confirm.x + confirm.width <= 360);
+  assert.ok(confirm.y >= 0 && confirm.y + confirm.height <= 640);
+  await page.getByRole("button", { name: "確認恢復" }).click();
+  await page.locator("#finish").waitFor({ state: "hidden" });
+  assert.deepEqual(calls, [["prepare-resume"], ["resume", confirmation]]);
+  assert.equal(video, undefined);
+  calls.length = 0;
+  await page.reload();
+  await page.getByRole("button", { name: "顯示手機畫面" }).click();
   await page.locator("#cover").waitFor({ state: "hidden" });
   assert.equal(await page.locator("#phone").evaluate(
     el => el.getContext("2d").getImageData(0, 0, 1, 1).data[0]), 91);
@@ -90,6 +108,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.setViewportSize({ width: 360, height: 640 });
   video.end();
   await page.locator("#retry").waitFor();
+  assert.ok(await page.locator("#resume").isVisible());
   assert.match(await page.locator("#reason").textContent(), /中斷/);
   assert.equal(await page.locator("#phone").evaluate(
     el => el.getContext("2d").getImageData(0, 0, 1, 1).data[0]), 0);
@@ -102,9 +121,10 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.locator("#cover").waitFor({ state: "hidden" });
   assert.deepEqual(calls.slice(5), [["ready"], ["ready"], ["connect"]]);
   await page.locator("#resume").click();
-  assert.equal(calls.length, 8);
+  await page.locator("#warning").waitFor();
+  assert.equal(calls.at(-1)[0], "prepare-resume");
   await page.locator("#allow").click();
   await page.locator("#finish").waitFor({ state: "hidden" });
-  assert.deepEqual(calls.at(-1), ["resume"]);
+  assert.deepEqual(calls.at(-1), ["resume", confirmation]);
   assert.deepEqual(rejected, []);
 });
