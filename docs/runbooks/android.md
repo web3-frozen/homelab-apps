@@ -298,12 +298,14 @@ SDK message. They cannot establish the cause of the crash. Never log the
 full SDK output. Wait for Kubernetes to restart the emulator on the existing
 Android 16 volume. Test renderer changes on a separate disposable profile.
 
-The emulator also crashed when the agent opened yuu with the viewer closed.
-To isolate the rendering path, the phone uses SwiftShader for OpenGL ES with
-[guest Vulkan disabled](https://developer.android.com/studio/run/emulator-troubleshooting)
-(`-feature -Vulkan`). KVM stays enabled. Apps that require Vulkan may fail
-to start. To restore the previous graphics settings, revert the flag pair
-and its test via GitOps. Keep the existing Android 16 volume.
+The emulator exited with `SIGSEGV` when launching yuu with the viewer
+closed, including with guest Vulkan disabled. The phone now uses
+[`swangle`](https://developer.android.com/studio/run/emulator-acceleration)
+for OpenGL ES. ANGLE uses SwiftShader on the host. KVM stays enabled and
+[`-feature -Vulkan`](https://developer.android.com/studio/run/emulator-troubleshooting)
+still disables guest Vulkan. Apps requiring guest Vulkan may fail to start.
+To roll back the renderer, restore `GPU_MODE` to `"swiftshader"` and update
+the matching test via GitOps. Keep the existing Android 16 volume.
 
 After a graphics change, wait for the guest load to settle. Launch yuu once
 with the viewer closed, then check foreground, guest uptime and container
