@@ -11,7 +11,9 @@ import json
 import socket
 import ssl
 import sys
+import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +24,7 @@ SERVICE = ("android-control.android.svc.cluster.local", 8443)
 SERVER_NAME = "android-control.dummysui.monster"
 IDENTITY = Path.home() / ".config/t3-android"
 OPERATOR_WAIT = 300
+OPERATOR_TIMEOUT = "Android 控制端尚未就緒，未送出登入要求。請用 bash scripts/android-session.sh check 檢查連線。"
 mcp = FastMCP(
     "Android",
     log_level="WARNING",
@@ -53,28 +56,61 @@ def decode_result(line: bytes) -> Any:
     return response["result"]
 
 
-def connect(*, wait: bool) -> socket.socket:
-    """Wait for a ready headless Service only before an operator request."""
-    deadline = time.monotonic() + OPERATOR_WAIT
-    announced = False
-    while True:
+def dial_operator(deadline: float) -> socket.socket:
+    # create_connection's timeout excludes DNS and applies per address.
+    # Only the caller can negotiate TLS or send anything to the phone.
+    result: Future[socket.socket] = Future()
+
+    def dial() -> None:
         try:
-            raw = socket.create_connection(SERVICE, timeout=5)
+            result.set_result(socket.create_connection(SERVICE, timeout=5))
+        except (OSError, ValueError) as exc:
+            result.set_exception(exc)
+
+    def discard(done: Future[socket.socket]) -> None:
+        if done.exception() is None:
+            done.result().close()
+
+    threading.Thread(target=dial, daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except BaseException:
+        # Also dispose of a late socket after Ctrl+C or a blocked resolver.
+        result.add_done_callback(discard)
+        raise
+
+
+def connect(deadline: float | None) -> socket.socket:
+    """Wait for a ready headless Service only before an operator request."""
+    announced = False
+    while deadline is None or time.monotonic() < deadline:
+        try:
+            if deadline is None:
+                return socket.create_connection(SERVICE, timeout=5)
+            raw = dial_operator(deadline)
         except socket.gaierror as exc:
-            if not wait or exc.errno not in (socket.EAI_NONAME, socket.EAI_AGAIN):
+            if deadline is None or exc.errno not in (
+                socket.EAI_NONAME,
+                socket.EAI_AGAIN,
+            ):
                 raise ToolError(
                     "Android 控制端 DNS 無法解析。請檢查 Pod 是否就緒及叢集 DNS。"
                 ) from None
         except OSError as exc:
-            if not wait or (
+            if deadline is None or (
                 not isinstance(exc, (TimeoutError, ConnectionRefusedError))
                 and exc.errno not in (errno.EHOSTUNREACH, errno.ENETUNREACH)
             ):
                 raise
         else:
-            if not wait or time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                raw.settimeout(min(5, remaining))
                 return raw
             raw.close()
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             break
         if not announced:
             print(
@@ -83,26 +119,22 @@ def connect(*, wait: bool) -> socket.socket:
                 flush=True,
             )
             announced = True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
         time.sleep(min(5, remaining))
-        if time.monotonic() >= deadline:
-            break
-    raise ToolError(
-        "Android 控制端尚未就緒，未送出登入要求。請用 bash scripts/android-session.sh check 檢查連線。"
-    )
+    raise ToolError(OPERATOR_TIMEOUT)
 
 
 def command(*args: str | int) -> Any:
+    deadline = time.monotonic() + OPERATOR_WAIT if args == ("operator",) else None
     try:
         context = identity_context()
         with (
-            connect(wait=args == ("operator",)) as raw,
+            connect(deadline) as raw,
             context.wrap_socket(raw, server_hostname=SERVER_NAME) as conn,
         ):
             # Status can issue four ADB queries. Launch also resolves the activity.
             conn.settimeout(100 if args in (("yuu",), ("status",), ("health",)) else 70)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ToolError(OPERATOR_TIMEOUT)
             conn.sendall(json.dumps(args).encode() + b"\n")
             with conn.makefile("rb") as reader:
                 line = reader.readline(7_000_000)

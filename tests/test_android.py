@@ -1248,6 +1248,65 @@ def test_operator_wait_is_bounded_and_never_arms_after_timeout(monkeypatch):
     tls.wrap_socket.assert_not_called()
 
 
+def test_operator_abandons_a_blocked_lookup_and_closes_late_socket(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    tls = MagicMock()
+    monkeypatch.setattr(client, "identity_context", lambda: tls)
+    monkeypatch.setattr(client, "OPERATOR_WAIT", 0.1)
+    blocked = threading.Event()
+    release = threading.Event()
+    closed = threading.Event()
+    raw = Mock()
+    raw.close.side_effect = closed.set
+
+    def dial(*args, **kwargs):
+        blocked.set()
+        assert release.wait(2)
+        return raw
+
+    monkeypatch.setattr(client.socket, "create_connection", dial)
+    try:
+        with pytest.raises(client.ToolError, match="未送出"):
+            client.command("operator")
+        assert blocked.is_set()
+    finally:
+        release.set()
+    assert closed.wait(2)
+    tls.wrap_socket.assert_not_called()
+
+
+def test_operator_tls_uses_remaining_budget_and_never_sends_after_expiry(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    tls = MagicMock()
+    monkeypatch.setattr(client, "identity_context", lambda: tls)
+    clock = [0.0]
+    monkeypatch.setattr(client.time, "monotonic", lambda: clock[0])
+    raw = MagicMock()
+
+    def dial(*args, **kwargs):
+        clock[0] = 299.0
+        return raw
+
+    def handshake(sock, **kwargs):
+        clock[0] = 300.0
+        return conn
+
+    conn = MagicMock()
+    monkeypatch.setattr(client.socket, "create_connection", dial)
+    tls.wrap_socket.side_effect = handshake
+    with pytest.raises(client.ToolError, match="未送出"):
+        client.command("operator")
+    raw.settimeout.assert_called_once_with(1.0)
+    conn.__enter__.return_value.sendall.assert_not_called()
+    conn.__exit__.assert_called_once()
+
+
 @pytest.mark.parametrize("action", ["operator-check", "pause", "status", "tap"])
 def test_endpoint_loss_only_waits_for_operator(monkeypatch, action):
     pytest.importorskip("mcp")
