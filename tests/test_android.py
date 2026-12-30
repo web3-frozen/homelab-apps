@@ -234,7 +234,7 @@ def test_rendered_phone_only_on_pve2():
 def test_temporary_kvm_check_uses_only_a_disposable_phone():
     policy, check = yaml.safe_load_all((ROOT / "kvm-check.yaml").read_text())
     name = "android-kvm-check"
-    assert check["kind"] == "Job" and check["metadata"]["name"] == name
+    assert check["kind"] == "Job" and check["metadata"]["name"] == name + "-wake"
     job = check["spec"]
     assert job["activeDeadlineSeconds"] == 1800 and job["backoffLimit"] == 0
     pod = job["template"]["spec"]
@@ -387,7 +387,7 @@ def test_kvm_check_rejects_an_inflight_prompt_frame(monkeypatch, tmp_path):
     monkeypatch.setattr(lab, "report", Mock())
     monkeypatch.setattr(lab.viewer, "FRAME", 3)
     pipe = Mock()
-    pipe.read.side_effect = [lab.viewer.HEADER, b"abc", b""]
+    pipe.read.side_effect = [lab.viewer.HEADER[:1], lab.viewer.HEADER[1:], b"abc", b""]
     frames = lab.Frames()
     frames.drain(pipe)
     assert frames.count == 1 and frames.first.is_set() and frames.clean_eof
@@ -476,6 +476,8 @@ def test_kvm_check_static_first_display_still_needs_fresh_capture(
     clock.monotonic.side_effect = [1, 2, 123, 124, 125, 200, 201, 202, 323, 324, 325]
     monkeypatch.setattr(lab, "time", clock)
     monkeypatch.setattr(lab, "report", Mock())
+    monkeypatch.setattr(lab.phone, "gesture", Mock())
+    monkeypatch.setattr(lab.phone, "adb", Mock(return_value=b"mWakefulness=Awake"))
     monkeypatch.setattr(lab, "focus", Mock(return_value="yuu"))
     monkeypatch.setattr(lab, "launch", Mock(return_value=focus_time))
     monkeypatch.setattr(lab.viewer, "FRAME", 3)
@@ -493,11 +495,106 @@ def test_kvm_check_static_first_display_still_needs_fresh_capture(
         return
     lab.streaming_launch(proc)
     lab.launch.assert_called_once_with(proc, "stream")
+    assert lab.phone.gesture.call_args_list == [call("wake", []), call("wake", [])]
     for capture in captures:
         capture.wait.assert_called_once()
     lab.report.assert_any_call("frame-timing-unconfirmed")
     lab.report.assert_any_call("reconnect")
     lab.report.assert_any_call("frame-after-focus")
+
+
+def test_kvm_check_wakes_and_uses_snapshots_only_for_no_output(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    proc = Mock()
+    proc.poll.return_value = None
+    monkeypatch.setattr(
+        lab.phone, "adb", Mock(return_value=b"mWakefulness=Asleep\nprivate-example")
+    )
+    monkeypatch.setattr(lab.phone, "gesture", Mock())
+    monkeypatch.setattr(lab, "capture_session", Mock(side_effect=lab.NoOutput))
+    monkeypatch.setattr(lab, "snapshot_session", Mock())
+    lab.streaming_launch(proc)
+    assert lab.phone.gesture.call_args_list == [call("wake", []), call("wake", [])]
+    assert lab.snapshot_session.call_args_list == [
+        call(proc, reconnect=False),
+        call(proc, reconnect=True),
+    ]
+    assert "private-example" not in capsys.readouterr().out
+    lab.snapshot_session.reset_mock()
+    lab.capture_session.side_effect = RuntimeError
+    with pytest.raises(RuntimeError):
+        lab.streaming_launch(proc)
+    lab.snapshot_session.assert_not_called()
+
+
+@pytest.mark.parametrize("reconnect", [True, False])
+def test_kvm_check_snapshot_uses_real_frame_parser_and_never_relaunches(
+    monkeypatch, tmp_path, reconnect
+):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    proc = Mock()
+    proc.poll.return_value = None
+    raw = b"\xd0\x02\0\0\0\x05\0\0\x01" + bytes(lab.viewer.RAW_SIZE - 9)
+    monkeypatch.setattr(lab.phone, "adb", Mock(return_value=raw))
+    monkeypatch.setattr(lab, "focus", Mock(return_value="yuu"))
+    monkeypatch.setattr(lab, "launch", Mock(return_value=0))
+    lab.snapshot_session(proc, reconnect=reconnect)
+    assert lab.phone.adb.call_count >= 2
+    for action in lab.phone.adb.call_args_list:
+        assert action.args == ("shell", "-T", "screencap")
+    if reconnect:
+        lab.launch.assert_not_called()
+    else:
+        lab.launch.assert_called_once_with(proc, "stream")
+    lab.phone.adb.return_value = b"short"
+    lab.launch.reset_mock()
+    with pytest.raises(lab.viewer.Denied):
+        lab.snapshot_session(proc, reconnect=reconnect)
+    lab.launch.assert_not_called()
+
+
+@pytest.mark.parametrize("partial", ["none", "first", "late"])
+def test_kvm_check_only_silent_running_capture_can_use_snapshots(
+    monkeypatch, tmp_path, partial
+):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    frames = lab.Frames()
+    if partial == "first":
+        frames.started.set()
+    monkeypatch.setattr(lab, "Frames", Mock(return_value=frames))
+    monkeypatch.setattr(lab.viewer, "FIRST_FRAME_TIMEOUT", 0)
+    monkeypatch.setattr(frames.first, "wait", Mock(return_value=False))
+    monkeypatch.setattr(lab, "launch", Mock())
+    thread = Mock()
+    thread.is_alive.side_effect = [True, True, False]
+
+    def finish_reader(_timeout):
+        if partial == "late":
+            frames.started.set()
+        frames.clean_eof = partial == "none"
+
+    thread.join.side_effect = finish_reader
+    monkeypatch.setattr(lab.threading, "Thread", Mock(return_value=thread))
+    capture = MagicMock()
+    capture.__enter__.return_value = capture
+    capture.poll.return_value = None
+    monkeypatch.setattr(lab.subprocess, "Popen", Mock(return_value=capture))
+    with pytest.raises(lab.NoOutput if partial == "none" else RuntimeError):
+        lab.capture_session(Mock(), reconnect=False)
+    lab.launch.assert_not_called()
+    capture.terminate.assert_called_once()
+    thread.join.assert_called_once()
 
 
 def test_only_control_path_is_open():

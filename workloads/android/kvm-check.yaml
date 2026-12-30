@@ -38,7 +38,8 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: android-kvm-check
+  # A separate name retires the first completed immutable Job.
+  name: android-kvm-check-wake
   namespace: android
 spec:
   backoffLimit: 0
