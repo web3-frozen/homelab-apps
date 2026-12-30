@@ -103,8 +103,18 @@ async def apk_request(*, check_only: bool = False) -> Any:
             except (OSError, ValueError) as shutdown:
                 raise failure from shutdown
             raise
-        writer.close()
-        await writer.wait_closed()
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except (ConnectionError, TimeoutError, ssl.SSLEOFError):
+            # The authenticated, newline-framed reply was already decoded.
+            # A late reset must not erase a pending or confirmed result.
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError from None
+            print(
+                "Android TLS shutdown failed after a complete reply.", file=sys.stderr
+            )
         return result
     except (OSError, ValueError) as exc:
         if check_only and isinstance(

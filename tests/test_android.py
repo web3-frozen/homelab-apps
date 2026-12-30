@@ -927,6 +927,39 @@ def test_short_read_only_checks_retry_without_ever_replaying_install(monkeypatch
     assert writer.wait_closed.await_count == 4
 
 
+def test_reset_after_complete_reply_preserves_confirmation(monkeypatch, capsys):
+    pytest.importorskip("mcp")
+    monkeypatch.syspath_prepend(str(WORKLOADS.parent / "scripts"))
+    import android_mcp as client
+
+    read = AsyncMock(
+        side_effect=[
+            b'{"result":{"pending":true}}\n',
+            b'{"result":{"yuu":true}}\n',
+        ]
+    )
+    writer = Mock(
+        drain=AsyncMock(),
+        wait_closed=AsyncMock(side_effect=ConnectionResetError("untrusted detail")),
+    )
+    monkeypatch.setattr(client, "identity_context", Mock())
+    monkeypatch.setattr(client.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(
+        client.asyncio,
+        "open_connection",
+        AsyncMock(return_value=(Mock(readline=read), writer)),
+    )
+    assert asyncio.run(client.install_yuu_apk()) == {"yuu": True}
+    assert writer.write.call_args_list == [
+        call(b'["yuu-apk"]\n'),
+        call(b'["yuu-status"]\n'),
+    ]
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.count("TLS shutdown") == 2
+    assert "untrusted detail" not in output.err
+
+
 @pytest.mark.parametrize("stop", ["cancel", "expiry", "private"])
 def test_tls_reset_preserves_confirmation_stop_reason(monkeypatch, stop):
     pytest.importorskip("mcp")
