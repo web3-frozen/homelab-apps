@@ -304,7 +304,8 @@ def test_reboot_preserves_data_and_identity(tmp_path, monkeypatch):
     assert boot.ARGS[boot.ARGS.index("-accel") + 1] == "on"
     assert boot.ARGS[boot.ARGS.index("-gpu") + 1] == "swiftshader"
     assert "hw.gpu.mode=swiftshader" in boot.CONFIG.splitlines()
-    assert "-Vulkan" not in boot.ARGS
+    assert boot.ARGS[boot.ARGS.index("-feature") + 1] == "-Vulkan"
+    assert "-no-snapshot" in boot.ARGS
     profile = home / "avd/phone.ini"
     assert "target=android-36.1" in profile.read_text()
     profile.write_text("target=android-34\n")

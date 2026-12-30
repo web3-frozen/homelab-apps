@@ -298,6 +298,19 @@ SDK message. They cannot establish the cause of the crash. Never log the
 full SDK output. Wait for Kubernetes to restart the emulator on the existing
 Android 16 volume. Test renderer changes on a separate disposable profile.
 
+The emulator also crashed when the agent opened yuu with the viewer closed.
+To isolate the rendering path, the phone uses SwiftShader for OpenGL ES with
+[guest Vulkan disabled](https://developer.android.com/studio/run/emulator-troubleshooting)
+(`-feature -Vulkan`). KVM stays enabled. Apps that require Vulkan may fail
+to start. To restore the previous graphics settings, revert the flag pair
+and its test via GitOps. Keep the existing Android 16 volume.
+
+After a graphics change, wait for the guest load to settle. Launch yuu once
+with the viewer closed, then check foreground, guest uptime and container
+restart count for at least a minute. Android previously acknowledged the
+launch and the emulator exited about 13 seconds later. Verify that the app
+responds before testing video separately.
+
 For repeated DNS failures or slow input, compare the worker's Ready
 transitions, available memory and I/O pressure with the timestamps of CI
 jobs. The scheduler's allocatable memory may exceed the guest's current
