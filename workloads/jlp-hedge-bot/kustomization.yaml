@@ -35,4 +35,4 @@ configMapGenerator:
 images:
   - name: ghcr.io/web3-frozen/jlp-hedge-bot
     newName: ghcr.io/web3-frozen/jlp-hedge-bot
-    digest: sha256:50debbe3b7ada2cc91d833c27a9447f6d90666a0553a7dbe1388ff00d7f2a4b2
+    digest: sha256:2a860abbc73e79acc6b4f037e3dbac042fd54d3d0793efd228e3699c2b4ffece
