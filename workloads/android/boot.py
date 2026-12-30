@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 SDK = Path(os.environ["ANDROID_HOME"])
 ADB = str(SDK / "platform-tools/adb")
@@ -24,13 +25,14 @@ TARGET = "android-36.1"
 IMAGE = f"system-images/{TARGET}/google_apis_playstore/x86_64"
 SETUP = Path("/setup/phone.sock")
 PENDING = Path.home() / ".android/initial-setup"
+STARTUP_PID_LIMIT = 128
 CONFIG = f"""AvdId=phone
 avd.ini.displayname=Phone
 PlayStore.enabled=true
 abi.type=x86_64
 hw.cpu.arch=x86_64
 hw.cpu.ncore=2
-hw.ramSize=3072
+hw.ramSize=2560
 hw.device.name=pixel_6
 hw.keyboard=yes
 hw.lcd.width=720
@@ -79,7 +81,47 @@ def drop_privileges() -> None:
         sys.exit("Android user cannot open the allocated KVM device")
 
 
-def prepare(home: Path) -> int | None:
+class Marker(NamedTuple):
+    pid: int
+    device: int
+    inode: int
+    changed_ns: int
+
+
+def require_absent(pid: int) -> None:
+    # Match the SDK's kill(pid, 0) check. Only ESRCH proves absence.
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        sys.exit("Cannot verify SDK process owner")
+    sys.exit("Android device is in use")
+
+
+def avoid_pid_reuse(avd: Path, previous: Marker | None) -> None:
+    # This container's PID 1 holds both writer locks. After an unclean
+    # restart ADB, one of its threads, or the SDK may otherwise inherit
+    # the stale marker's low ID and look like another running emulator.
+    if previous is None or os.getpid() != 1 or previous.pid > STARTUP_PID_LIMIT:
+        return
+    require_absent(previous.pid)
+    # Reap each short-lived child before starting the next. The SDK alone
+    # decides whether to reclaim its marker. Never edit or remove it here.
+    for _ in range(STARTUP_PID_LIMIT):
+        child = subprocess.Popen(["/usr/bin/true"])
+        if child.wait() != 0:
+            sys.exit("Could not verify startup PID allocation")
+        if child.pid >= previous.pid:
+            break
+    else:
+        sys.exit("Unexpected startup PID allocation")
+    require_absent(previous.pid)
+    if read_marker(avd) != previous:
+        sys.exit("SDK process marker changed before launch")
+
+
+def prepare(home: Path) -> Marker | None:
     if not (SDK / IMAGE / "system.img").is_file():
         sys.exit("Missing API 36.1 Google Play image")
     android = home / ".android"
@@ -102,6 +144,7 @@ def prepare(home: Path) -> int | None:
         staging.replace(profile)
         phone.mkdir()
     with instance_lock(phone) as previous:
+        avoid_pid_reuse(phone, previous)
         # Only regenerate the device description, never its disks, keys or accounts.
         (phone / "config.ini").write_text(CONFIG)
         key = android / "adbkey"
@@ -221,7 +264,7 @@ def power_off() -> None:
         console("kill")
 
 
-def marker_pid(avd: Path) -> int | None:
+def read_marker(avd: Path) -> Marker | None:
     """Read only the SDK's NUL-terminated Linux PID marker."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
@@ -234,14 +277,14 @@ def marker_pid(avd: Path) -> int | None:
             sys.exit("Invalid SDK process marker")
         value = os.read(marker, 12)
         if re.fullmatch(rb"[1-9][0-9]{0,9}\x00", value):
-            return int(value[:-1])
+            return Marker(int(value[:-1]), info.st_dev, info.st_ino, info.st_ctime_ns)
         return None
     finally:
         os.close(marker)
 
 
 @contextmanager
-def instance_lock(avd: Path) -> Iterator[int | None]:
+def instance_lock(avd: Path) -> Iterator[Marker | None]:
     """Exclude direct SDK writers during preparation, including first boot."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CREAT
     fd = os.open(avd / "multiinstance.lock", flags, 0o600)
@@ -253,7 +296,7 @@ def instance_lock(avd: Path) -> Iterator[int | None]:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("Android device is in use")
-        yield marker_pid(avd)
+        yield read_marker(avd)
     finally:
         # The SDK takes this same kernel lock during normal startup.
         os.close(fd)
@@ -275,7 +318,7 @@ def start_phone(home: Path) -> None:
         os.close(directory)
 
 
-def run_emulator(avd: Path, previous: int | None) -> None:
+def run_emulator(avd: Path, previous: Marker | None) -> None:
     stopping = False
     active: subprocess.Popen[bytes] | None = None
 
@@ -336,12 +379,14 @@ def run_emulator(avd: Path, previous: int | None) -> None:
             and conflict
             and not booted
             and not stopping
-            and previous == proc.pid
+            and previous is not None
+            and previous.pid == proc.pid
         ):
             sys.exit(f"Emulator stopped with status {code}")
         with instance_lock(avd) as current:
             if current != previous:
                 sys.exit("SDK process marker changed after launch")
+            require_absent(previous.pid)
         print("SDK detected a recycled process ID. Retrying once.", flush=True)
 
 

@@ -86,7 +86,8 @@ async function display(t, config = {}) {
   const clock = { now: () => 1 };
   runInNewContext(source, {
     window: { addEventListener, DecompressionStream }, document, crypto, fetch,
-    Response, Blob, Uint8Array: config.bytes ?? Uint8Array, atob, DecompressionStream, TextDecoderStream,
+    Response, Blob, Uint8Array: config.bytes ?? Uint8Array, atob,
+    DecompressionStream: config.decoder ?? DecompressionStream, TextDecoderStream,
     AbortController, performance: clock, clearTimeout,
     AbortSignal: { timeout(ms) { budgets.push(ms); return AbortSignal.timeout(ms); } },
     setTimeout(fn, ms) {
@@ -111,14 +112,48 @@ test("skip stale frames, reuse the pixel buffer and wipe it on hide", { timeout:
   class LegacyBytes extends Uint8Array { static fromBase64 = undefined; }
   const { paints, burst, paintBuffer, events, document } = await display(t, { bytes: LegacyBytes });
   burst(100, 110, 120, 130);
-  while (paints.length < 3) await setImmediate();
-  assert.deepEqual(paints, [91, 100, 130]);
+  while (!paints.includes(130)) await setImmediate();
+  assert.deepEqual(paints, [91, 130]);
   burst(140);
   document.hidden = true;
   events.visibilitychange();
   await setImmediate();
   assert.ok(paintBuffer.every((v) => v === 0));
-  assert.equal(paints.length, 3);
+  assert.equal(paints.length, 2);
+});
+
+test("a slow decode drops a superseded frame but continuous traffic still paints", { timeout: 5000 }, async (t) => {
+  const gates = [null, Promise.withResolvers(), Promise.withResolvers()];
+  const starts = gates.map(() => Promise.withResolvers());
+  let count = 0;
+  class DelayedDecoder {
+    constructor(format) {
+      const index = count++;
+      const decoder = new DecompressionStream(format);
+      if (!gates[index]) return decoder;
+      const delay = new TransformStream({
+        async transform(bytes, controller) {
+          starts[index].resolve();
+          await gates[index].promise;
+          controller.enqueue(bytes);
+        },
+      });
+      return { writable: decoder.writable, readable: decoder.readable.pipeThrough(delay) };
+    }
+  }
+  const { paints, burst } = await display(t, { decoder: DelayedDecoder });
+  burst(100);
+  await starts[1].promise;
+  burst(110, 120);
+  await setImmediate();
+  gates[1].resolve();
+  await starts[2].promise;
+  burst(130);
+  await setImmediate();
+  gates[2].resolve();
+  while (!paints.includes(130)) await setImmediate();
+  assert.deepEqual(paints, [91, 120, 130]);
+  assert.equal(count, 4);
 });
 
 test("direct yuu install accepts no source and never retries a lost reply", { timeout: 5000 }, async (t) => {

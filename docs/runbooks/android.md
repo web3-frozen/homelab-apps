@@ -6,6 +6,13 @@ plugin and emulator require PVE2 workers `k3s-worker-5` or `k3s-worker-6` (VMs
 9125 and 9126). Recheck placement in Pulumi before moving either VM. If neither
 is eligible, the phone stays Pending. Keep the two node selectors in sync.
 
+The PVE2 VMs have an 8 GiB balloon floor and a 10 GiB ceiling each. Android
+gets 2,560 MiB of guest RAM and two vCPUs. The emulator container requests
+3,584 MiB and has a 4 GiB limit for the guest, graphics and native processes.
+Required Pod anti-affinity separates the phone from isolated CI runners in
+`actions-runner-system` on the same hostname. Only the active phone reserves
+that space. The KVM registrar on the other worker can coexist with runners.
+
 ## First use
 
 Check MCP `status` before signing in. The release image can boot with USB
@@ -81,6 +88,12 @@ persistent copy untouched.
 bash scripts/android-session.sh login
 ```
 
+If the phone is restarting, the T3 client waits up to five minutes for a
+connection. Press Ctrl+C to cancel while waiting. The client sends the request
+once and never repeats it after a TLS or response failure. The separate
+five-minute window to open the browser starts when the server accepts the
+request. Wait for the terminal to print the address.
+
 1. Open [the private operator page](https://android.dummysui.monster/) within
    five minutes in **your own browser** on the home network. Keep it out of
    agent-controlled browser tabs, shared screens and recordings. Complete the
@@ -98,9 +111,11 @@ bash scripts/android-session.sh login
    The viewer sends Home and checks the launcher before unlocking. Run MCP
    `status` after handover to check `android_version="16"` and `yuu=true`.
 
-The 540 × 960 stream targets up to 15 fps. Large frames are paced at about
-4 MB/s. The browser keeps only the newest waiting frame and clears its pixel
-buffer when hidden. Gestures still map to the full 720 × 1280 Android display.
+The 540 × 960 stream targets up to 20 fps. Large frames are paced at about
+4 MB/s. The browser decodes the newest frame in each burst and can skip a
+superseded frame after decoding. It still paints at least every second decoded
+frame during continuous motion and clears its pixel buffer when hidden.
+Gestures still map to the full 720 × 1280 Android display.
 If the Android virtual display stays open but sends no initial data for six
 seconds, the viewer uses in-memory Android screen captures at up to 4 fps for
 that stream. Each capture and write requires the current operator's session.
@@ -242,12 +257,21 @@ check the Android Pod's container states and the emulator's previous
 lifecycle messages. Verify node health and the single volume attachment
 before taking any recovery action.
 
+For repeated DNS failures or slow input, compare the worker's Ready
+transitions, available memory and I/O pressure with the timestamps of CI
+jobs. The scheduler's allocatable memory may exceed the guest's current
+ballooned capacity. Check the VM's actual memory in Grafana. Keep the
+phone on PVE2 and check runner labels before relaxing placement constraints.
+
 An unclean worker restart can leave an AVD process marker behind. Linux can
-assign that same process ID to the next emulator inside a new container.
-The startup supervisor holds an exclusive lock on the phone home, checks
-the SDK instance lock and starts the emulator normally. Only a matching
-pre-boot SDK conflict with the recycled ID permits one fresh launch after
-the first child exits and the locks are checked again. The SDK handles
+assign that ID to ADB, one of its threads or the next emulator. As PID 1
+in its private namespace, the supervisor holds locks on the phone home and
+SDK instance before starting ADB. For an absent PID up to 128 it starts
+and reaps short-lived children until allocation passes the old ID. It
+rechecks that the ID is unused and the same marker is still present.
+Only a matching pre-boot SDK conflict with the emulator's own recycled ID
+permits one fresh launch after the first child exits, the instance lock
+is reacquired and both the ID and marker are checked again. The SDK handles
 its own stale marker. Never delete AVD lock files, force-detach a volume,
 or start a second copy of this phone. If the conflict persists, check for
 another writer and keep the data and private lock intact.

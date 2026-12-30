@@ -39,7 +39,7 @@ WINDOW, IDLE, LIFETIME = 300, 180, 900
 WIDTH, HEIGHT = 540, 960
 FRAME = WIDTH * HEIGHT * 3
 HEADER = struct.pack("<5I", FRAME + 16, WIDTH, HEIGHT, WIDTH * 3, 3)
-FRAME_INTERVAL = 1 / 15
+FRAME_INTERVAL = 1 / 20
 CAPTURE_SECONDS = 120
 CAPTURE_EXPIRED = 124  # Android toybox timeout, propagated by ADB shell v2
 # ADB gives its shell an isolated process group and sends only that shell

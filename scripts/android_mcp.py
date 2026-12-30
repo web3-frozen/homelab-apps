@@ -6,6 +6,7 @@
 
 import asyncio
 import base64
+import errno
 import json
 import socket
 import ssl
@@ -20,6 +21,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 SERVICE = ("android-control.android.svc.cluster.local", 8443)
 SERVER_NAME = "android-control.dummysui.monster"
 IDENTITY = Path.home() / ".config/t3-android"
+OPERATOR_WAIT = 300
 mcp = FastMCP(
     "Android",
     log_level="WARNING",
@@ -51,11 +53,52 @@ def decode_result(line: bytes) -> Any:
     return response["result"]
 
 
+def connect(*, wait: bool) -> socket.socket:
+    """Wait for a ready headless Service only before an operator request."""
+    deadline = time.monotonic() + OPERATOR_WAIT
+    announced = False
+    while True:
+        try:
+            raw = socket.create_connection(SERVICE, timeout=5)
+        except socket.gaierror as exc:
+            if not wait or exc.errno not in (socket.EAI_NONAME, socket.EAI_AGAIN):
+                raise ToolError(
+                    "Android 控制端 DNS 無法解析。請檢查 Pod 是否就緒及叢集 DNS。"
+                ) from None
+        except OSError as exc:
+            if not wait or (
+                not isinstance(exc, (TimeoutError, ConnectionRefusedError))
+                and exc.errno not in (errno.EHOSTUNREACH, errno.ENETUNREACH)
+            ):
+                raise
+        else:
+            if not wait or time.monotonic() < deadline:
+                return raw
+            raw.close()
+            break
+        if not announced:
+            print(
+                "正在等待 Android 控制端恢復，最多 5 分鐘。私人登入尚未開始，可按 Ctrl+C 取消。",
+                file=sys.stderr,
+                flush=True,
+            )
+            announced = True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(5, remaining))
+        if time.monotonic() >= deadline:
+            break
+    raise ToolError(
+        "Android 控制端尚未就緒，未送出登入要求。請用 bash scripts/android-session.sh check 檢查連線。"
+    )
+
+
 def command(*args: str | int) -> Any:
     try:
         context = identity_context()
         with (
-            socket.create_connection(SERVICE, timeout=5) as raw,
+            connect(wait=args == ("operator",)) as raw,
             context.wrap_socket(raw, server_hostname=SERVER_NAME) as conn,
         ):
             # Status can issue four ADB queries. Launch also resolves the activity.

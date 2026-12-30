@@ -150,12 +150,15 @@ function unpack(encoded) {
   return bytes;
 }
 
-async function draw(encoded, channel) {
+async function decode(encoded) {
   const packed = unpack(encoded);
   const decoded = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate"));
   const rgb = new Uint8Array(await new Response(decoded).arrayBuffer());
   if (rgb.length !== canvas.width * canvas.height * 3) throw new Error("Frame size");
-  if (channel !== stream || channel.signal.aborted || document.hidden || finished) return;
+  return rgb;
+}
+
+function draw(rgb) {
   for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
     frame.data[j] = rgb[i];
     frame.data[j + 1] = rgb[i + 1];
@@ -180,10 +183,16 @@ function latestFrame(channel) {
     if (decoding) return;
     decoding = true;
     try {
+      let skipped = false;
       while (pending && channel === stream && !channel.signal.aborted) {
         const current = pending;
         pending = undefined;
-        await draw(current, channel);
+        const rgb = await decode(current);
+        if (channel !== stream || channel.signal.aborted || document.hidden || finished) return;
+        // A newer frame arrived during decompression. Skip its predecessor's
+        // pixel copy and paint, but never starve a consistently slow browser.
+        skipped = Boolean(pending) && !skipped;
+        if (!skipped) draw(rgb);
       }
     } catch {
       channel.abort();
@@ -240,14 +249,17 @@ async function connect() {
       heartbeat();
       buffer += value;
       let end;
+      let newest;
       while ((end = buffer.indexOf("\n\n")) !== -1) {
         if (end > 3000000) throw new Error("Stream limit");
         const event = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         expired = event === ": capture-expired";
-        if (event.startsWith("data:")) void render(event.slice(5));
+        if (event.startsWith("data:")) newest = event.slice(5);
       }
       if (buffer.length > 3000000) throw new Error("Stream limit");
+      // One network read can contain a whole burst of obsolete screens.
+      if (newest) void render(newest);
     }
   } catch {
     if (channel === stream) notice.textContent = "串流中斷。請重新連接畫面或在 T3 重新執行登入指令。";
