@@ -77,16 +77,17 @@ def operator_check() -> dict[str, bool]:
         conn.close()
 
 
-def adb(*args: str) -> bytes:
+def adb(*args: str, timeout: int | None = None) -> bytes:
     # Explicit host and serial. Never log the arguments, output or UI.
+    if timeout is None:
+        slow = "uiautomator" in args or "-W" in args or "install-multiple" in args
+        timeout = 45 if slow else 20
     result = subprocess.run(
         [ADB, "-H", "127.0.0.1", "-P", "5037", "-s", "emulator-5554", *args],
         capture_output=True,
         stdin=subprocess.DEVNULL,
         check=False,
-        timeout=45
-        if "uiautomator" in args or "-W" in args or "install-multiple" in args
-        else 20,
+        timeout=timeout,
     )
     if result.returncode:
         raise Refused("Device operation failed. Check boot and ADB readiness.")
@@ -170,12 +171,27 @@ def install_yuu_apk() -> dict[str, bool]:
         ready.directory.cleanup()
 
 
-def foreground() -> str:
-    data = adb("shell", "dumpsys", "window", "displays")
+class YuuNotResponding(Refused):
+    """A system dialog must never count as a usable yuu activity."""
+
+
+def focused_component(data: bytes) -> str:
+    if re.search(
+        rb"(?m)^[ \t]*mCurrentFocus=Window\{[a-fA-F0-9]+ u\d+ "
+        rb"Application Not Responding: " + re.escape(YUU.encode()) + rb"\}[ \t]*\r?$",
+        data,
+    ):
+        raise YuuNotResponding(
+            "yuu is not responding. Check the private operator page."
+        )
     focus = re.search(rb"mCurrentFocus=Window\{[^\n]*? u\d+ ([\w.]+)/([\w.$]+)", data)
     if not focus:
         raise Refused("Cannot verify the foreground window.")
     return "/".join(group.decode("ascii") for group in focus.groups())
+
+
+def foreground() -> str:
+    return focused_component(adb("shell", "dumpsys", "window", "displays"))
 
 
 def phone_health() -> dict[str, Any]:
@@ -183,15 +199,20 @@ def phone_health() -> dict[str, Any]:
 
     def metric(*args: str) -> bytes | None:
         try:
-            return adb("shell", *args)
+            # Six optional probes share the device lock with a private handover.
+            return adb("shell", *args, timeout=3)
         except (Refused, subprocess.TimeoutExpired):
             return None
 
     try:
-        in_front = foreground().partition("/")[0] == YUU
-    except (Refused, subprocess.TimeoutExpired):
+        display = metric("dumpsys", "window", "displays") or b""
+        in_front = focused_component(display).partition("/")[0] == YUU
+        dialog = False
+    except YuuNotResponding:
+        in_front, dialog = None, True
+    except Refused:
         # No focused window is normal during an activity transition.
-        in_front = None
+        in_front, dialog = None, None
     exits = metric("dumpsys", "activity", "exit-info", YUU)
     reasons = {
         1: "self",
@@ -217,8 +238,20 @@ def phone_health() -> dict[str, Any]:
     pressure = None
     if len(values) == len(resources) and all(float(v) <= 100 for v in values):
         pressure = dict(zip(resources, map(float, values)))
+    # Play builds may deny PSI. Keep uptime and one-minute load independent
+    # so a missing counter never obscures the other diagnostics.
+    uptime = re.fullmatch(
+        rb"(\d{1,10})\.\d{2} \d{1,12}\.\d{2}\n?", metric("cat", "/proc/uptime") or b""
+    )
+    load = re.fullmatch(
+        rb"(\d{1,6}\.\d{2}) \d{1,6}\.\d{2} \d{1,6}\.\d{2} \d+/\d+ \d+\n?",
+        metric("cat", "/proc/loadavg") or b"",
+    )
     return {
         "yuu_foreground": in_front,
+        "yuu_anr_dialog": dialog,
+        "uptime_s": int(uptime[1]) if uptime else None,
+        "load_1m": float(load[1]) if load else None,
         "yuu_recent_exits": (
             [reasons.get(int(n), "other") for n in recent[:3]]
             if exits is not None

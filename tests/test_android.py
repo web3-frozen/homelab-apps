@@ -559,28 +559,44 @@ def test_health_only_returns_bounded_metrics_and_exact_main_process(
             exits,
             b"MemAvailable:  1048576 kB\n",
             pressure * 3,
+            b"141.17 180.37\n",
+            b"3.12 1.15 0.26 4/1234 1337\n",
         ]
     )
     monkeypatch.setattr(control, "adb", adb)
     assert control.dispatch(["health"]) == {
         "yuu_foreground": True,
+        "yuu_anr_dialog": False,
+        "uptime_s": 141,
+        "load_1m": 3.12,
         "yuu_recent_exits": ["initialization_failed", "low_memory", "other"],
         "available_mib": 1024,
         "pressure_10s_pct": {"io": 5.56, "cpu": 5.56, "memory": 5.56},
     }
     assert adb.call_args_list[1] == call(
-        "shell", "dumpsys", "activity", "exit-info", control.YUU
+        "shell", "dumpsys", "activity", "exit-info", control.YUU, timeout=3
     )
+    assert adb.call_count == 6
+    assert all(c.kwargs == {"timeout": 3} for c in adb.call_args_list)
+    assert adb.call_args_list[-2:] == [
+        call("shell", "cat", "/proc/uptime", timeout=3),
+        call("shell", "cat", "/proc/loadavg", timeout=3),
+    ]
     adb.side_effect = [
         b"mCurrentFocus=Window{u u0 other.private/.Account}",
         b"",
         b"",
-        subprocess.TimeoutExpired("cat", 20)
+        subprocess.TimeoutExpired("cat", 3)
         if timeout
         else control.Refused("restricted"),
+        b"12.34 56.00\nprivate details\n",
+        b"NaN 1.15 0.26 4/1234 1337\n",
     ]
     assert control.dispatch(["health"]) == {
         "yuu_foreground": False,
+        "yuu_anr_dialog": False,
+        "uptime_s": None,
+        "load_1m": None,
         "yuu_recent_exits": [],
         "available_mib": None,
         "pressure_10s_pct": None,
@@ -595,17 +611,68 @@ def test_health_keeps_other_metrics_during_a_window_transition(control, monkeypa
             b"  process=com.yuurewards.app reason=7 (INITIALIZATION FAILURE)\n",
             b"MemAvailable: 524288 kB\n",
             unavailable,
+            b"100.01 10.77\n",
+            unavailable,
         ]
     )
     monkeypatch.setattr(control, "adb", adb)
     assert control.dispatch(["health"]) == {
         "yuu_foreground": None,
+        "yuu_anr_dialog": None,
+        "uptime_s": 100,
+        "load_1m": None,
         "yuu_recent_exits": ["initialization_failed"],
         "available_mib": 512,
         "pressure_10s_pct": None,
     }
-    adb.side_effect = [unavailable, unavailable, unavailable, unavailable]
+    adb.side_effect = [unavailable] * 6
     assert all(value is None for value in control.dispatch(["health"]).values())
+
+
+@pytest.mark.parametrize(
+    "process,expected",
+    [
+        (b"com.yuurewards.app", True),
+        (b"com.yuurewards.app:another", None),
+        (b"com.yuurewards.app.fake", None),
+        (b"com.yuurewards.app/location", None),
+        (b"com.yuurewards.app EXITING", None),
+        (b"unrelated", None),
+    ],
+)
+def test_unresponsive_dialog_is_only_a_diagnostic(
+    control, monkeypatch, process, expected
+):
+    window = (
+        b"  mCurrentFocus=Window{f31e9a1 u0 Application Not Responding: "
+        + process
+        + b"}\n"
+    )
+    adb = Mock(side_effect=[window, b"", b"", b"", b"", b""])
+    monkeypatch.setattr(control, "adb", adb)
+    health = control.dispatch(["health"])
+    assert health["yuu_anr_dialog"] is expected
+    assert health["yuu_foreground"] is None
+    assert process.decode() not in json.dumps(health)
+    adb.reset_mock()
+    adb.side_effect = None
+    adb.return_value = window
+    for action in (["tap", 1, 2], ["home"], ["screen"], ["ui"]):
+        with pytest.raises(control.Refused):
+            control.dispatch(action)
+    assert adb.call_args_list == [call("shell", "dumpsys", "window", "displays")] * 4
+
+
+def test_yuu_dialog_does_not_authorize_another_displays_activity(control, monkeypatch):
+    dialogs = (
+        b"  mCurrentFocus=Window{f31e9a1 u0 Application Not Responding: com.yuurewards.app}\n"
+        b"  mCurrentFocus=Window{128af38 u0 com.yuurewards.app/.Main}\n"
+    )
+    adb = Mock(return_value=dialogs)
+    monkeypatch.setattr(control, "adb", adb)
+    with pytest.raises(control.YuuNotResponding):
+        control.dispatch(["tap", 41, 12])
+    adb.assert_called_once_with("shell", "dumpsys", "window", "displays")
 
 
 def test_package_check_respects_pause_after_adb_error(control, monkeypatch):

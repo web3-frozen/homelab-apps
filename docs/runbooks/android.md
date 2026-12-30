@@ -247,11 +247,23 @@ phone="$HOME/.local/share/t3-android"
 "$phone/venv/bin/python" -I "$phone/android_mcp.py" health
 ```
 
-The report contains a yuu foreground flag, up to three recent main-process
-exit categories, available guest RAM in MiB and the guest's 10-second CPU,
-I/O and memory pressure percentages. A missing metric is reported as
-`null`. Exit records can predate the current launch. This check returns no
-window titles, other app names, raw Android reports or screen content.
+After a reboot, check `uptime_s` and `load_1m` before opening yuu. This phone
+has two virtual CPUs. The load average counts runnable tasks and tasks in
+uninterruptible sleep. Sustained load well above two can mean that boot
+work is still competing for CPU or storage. Let it settle and compare
+another sample. Android can report `booted=true` before it is responsive.
+
+Check `yuu_foreground` again after launch. If `yuu_anr_dialog=true`, Android
+is showing the unresponsive-app dialog for the main yuu process. Use the
+private operator page to inspect it and choose **Wait** or **Close app**.
+Never tap blindly or replay a launch while focus is unknown. The last three
+exit categories can predate the current launch and do not identify a live
+dialog.
+
+The report also includes available guest RAM in MiB and 10-second CPU, I/O
+and memory pressure percentages where available. A missing reading is
+`null`. Each probe times out after three seconds. No window titles, other
+app names, raw Android reports or screen content are returned.
 
 The offline integration tests use synthetic profiles, frames and temporary
 TLS certificates. With Playwright and its Firefox binary already installed,
