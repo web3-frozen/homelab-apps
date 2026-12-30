@@ -76,12 +76,20 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.setViewportSize({ width: 360, height: 640 });
   assert.equal(await page.locator("#phone").isVisible(), false);
   assert.deepEqual(calls, []);
-  await page.getByRole("button", { name: "交給 Agent" }).click();
+  const handoff = await page.getByRole("button", { name: "交給 Agent" }).boundingBox();
+  // The old layout put the grant button under this point on the second click.
+  const x = handoff.x + handoff.width * 0.75;
+  const y = handoff.y + handoff.height / 2;
+  await page.mouse.dblclick(x, y, { delay: 120 });
+  assert.deepEqual(calls, [["prepare-resume"]]);
   await page.locator("#warning").waitFor();
+  assert.ok(await page.locator("#allow").isDisabled());
   assert.deepEqual(calls, [["prepare-resume"]]);
   const confirm = await page.locator("#allow").boundingBox();
   assert.ok(confirm.x >= 0 && confirm.x + confirm.width <= 360);
   assert.ok(confirm.y >= 0 && confirm.y + confirm.height <= 640);
+  assert.ok(x < confirm.x || x > confirm.x + confirm.width ||
+    y < confirm.y || y > confirm.y + confirm.height);
   const cancelled = page.waitForResponse(response => response.url() === origin + "/action");
   await page.getByRole("button", { name: "取消" }).click();
   await cancelled;

@@ -108,6 +108,11 @@ async function display(t, config = {}) {
     AbortController, performance: clock, clearTimeout,
     AbortSignal: { timeout(ms) { budgets.push(ms); return AbortSignal.timeout(ms); } },
     setTimeout(fn, ms) {
+      if (ms === 1000) {
+        if (config.enableConsent) return config.enableConsent(fn);
+        fn();
+        return;
+      }
       if (config.watchdog && ms === 15000) return config.watchdog(fn);
       if (config.wait && ms === 4000) return config.wait(fn);
       if (config.deadline && ms === 120000) return config.deadline(fn);
@@ -492,6 +497,30 @@ test("live display maps taps, clamps swipes and clears when hidden", { timeout: 
   events.pointerup(event);
   assert.deepEqual(actions.at(-1), ["store"]);
   assert.ok(!("keydown" in events || "paste" in events));
+});
+
+test("a double click or held pointer cannot accept an offer, even after cancellation", async (t) => {
+  const enable = [];
+  const { controls, actions } = await display(t, {
+    landing: true, enableConsent: (callback) => enable.push(callback),
+  });
+  await controls.resume.onclick();
+  assert.equal(controls.allow.disabled, true);
+  await controls.allow.onclick({ detail: 2 });
+  await controls.cancel.onclick();
+  await controls.resume.onclick();
+  enable[0]();
+  assert.equal(controls.allow.disabled, true);
+  controls.allow.onpointerdown({ button: 0, isPrimary: true });
+  enable[1]();
+  assert.equal(controls.allow.disabled, false);
+  await controls.allow.onclick({ detail: 1 });
+  controls.allow.onpointerdown({ button: 0, isPrimary: true });
+  await controls.allow.onclick({ detail: 2 });
+  assert.deepEqual(actions, [["prepare-resume"], ["cancel-resume", confirmation], ["prepare-resume"]]);
+  // Keyboard activation after the warning is a deliberate new action.
+  await controls.allow.onclick({ detail: 0 });
+  assert.deepEqual(actions.at(-1), ["resume", confirmation]);
 });
 
 test("the private landing can hand off without a wake, yuu launch or video", async (t) => {

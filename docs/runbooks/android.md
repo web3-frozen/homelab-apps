@@ -109,7 +109,8 @@ request. Wait for the terminal to print the address.
    device or region is incompatible. Do not substitute an unverified download.
 3. Use **結束操作，保持暫停** to leave the phone private. To hand it back,
    finish all sensitive actions, select **交給 Agent** and read the privacy
-   warning, then press **確認恢復** within one minute. This also works from
+   warning, then press **確認恢復** within one minute. The confirmation is
+   disabled for the first second to prevent accidental double taps. This works from
    the initial page or after video drops. You can skip step 2 entirely.
 
 The initial page starts no capture and sends no device input. The first

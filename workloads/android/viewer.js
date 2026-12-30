@@ -11,6 +11,7 @@ const notice = byId("status");
 const screenPanel = byId("screen");
 const start = byId("start");
 const resume = byId("resume");
+const allow = byId("allow");
 const denied = "請關閉其他手機分頁後重新整理。如已逾時，請在 T3 終端重新執行登入指令。";
 const unavailable = "暫時未能連接手機。請稍後再試。";
 const tab = crypto.randomUUID().replaceAll("-", "");
@@ -25,6 +26,8 @@ let installGeneration = 0;
 let checkOnly = false;
 let confirmation;
 let consentTimeout;
+let enableConsent;
+let confirmPointer = false;
 let displayStarted = false;
 
 function conceal(message, videoEnded = false) {
@@ -43,6 +46,9 @@ function conceal(message, videoEnded = false) {
   cover.hidden = false;
   byId("controls").hidden = true;
   clearTimeout(consentTimeout);
+  clearTimeout(enableConsent);
+  allow.disabled = true;
+  confirmPointer = false;
   confirmation = undefined;
   byId("confirm").hidden = true;
   // Only the server can decide whether the session still permits handoff.
@@ -111,6 +117,12 @@ async function prepareHandoff() {
     start.hidden = resume.hidden = true;
     byId("confirm").hidden = false;
     notice.textContent = "手機畫面已關閉，Agent 仍然暫停。";
+    // A double tap on the previous screen is not consent. Only arm the
+    // current visible offer after the warning has been presented.
+    enableConsent = setTimeout(() => {
+      if (!finished && !document.hidden && generation === installGeneration &&
+          confirmation === result.confirmation) allow.disabled = false;
+    }, 1000);
     consentTimeout = setTimeout(() => landing("確認已逾時，Agent 仍然暫停。"), 60000);
   } catch {
     if (!finished && generation === installGeneration) notice.textContent = unavailable;
@@ -516,7 +528,17 @@ byId("install").onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
 start.onclick = () => connect(displayStarted);
 resume.onclick = prepareHandoff;
 byId("cancel").onclick = dismissHandoff;
-byId("allow").onclick = () => action("resume", confirmation);
+allow.onpointerdown = (event) => {
+  confirmPointer = !allow.disabled && event.isPrimary && event.button === 0;
+};
+allow.onpointercancel = () => { confirmPointer = false; };
+allow.onclick = (event) => {
+  const pressed = confirmPointer;
+  confirmPointer = false;
+  // Keyboard and assistive activation have a click count of zero.
+  if (allow.disabled || (event?.detail && (!pressed || event.detail !== 1))) return;
+  return action("resume", confirmation);
+};
 function hidePhone() {
   if (finished || activeAction === "resume") return;
   if (confirmation) void dismissHandoff();
