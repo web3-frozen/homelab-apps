@@ -60,6 +60,10 @@ ARGS = [
     "-no-metrics",
     "-gpu",
     "swiftshader",
+    # Keep SwiftShader GLES and KVM, but avoid the guest Vulkan path while
+    # investigating emulator SIGSEGVs during yuu startup without capture.
+    "-feature",
+    "-Vulkan",
     "-camera-back",
     "none",
     "-camera-front",
