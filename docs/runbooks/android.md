@@ -118,13 +118,15 @@ to the owner and tab. A new pause cancels it. Cancel or hide the tab to
 withdraw an offer. If the browser loses contact, the offer expires after
 one minute. A reloaded tab of the same authenticated browser can take over
 once there is no active stream or outstanding offer. Neither handoff click
-extends the session. The second click sends Home once. Control resumes only after Android
-reports a supported launcher in the foreground. A persistent `releasing`
-marker blocks agent access through cleanup, including failed rollbacks. The
-final removal commits the grant under the device lock after the deadline
-check. A new pause or operator request restores the private marker first.
-An offline phone has to
-finish booting first. After handoff check MCP `status` for `private=false`,
+extends the session. The second click sends Home once. Control resumes only
+after Android reports a supported launcher in the foreground. A persistent
+`releasing` marker blocks agent access through cleanup, including failed
+rollbacks. Under the device lock, the viewer checks the deadline after
+the file removals and sets a single preallocated byte to record approval.
+The controller consumes only a complete approval on the next request.
+A new pause or operator request restores the private marker first.
+An offline phone has to finish booting first. After handoff check MCP
+`status` for `private=false`,
 `android_version="16"` and `yuu=true`. If a response was lost, check status
 before doing anything else. Use `bash scripts/android-session.sh pause` to
 ensure the phone stays private.

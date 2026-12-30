@@ -6,6 +6,7 @@ import base64
 import hashlib
 import http.client
 import json
+import mmap
 import os
 import re
 import secrets
@@ -273,21 +274,36 @@ class Session:
         if release_by is None:
             active.unlink(missing_ok=True)
             return
-        # A durable gate survives a process exit, slow unlink or failed
-        # rollback. Only the final commit below authorizes agent requests.
+        # A zero byte on the PVC keeps control paused across process exits,
+        # slow unlinks and failed rollbacks. Prepare and fault in the page
+        # before the deadline check so no directory operation commits consent.
         releasing = phone.STATE / "releasing"
-        releasing.touch(mode=0o600, exist_ok=False)
+        fd = os.open(releasing, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
         try:
-            require(time.monotonic() < release_by)
-            private.unlink()
-            require(time.monotonic() < release_by)
-            active.unlink()
-            require(time.monotonic() < release_by)
+            os.ftruncate(fd, 1)
+            with mmap.mmap(fd, 1, access=mmap.ACCESS_WRITE) as gate:
+                gate[0] = 0
+                os.fsync(fd)
+                directory = os.open(phone.STATE, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+                require(time.monotonic() < release_by)
+                private.unlink()
+                require(time.monotonic() < release_by)
+                active.unlink()
+                gate[0] = 0
+                require(time.monotonic() < release_by)
+                # This in-memory decision is the grant. The controller
+                # consumes it under the same lock on its first request.
+                gate[0] = 1
         except (Denied, OSError):
             active.unlink(missing_ok=True)
             releasing.replace(private)
             raise
-        releasing.unlink()
+        finally:
+            os.close(fd)
 
     def discard_handoff(self) -> None:
         self.handoff = None

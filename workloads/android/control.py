@@ -392,6 +392,21 @@ def drain_setup_gesture() -> None:
             fcntl.flock(gesture, fcntl.LOCK_EX)
 
 
+def release_pending() -> bool:
+    # Caller holds the device lock. Only the exact committed byte authorizes
+    # cleanup. Missing data, a legacy empty marker or a torn grant stay private.
+    gate = STATE / "releasing"
+    try:
+        with gate.open("rb") as stream:
+            committed = stream.read(2) == b"\x01"
+    except FileNotFoundError:
+        return False
+    if not committed:
+        return True
+    gate.unlink()
+    return False
+
+
 def dispatch(request: Any) -> Any:
     if not isinstance(request, list) or not request or not isinstance(request[0], str):
         raise Refused("Invalid command.")
@@ -416,14 +431,16 @@ def dispatch(request: Any) -> Any:
         # Record the request even if the viewer has yet to clear its old lock.
         (WEB / "pending").touch(mode=0o600)
         return {"private": True, "operator_requested": True}
-    if any(
-        p.exists()
-        for p in (
-            STATE / "private",
-            STATE / "releasing",
-            STATE / "login",
-            WEB / "active",
+    if (
+        any(
+            p.exists()
+            for p in (
+                STATE / "private",
+                STATE / "login",
+                WEB / "active",
+            )
         )
+        or release_pending()
     ):
         if request == ["status"]:
             return {"private": True}

@@ -600,6 +600,80 @@ def test_deadline_crossed_while_closing_cannot_grant_control(view, monkeypatch, 
     assert view.phone.dispatch(["status"]) == {"private": True}
 
 
+def test_handoff_cannot_be_committed_by_slow_final_unlink(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    gate = view.phone.STATE / "releasing"
+    unlink = Path.unlink
+
+    def stall(path, **kwargs):
+        if path == gate:
+            monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+        unlink(path, **kwargs)
+
+    with monkeypatch.context() as slow:
+        slow.setattr(Path, "unlink", stall)
+        slow.setattr(view.time, "sleep", Mock())
+        slow.setattr(
+            view.phone,
+            "foreground",
+            Mock(return_value="com.android.launcher3/.Launcher"),
+        )
+        assert view.session.action(owner, TAB, command) == {"private": False}
+        assert view.time.monotonic() < expiry
+    # The controller can consume a committed grant after expiry. Only the
+    # decision itself must fit inside the authenticated consent interval.
+    assert gate.read_bytes() == b"\x01"
+    monkeypatch.setattr(view.time, "monotonic", lambda: expiry + 1)
+    monkeypatch.setattr(view.phone, "phone_health", Mock(return_value={"ok": True}))
+    assert view.phone.dispatch(["health"]) == {"ok": True}
+    assert not gate.exists()
+
+
+@pytest.mark.parametrize("data", [b"", b"\0", b"\x01\x01", b"unrecognized"])
+def test_incomplete_release_never_allows_agent_input(view, data):
+    gate = view.phone.STATE / "releasing"
+    gate.write_bytes(data)
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    with pytest.raises(view.phone.Refused):
+        view.phone.dispatch(["yuu"])
+    view.phone.adb.assert_not_called()
+    assert gate.exists()
+
+
+def test_slow_release_preparation_keeps_phone_private(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    expiry = view.session.handoff.expires
+    gate = view.phone.STATE / "releasing"
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    monkeypatch.setattr(
+        view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+    )
+
+    def stall(_fd):
+        assert gate.read_bytes() == b"\0"
+        assert view.phone.dispatch(["status"]) == {"private": True}
+        monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
+
+    monkeypatch.setattr(view.os, "fsync", stall)
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    assert (view.phone.STATE / "private").exists()
+
+
+@pytest.mark.parametrize("command", ["pause", "operator"])
+def test_new_pause_cancels_unconsumed_grant(view, command):
+    gate = view.phone.STATE / "releasing"
+    gate.write_bytes(b"\x01")
+    assert view.phone.dispatch([command])["private"]
+    assert not gate.exists()
+    assert view.phone.dispatch(["status"]) == {"private": True}
+    view.phone.adb.assert_not_called()
+
+
 def test_failed_release_and_rollback_remain_private_across_restart(view, monkeypatch):
     owner = grant(view, monkeypatch)
     command = prepare_handoff(view, owner)
