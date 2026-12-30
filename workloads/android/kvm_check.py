@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import BinaryIO
 
 sys.path.insert(0, "/check")  # immutable ConfigMap, python -I -S
 import boot
@@ -138,33 +139,50 @@ def launch(proc: subprocess.Popen[bytes], mode: str) -> float:
     return confirmed
 
 
+class Frames:
+    def __init__(self) -> None:
+        self.first = threading.Event()
+        self.count = 0
+        self.last_started = 0.0
+        self.clean_eof = False
+        self.ended = 0.0
+
+    def drain(self, pipe: BinaryIO) -> None:
+        while True:
+            # A frame already in progress when focus changes cannot count.
+            started = time.monotonic()
+            header = pipe.read(len(viewer.HEADER))
+            if not header:
+                self.ended = time.monotonic()
+                self.clean_eof = True
+                return
+            if header != viewer.HEADER or len(pipe.read(viewer.FRAME)) != viewer.FRAME:
+                return
+            self.count += 1
+            self.last_started = started
+            self.first.set()
+
+
 def verify_stream(
-    focused: float,
-    last_frame: float,
-    code: int | None,
-    reading: bool,
-    elapsed: float,
-    *,
-    clean_eof: bool,
+    focused: float, last_started: float, code: int, elapsed: float, *, clean_eof: bool
 ) -> None:
-    if code == viewer.CAPTURE_EXPIRED and elapsed >= viewer.CAPTURE_SECONDS:
-        require(clean_eof and not reading)
-        report("capture-expired")
-    else:
-        require(code is None and reading)
-    if last_frame <= focused:
+    require(code == viewer.CAPTURE_EXPIRED and elapsed >= viewer.CAPTURE_SECONDS)
+    require(clean_eof)
+    report("capture-expired")
+    if last_started <= focused:
         report("no-frame-after-focus")
         raise RuntimeError
     report("frame-after-focus")
 
 
-def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
+def capture_session(proc: subprocess.Popen[bytes], *, reconnect: bool) -> None:
     # Drain the exact Android producer used by the private viewer. Count
     # complete frames locally without networking, retaining or logging them.
-    first = threading.Event()
-    boundary = threading.Event()
-    frames = 0
-    last_frame = 0.0
+    frames = Frames()
+    if reconnect:
+        require(proc.poll() is None and focus() == "yuu")
+        confirmed = time.monotonic()
+        report("reconnect")
     started = time.monotonic()
     command = [
         phone.ADB,
@@ -188,38 +206,17 @@ def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
         if pipe is None:
             raise RuntimeError
 
-        def drain() -> None:
-            nonlocal frames, last_frame
-            while True:
-                header = pipe.read(len(viewer.HEADER))
-                if not header:
-                    boundary.set()
-                    return
-                if header != viewer.HEADER:
-                    return
-                if len(pipe.read(viewer.FRAME)) != viewer.FRAME:
-                    return
-                frames += 1
-                last_frame = time.monotonic()
-                first.set()
-
-        reader = threading.Thread(target=drain, daemon=True)
+        reader = threading.Thread(target=frames.drain, args=(pipe,), daemon=True)
         reader.start()
         try:
-            require(first.wait(15) and capture.poll() is None)
-            report("capture-ready", frames)
-            confirmed = launch(proc, "stream")
-            code = capture.poll()
-            if code is not None:
-                reader.join(4)
-            verify_stream(
-                confirmed,
-                last_frame,
-                code,
-                reader.is_alive(),
-                time.monotonic() - started,
-                clean_eof=boundary.is_set(),
-            )
+            require(frames.first.wait(15) and capture.poll() is None)
+            report("capture-ready", frames.count)
+            if not reconnect:
+                confirmed = launch(proc, "stream")
+            # Only a final Android timeout exit and a fully drained pipe
+            # constitute a clean end. Never certify a running process.
+            remaining = started + viewer.CAPTURE_SECONDS + 12 - time.monotonic()
+            code = capture.wait(timeout=max(1, remaining))
         finally:
             if capture.poll() is None:
                 capture.terminate()
@@ -229,8 +226,24 @@ def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
                     capture.kill()
                     capture.wait(timeout=4)
             reader.join(4)
-            report("frames", frames)
+            report("frames", frames.count)
             require(not reader.is_alive())
+        verify_stream(
+            confirmed,
+            frames.last_started,
+            code,
+            frames.ended - started,
+            clean_eof=frames.clean_eof,
+        )
+        require(proc.poll() is None and focus() == "yuu")
+
+
+def streaming_launch(proc: subprocess.Popen[bytes]) -> None:
+    capture_session(proc, reconnect=False)
+    # Raw RGB frames have no producer timestamps. Start a completely fresh
+    # producer after confirmed focus to exclude any queued pre-focus bytes.
+    # Never repeat the launch, navigation or any other input on reconnect.
+    capture_session(proc, reconnect=True)
 
 
 def exercise(proc: subprocess.Popen[bytes], packages: tuple[Path, ...]) -> None:

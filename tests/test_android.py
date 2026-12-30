@@ -371,20 +371,88 @@ def test_kvm_check_resets_focus_after_prompt(monkeypatch, tmp_path):
     proc.terminate.assert_not_called()
 
 
+def test_kvm_check_rejects_an_inflight_prompt_frame(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    clock = Mock()
+    clock.monotonic.side_effect = [8.0, 12.0, 13.0]
+    monkeypatch.setattr(lab, "time", clock)
+    monkeypatch.setattr(lab, "report", Mock())
+    monkeypatch.setattr(lab.viewer, "FRAME", 3)
+    pipe = Mock()
+    pipe.read.side_effect = [lab.viewer.HEADER, b"abc", b""]
+    frames = lab.Frames()
+    frames.drain(pipe)
+    assert frames.count == 1 and frames.first.is_set() and frames.clean_eof
+    assert frames.last_started == 8.0
+    with pytest.raises(RuntimeError):
+        lab.verify_stream(10, frames.last_started, 124, 121, clean_eof=True)
+
+
+@pytest.mark.parametrize("tail", [b"bad", None])
+def test_kvm_check_rejects_truncation_at_natural_expiry(monkeypatch, tmp_path, tail):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    monkeypatch.setattr(lab.viewer, "FRAME", 3)
+    frame = lab.viewer.HEADER + b"abc"
+    data = frame + (lab.viewer.HEADER + b"ab" if tail is None else tail)
+    frames = lab.Frames()
+    frames.drain(io.BytesIO(data))
+    assert frames.count == 1 and not frames.clean_eof
+    with pytest.raises(RuntimeError):
+        lab.verify_stream(0, frames.last_started, 124, 121, clean_eof=frames.clean_eof)
+
+
 def test_kvm_check_needs_a_frame_after_verified_focus(monkeypatch, tmp_path, capsys):
     monkeypatch.syspath_prepend(str(ROOT))
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
     import kvm_check as lab
 
-    lab.verify_stream(10, 11, None, True, 45, clean_eof=False)
     with pytest.raises(RuntimeError):
-        lab.verify_stream(10, 9, None, True, 45, clean_eof=False)
+        lab.verify_stream(10, 9, 124, 121, clean_eof=True)
     with pytest.raises(RuntimeError):
-        lab.verify_stream(10, 21, 124, False, 32, clean_eof=True)
+        lab.verify_stream(10, 21, 124, 32, clean_eof=True)
     with pytest.raises(RuntimeError):
-        lab.verify_stream(10, 21, 124, False, 121, clean_eof=False)
-    lab.verify_stream(10, 21, 124, False, 121, clean_eof=True)
+        lab.verify_stream(10, 21, 124, 121, clean_eof=False)
+    with pytest.raises(RuntimeError):
+        lab.verify_stream(10, 21, 0, 121, clean_eof=True)
+    lab.verify_stream(10, 21, 124, 121, clean_eof=True)
     assert "capture-expired" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("tail", [b"", b"bad"])
+def test_kvm_check_waits_for_reconnected_capture_exit(monkeypatch, tmp_path, tail):
+    monkeypatch.syspath_prepend(str(ROOT))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    import kvm_check as lab
+
+    proc = Mock()
+    proc.poll.return_value = None
+    clock = Mock()
+    clock.monotonic.side_effect = [1, 2, 3, 123, 124, 125, 126]
+    monkeypatch.setattr(lab, "time", clock)
+    monkeypatch.setattr(lab, "report", Mock())
+    monkeypatch.setattr(lab, "focus", Mock(return_value="yuu"))
+    monkeypatch.setattr(lab, "launch", Mock())
+    monkeypatch.setattr(lab.viewer, "FRAME", 3)
+    capture = MagicMock()
+    capture.__enter__.return_value = capture
+    capture.poll.side_effect = [None, 124]
+    capture.wait.return_value = 124
+    capture.stdout = io.BytesIO(lab.viewer.HEADER + b"abc" + tail)
+    monkeypatch.setattr(lab.subprocess, "Popen", Mock(return_value=capture))
+    if tail:
+        with pytest.raises(RuntimeError):
+            lab.capture_session(proc, reconnect=True)
+    else:
+        lab.capture_session(proc, reconnect=True)
+    capture.wait.assert_called_once()
+    capture.terminate.assert_not_called()
+    lab.launch.assert_not_called()
 
 
 def test_only_control_path_is_open():
