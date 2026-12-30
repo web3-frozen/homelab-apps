@@ -153,7 +153,7 @@ test("pending package checks cannot replay installation", { timeout: 5000 }, asy
 test("a launch that lands on the launcher is not a successful yuu open", { timeout: 5000 }, async (t) => {
   const { buttons, controls } = await display(t, { openYuu: () => Response.json({ ok: false }) });
   assert.equal(await buttons[1].onclick(), false);
-  assert.match(controls.status.textContent, /沒有在前景/);
+  assert.match(controls.status.textContent, /尚未確認 yuu 在前景/);
 });
 
 test("verified Android package confirmation hides the install control", { timeout: 5000 }, async (t) => {

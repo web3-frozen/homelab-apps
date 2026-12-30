@@ -627,6 +627,22 @@ def test_package_check_respects_pause_after_adb_error(control, monkeypatch):
         assert query.args[0][-5:] == ["shell", "pm", "list", "packages", control.YUU]
 
 
+@pytest.mark.parametrize(
+    "focus", [b"mCurrentFocus=null\n", subprocess.TimeoutExpired("window", 20)]
+)
+def test_missing_focus_after_launch_does_not_repeat_the_intent(
+    control, monkeypatch, focus
+):
+    adb = Mock(side_effect=[b"com.yuurewards.app/.Main\n", b"Status: ok\n", focus])
+    monkeypatch.setattr(control, "adb", adb)
+    assert control.dispatch(["yuu"]) == {"requested": "yuu", "foreground": "unknown"}
+    assert adb.call_count == 3
+    assert sum(c.args[:3] == ("shell", "am", "start") for c in adb.call_args_list) == 1
+    adb.side_effect = [b"Status: ok\n", b"mCurrentFocus=null\n"]
+    with pytest.raises(control.Refused):
+        control.dispatch(["store"])
+
+
 def test_yuu_launch_resolves_the_packages_own_launcher(control, monkeypatch):
     component = "com.yuurewards.app/com.dfg.anfield.activity.SplashActivity"
     adb = Mock(
@@ -993,7 +1009,19 @@ def test_mcp_cancel_during_tls_cannot_write_after_handshake(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "failure", ["redirect", "length", "short", "digest", "changed", "timeout", None]
+    "failure",
+    [
+        "redirect",
+        "length",
+        "short",
+        "digest",
+        "changed",
+        "timeout",
+        "pm_offline",
+        "pm_absent",
+        "pm_timeout",
+        None,
+    ],
 )
 def test_pinned_split_install(control, monkeypatch, tmp_path, failure):
     package = control.yuu_apk
@@ -1055,8 +1083,13 @@ def test_pinned_split_install(control, monkeypatch, tmp_path, failure):
     control.private_mode("resume")
     if failure == "changed":
         task.files[0].write_bytes(b"evil")
-    if failure == "timeout":
-        adb.side_effect = [b"", subprocess.TimeoutExpired("install-multiple", 45)]
+    if failure in ("timeout", "pm_offline", "pm_absent", "pm_timeout"):
+        adb.side_effect = {
+            "timeout": [b"", subprocess.TimeoutExpired("install-multiple", 45)],
+            "pm_offline": [b"", b"Success\n", control.Refused("offline")],
+            "pm_absent": [b"", b"Success\n", b""],
+            "pm_timeout": [b"", b"Success\n", subprocess.TimeoutExpired("pm", 20)],
+        }[failure]
         assert control.dispatch(["yuu-apk"]) == {"pending": True}
         assert control.download is None
         # A concurrent download poll has no memory of the first caller's

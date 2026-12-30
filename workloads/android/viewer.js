@@ -78,7 +78,7 @@ async function action(...args) {
       notice.textContent = packageAction
         ? "無法確認安裝，請稍後檢查安裝狀態。"
         : args[0] === "yuu"
-        ? "未能開啟 yuu，請先確認安裝完成。"
+        ? "未能確認 yuu 是否已開啟，請檢查手機畫面。"
         : "操作未獲確認。請先核對畫面，如已逾時請在 T3 重新執行登入指令。";
       return false;
     }
@@ -122,7 +122,7 @@ async function action(...args) {
       byId("package").hidden = true;
       notice.textContent = "yuu 已安裝，可以按「開啟 yuu」。";
     } else if (args[0] === "yuu" && result.ok !== true) {
-      notice.textContent = "Android 已收到開啟要求，但 yuu 沒有在前景。請檢查手機畫面。";
+      notice.textContent = "Android 已收到開啟要求，尚未確認 yuu 在前景。請檢查手機畫面。";
       return false;
     } else {
       notice.textContent = "已連接。請在手機畫面上直接操作。";

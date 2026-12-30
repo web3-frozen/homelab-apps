@@ -76,7 +76,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.getByRole("button", { name: "檢查 yuu 安裝狀態" }).click();
   await page.locator("#package").waitFor({ state: "hidden" });
   await page.locator('[data-action="yuu"]').click();
-  await page.waitForFunction(() => document.querySelector("#status").textContent.includes("沒有在前景"));
+  await page.waitForFunction(() => document.querySelector("#status").textContent.includes("尚未確認 yuu 在前景"));
   assert.deepEqual(calls.slice(2), [["yuu-apk"], ["yuu-status"], ["yuu"]]);
   await page.locator("#resume").click();
   assert.equal(calls.length, 5);

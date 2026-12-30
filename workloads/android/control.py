@@ -152,13 +152,16 @@ def install_yuu_apk() -> dict[str, bool]:
         guard.touch(mode=0o600)
         try:
             reply = adb("install-multiple", "-R", *map(str, ready.files))
-            confirmed = b"Success" in reply.splitlines() and installed(YUU)
         except subprocess.TimeoutExpired:
             # Android can finish long after the ADB client exits. From now on
             # the caller may check the package, never resubmit this operation.
             return {"pending": True}
-        if not confirmed:
+        if b"Success" not in reply.splitlines():
             raise Refused("Android did not confirm the yuu installation.")
+        if not yuu_status().get("yuu"):
+            # A successful commit can precede package visibility. Use the
+            # same read-only confirmation path for absence and failed queries.
+            return {"pending": True}
         guard.unlink()
         return {"yuu": True}
     except OSError:
@@ -307,7 +310,15 @@ def launch(action: str) -> dict[str, str]:
     result = adb("shell", "am", "start", "-W", *intent)
     if b"Status: ok" not in result:
         raise Refused("Android did not confirm the launch.")
-    return {"requested": action, "foreground": foreground().split("/")[0]}
+    try:
+        focused = foreground().partition("/")[0]
+    except (Refused, subprocess.TimeoutExpired):
+        if action != "yuu":
+            raise
+        # Acknowledged, but the window may still be transitioning. Never
+        # infer success or relaunch the activity from an uncertain result.
+        focused = "unknown"
+    return {"requested": action, "foreground": focused}
 
 
 def initial_setup(request: list[Any]) -> Any:
