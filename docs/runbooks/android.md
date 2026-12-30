@@ -272,15 +272,10 @@ before taking any recovery action.
 
 An emulator exit of `-11` means the host process received `SIGSEGV`. Check
 the restart time, last container state and memory pressure separately.
-`SDK graphics error.` means the filtered SDK message mentioned graphics.
-It cannot establish the cause of the crash. Never log the full SDK output.
-The phone keeps KVM and SwiftShader OpenGL ES. The
-[`-feature -Vulkan` option](https://developer.android.com/studio/run/emulator-troubleshooting)
-avoids the emulator's host Vulkan path as a compatibility measure. Android
-can still advertise Vulkan features. Apps that require Vulkan may fail.
-To restore Vulkan, revert the `-feature`, `-Vulkan` argument pair in
-[boot.py](../../workloads/android/boot.py) and the corresponding test.
-Keep the existing Android 16 volume.
+`SDK graphics error.` and `SDK ADB error.` identify terms in a filtered
+SDK message. They cannot establish the cause of the crash. Never log the
+full SDK output. Wait for Kubernetes to restart the emulator on the existing
+Android 16 volume. Test renderer changes on a separate disposable profile.
 
 For repeated DNS failures or slow input, compare the worker's Ready
 transitions, available memory and I/O pressure with the timestamps of CI

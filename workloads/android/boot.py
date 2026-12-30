@@ -60,9 +60,6 @@ ARGS = [
     "-no-metrics",
     "-gpu",
     "swiftshader",
-    # Keep software GLES. Avoid the separate Vulkan path on this headless host.
-    "-feature",
-    "-Vulkan",
     "-camera-back",
     "none",
     "-camera-front",
@@ -367,11 +364,13 @@ def run_emulator(avd: Path, previous: Marker | None) -> None:
                 elif any(level in line for level in (b"ERROR", b"PANIC", b"FATAL")):
                     # A hint for diagnosis, never the SDK line or a substring.
                     if re.search(
-                        rb"gfxstream|vulkan|opengl|\bEGL|ColorBuffer|FrameBuffer",
+                        rb"gfxstream|swiftshader|vulkan|opengl|\bEGL|ColorBuffer|FrameBuffer",
                         line,
                         re.IGNORECASE,
                     ):
                         print("SDK graphics error.", flush=True)
+                    elif re.search(rb"\badb\b", line, re.IGNORECASE):
+                        print("SDK ADB error.", flush=True)
                     else:
                         print(
                             "SDK error. Check KVM, disk space and device readiness.",

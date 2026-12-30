@@ -304,7 +304,7 @@ def test_reboot_preserves_data_and_identity(tmp_path, monkeypatch):
     assert boot.ARGS[boot.ARGS.index("-accel") + 1] == "on"
     assert boot.ARGS[boot.ARGS.index("-gpu") + 1] == "swiftshader"
     assert "hw.gpu.mode=swiftshader" in boot.CONFIG.splitlines()
-    assert boot.ARGS[boot.ARGS.index("-feature") + 1] == "-Vulkan"
+    assert "-Vulkan" not in boot.ARGS
     profile = home / "avd/phone.ini"
     assert "target=android-36.1" in profile.read_text()
     profile.write_text("target=android-34\n")
@@ -479,6 +479,7 @@ def test_native_crash_reports_only_fixed_diagnostics(
         b"Boot completed in 500 ms\n"
         b"ERROR | gfxstream: restricted payload\n"
         b"ERROR | Vulkan: restricted payload\n"
+        b"ERROR | ADB: restricted payload\n"
         b"PANIC | restricted payload\n"
     )
     first.wait.return_value = -11
@@ -489,6 +490,7 @@ def test_native_crash_reports_only_fixed_diagnostics(
     log = capsys.readouterr()
     assert not log.err and "restricted" not in log.out
     assert log.out.count("SDK graphics error.") == 2
+    assert log.out.count("SDK ADB error.") == 1
     assert log.out.count("SDK error.") == 1
 
 
