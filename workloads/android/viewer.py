@@ -55,7 +55,7 @@ CAPTURE_COMMAND = (
 )
 STREAM_BYTES_PER_SECOND = 4_000_000
 WRITE_TIMEOUT = 0.75
-FIRST_FRAME_TIMEOUT = 6.0
+FIRST_FRAME_TIMEOUT = 2.0
 RAW_SIZE = 16 + 720 * 1280 * 4
 
 
@@ -434,6 +434,15 @@ class Session:
 session = Session()
 
 
+def snapshot_delay(start: float, size: int) -> float:
+    # Reuse the last operator activity time. A reconnect or a capture must
+    # never extend the idle deadline. Keep the lower idle rate on the VM.
+    with phone.locked():
+        recent_activity = start < session.idle - IDLE + 3.0
+    interval = 1 / 6 if recent_activity else 1 / 4
+    return max(interval, size / STREAM_BYTES_PER_SECOND)
+
+
 class Viewer(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         # BaseHTTPRequestHandler logs the request line, including any query.
@@ -729,7 +738,7 @@ class Viewer(BaseHTTPRequestHandler):
             if not self.send_event(cookie, b"data:" + packet + b"\n\n", until=expires):
                 break
             delivered = True
-            delay = max(0.25, len(packet) / STREAM_BYTES_PER_SECOND)
+            delay = snapshot_delay(start, len(packet))
             time.sleep(max(0.0, start + delay - time.monotonic()))
         if delivered:
             self.send_event(cookie, b": capture-expired\n\n")
@@ -793,7 +802,15 @@ class Viewer(BaseHTTPRequestHandler):
                     ):
                         self.send_event(cookie, b": capture-expired\n\n")
                     return
-                if not next_frame and not buf and now >= first and proc.poll() is None:
+                # The heartbeat can wait on an operator action. Drain a
+                # newly readable frame or EOF before switching producers.
+                if (
+                    not next_frame
+                    and not buf
+                    and now >= first
+                    and proc.poll() is None
+                    and not select.select([fd], [], [], 0)[0]
+                ):
                     break
         self.snapshots(cookie, expires)
 

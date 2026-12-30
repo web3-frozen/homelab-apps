@@ -137,9 +137,11 @@ The 540 × 960 stream targets up to 20 fps. Large frames are paced at about
 superseded frame after decoding. It still paints at least every second decoded
 frame during continuous motion and clears its pixel buffer when hidden.
 Gestures still map to the full 720 × 1280 Android display.
-If the Android virtual display stays open but sends no initial data for six
-seconds, the viewer uses in-memory Android screen captures at up to 4 fps for
-that stream. Each capture and write requires the current operator's session.
+If the Android virtual display stays open but sends no data for the first two
+seconds, the viewer switches to in-memory Android screen captures for that
+stream. This mode targets up to 6 fps for three seconds after sign-in or an
+operator action, then up to 4 fps. Large frames and slower devices can reduce
+both rates. Each capture and write requires the current operator's session.
 Protected windows stay masked. Reconnect to retry the faster capture mode.
 
 The page clears the display when the tab goes into the background. The overlay

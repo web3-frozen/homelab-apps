@@ -966,6 +966,83 @@ def test_snapshot_scales_opaque_pixels_and_validates_geometry(view):
             view.display_rgb(bad)
 
 
+@pytest.mark.parametrize("output", ["silent", "during_heartbeat", "partial", "eof"])
+def test_snapshot_switch_requires_two_seconds_of_silence(
+    view, tmp_path, monkeypatch, output
+):
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.respond = Mock()
+    viewer.snapshots = Mock()
+    now = 0.0
+    ready = output in ("partial", "eof")
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: now
+    monkeypatch.setattr(view, "time", clock)
+    fixture = tmp_path / "synthetic.rgb"
+    data = view.HEADER + bytes(view.FRAME)
+    fixture.write_bytes({"partial": data[:8], "eof": b""}.get(output, data))
+
+    @contextmanager
+    def capture(cookie, action):
+        assert action == view.CAPTURE_COMMAND
+        with fixture.open("rb") as stream:
+            proc = Mock(stdout=stream)
+            proc.poll.return_value = None
+            yield proc
+            viewer.snapshots.assert_not_called()
+
+    def select_input(fds, write, errors, timeout):
+        nonlocal now
+        if ready and (output != "partial" or now >= 3 or now == 0):
+            now += 0.01
+            return fds, [], []
+        now += timeout
+        assert now <= 7
+        return [], [], []
+
+    def send(cookie, event, **options):
+        nonlocal ready
+        if output == "during_heartbeat" and event == b": live\n\n":
+            ready = True
+        return True
+
+    monkeypatch.setattr(viewer, "capture", capture)
+    monkeypatch.setattr(view.select, "select", select_input)
+    viewer.send_event = Mock(side_effect=send)
+    viewer.video("owner")
+    frames = [
+        c.args[1]
+        for c in viewer.send_event.call_args_list
+        if c.args[1].startswith(b"data:")
+    ]
+    assert len(frames) == int(output == "during_heartbeat")
+    if output == "silent":
+        assert now == pytest.approx(2)
+        viewer.snapshots.assert_called_once_with("owner", view.CAPTURE_SECONDS)
+    else:
+        viewer.snapshots.assert_not_called()
+
+
+def test_snapshot_pacing_tracks_input_without_extending_ownership(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    start = time.monotonic()
+    view.session.idle = start + view.IDLE - 30
+    original = view.session.idle, view.session.expires
+    assert view.snapshot_delay(start, 1024) == 1 / 4
+    assert view.session.action(owner, TAB, ["connect"]) == {"yuu": False}
+    assert view.snapshot_delay(start, 1024) == 1 / 4
+    assert (view.session.idle, view.session.expires) == original
+    view.session.action(owner, TAB, ["tap", 100, 200])
+    after_input = view.session.idle, view.session.expires
+    touched = view.session.idle - view.IDLE
+    assert view.snapshot_delay(touched, 1024) == 1 / 6
+    assert view.snapshot_delay(touched + 2.9, 1024) == 1 / 6
+    assert view.snapshot_delay(touched + 3, 1024) == 1 / 4
+    assert view.snapshot_delay(touched, 2_000_000) == 0.5
+    assert view.snapshot_delay(touched + 4, 2_000_000) == 0.5
+    assert (view.session.idle, view.session.expires) == after_input
+
+
 def test_empty_stream_uses_owner_only_captures_until_revocation(view, monkeypatch):
     owner = grant(view, monkeypatch)
     viewer = view.Viewer.__new__(view.Viewer)
