@@ -55,7 +55,7 @@ CAPTURE_COMMAND = (
 )
 STREAM_BYTES_PER_SECOND = 4_000_000
 WRITE_TIMEOUT = 0.75
-FIRST_FRAME_TIMEOUT = 6.0
+FIRST_FRAME_TIMEOUT = 2.0
 RAW_SIZE = 16 + 720 * 1280 * 4
 
 
@@ -434,6 +434,15 @@ class Session:
 session = Session()
 
 
+def snapshot_delay(sent: float, size: int) -> float:
+    # Reuse the last operator activity time. A reconnect or a capture must
+    # never extend the idle deadline. Keep the lower idle rate on the VM.
+    with phone.locked():
+        recent_activity = sent < session.idle - IDLE + 3.0
+    interval = 1 / 6 if recent_activity else 1 / 4
+    return max(interval, size / STREAM_BYTES_PER_SECOND)
+
+
 class Viewer(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         # BaseHTTPRequestHandler logs the request line, including any query.
@@ -692,6 +701,8 @@ class Viewer(BaseHTTPRequestHandler):
         # A renderer can start screenrecord but never produce its first frame.
         # Use the normal Android display API, retaining secure-window masking.
         delivered = False
+        next_write = 0.0
+        previous_latency = 0.05
         while time.monotonic() < expires:
             start = time.monotonic()
             if delivered and expires - start < 0.5:
@@ -726,11 +737,22 @@ class Viewer(BaseHTTPRequestHandler):
             if time.monotonic() >= expires:
                 break
             packet = base64.b64encode(zlib.compress(rgb, 1))
+            prepared = time.monotonic()
+            # A slow capture can be followed by a much faster one. Pace the
+            # writes too, outside the device lock. send_event rechecks access.
+            if (wait := min(next_write, expires) - prepared) > 0:
+                time.sleep(wait)
             if not self.send_event(cookie, b"data:" + packet + b"\n\n", until=expires):
                 break
             delivered = True
-            delay = max(0.25, len(packet) / STREAM_BYTES_PER_SECOND)
-            time.sleep(max(0.0, start + delay - time.monotonic()))
+            sent = time.monotonic()
+            next_write = sent + snapshot_delay(sent, len(packet))
+            # Start just in time for the next write. Use the faster of two
+            # samples so one slow capture does not queue a stale frame.
+            latency = prepared - start
+            begin = next_write - min(latency, previous_latency)
+            previous_latency = latency
+            time.sleep(max(0.0, min(begin, expires) - time.monotonic()))
         if delivered:
             self.send_event(cookie, b": capture-expired\n\n")
 
@@ -793,7 +815,15 @@ class Viewer(BaseHTTPRequestHandler):
                     ):
                         self.send_event(cookie, b": capture-expired\n\n")
                     return
-                if not next_frame and not buf and now >= first and proc.poll() is None:
+                # The heartbeat can wait on an operator action. Drain a
+                # newly readable frame or EOF before switching producers.
+                if (
+                    not next_frame
+                    and not buf
+                    and now >= first
+                    and proc.poll() is None
+                    and not select.select([fd], [], [], 0)[0]
+                ):
                     break
         self.snapshots(cookie, expires)
 

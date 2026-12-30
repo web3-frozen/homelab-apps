@@ -966,6 +966,161 @@ def test_snapshot_scales_opaque_pixels_and_validates_geometry(view):
             view.display_rgb(bad)
 
 
+@pytest.mark.parametrize("output", ["silent", "during_heartbeat", "partial", "eof"])
+def test_snapshot_switch_requires_two_seconds_of_silence(
+    view, tmp_path, monkeypatch, output
+):
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.respond = Mock()
+    viewer.snapshots = Mock()
+    now = 0.0
+    ready = output in ("partial", "eof")
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: now
+    monkeypatch.setattr(view, "time", clock)
+    fixture = tmp_path / "synthetic.rgb"
+    data = view.HEADER + bytes(view.FRAME)
+    fixture.write_bytes({"partial": data[:8], "eof": b""}.get(output, data))
+
+    @contextmanager
+    def capture(cookie, action):
+        assert action == view.CAPTURE_COMMAND
+        with fixture.open("rb") as stream:
+            proc = Mock(stdout=stream)
+            proc.poll.return_value = None
+            yield proc
+            viewer.snapshots.assert_not_called()
+
+    def select_input(fds, write, errors, timeout):
+        nonlocal now
+        if ready and (output != "partial" or now >= 3 or now == 0):
+            now += 0.01
+            return fds, [], []
+        now += timeout
+        assert now <= 7
+        return [], [], []
+
+    def send(cookie, event, **options):
+        nonlocal ready
+        if output == "during_heartbeat" and event == b": live\n\n":
+            ready = True
+        return True
+
+    monkeypatch.setattr(viewer, "capture", capture)
+    monkeypatch.setattr(view.select, "select", select_input)
+    viewer.send_event = Mock(side_effect=send)
+    viewer.video("owner")
+    frames = [
+        c.args[1]
+        for c in viewer.send_event.call_args_list
+        if c.args[1].startswith(b"data:")
+    ]
+    assert len(frames) == int(output == "during_heartbeat")
+    if output == "silent":
+        assert now == pytest.approx(2)
+        viewer.snapshots.assert_called_once_with("owner", view.CAPTURE_SECONDS)
+    else:
+        viewer.snapshots.assert_not_called()
+
+
+def test_snapshot_pacing_tracks_input_without_extending_ownership(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    start = time.monotonic()
+    view.session.idle = start + view.IDLE - 30
+    original = view.session.idle, view.session.expires
+    assert view.snapshot_delay(start, 1024) == 1 / 4
+    assert view.session.action(owner, TAB, ["connect"]) == {"yuu": False}
+    assert view.snapshot_delay(start, 1024) == 1 / 4
+    assert (view.session.idle, view.session.expires) == original
+    view.session.action(owner, TAB, ["tap", 100, 200])
+    after_input = view.session.idle, view.session.expires
+    touched = view.session.idle - view.IDLE
+    assert view.snapshot_delay(touched, 1024) == 1 / 6
+    assert view.snapshot_delay(touched + 2.9, 1024) == 1 / 6
+    assert view.snapshot_delay(touched + 3, 1024) == 1 / 4
+    assert view.snapshot_delay(touched, 2_000_000) == 0.5
+    assert view.snapshot_delay(touched + 4, 2_000_000) == 0.5
+    assert (view.session.idle, view.session.expires) == after_input
+
+
+@pytest.mark.parametrize(
+    ("idle_for", "compressed", "interval", "revoke"),
+    [
+        (30, 60, 1 / 4, False),
+        (0, 60, 1 / 6, False),
+        (0, 1_500_000, 0.5, False),
+        (0, 60, 1 / 6, True),
+    ],
+)
+def test_slow_snapshot_cannot_bunch_the_next_write(
+    view, tmp_path, monkeypatch, idle_for, compressed, interval, revoke
+):
+    owner = grant(view, monkeypatch)
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.connection = Mock()
+    viewer.wfile = Mock()
+    start = now = time.monotonic()
+    view.session.idle = start + view.IDLE - idle_for
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: now
+    deadline = start + 0.4 + interval + 0.47
+    tap_at = start + 0.4 + interval - 0.075
+    captured = []
+
+    def advance(seconds):
+        nonlocal now
+        assert seconds >= 0
+        end = now + seconds
+        if now < tap_at <= end:
+            now = tap_at
+            with view.phone.locked():
+                view.session.action(owner, TAB, ["tap", 100, 200])
+        now = end
+
+    def sleep(seconds):
+        advance(seconds)
+        if revoke and len(captured) == 2 and seconds > 0:
+            with view.phone.locked():
+                view.session.action(owner, TAB, ["close"])
+
+    clock.sleep.side_effect = sleep
+    monkeypatch.setattr(view, "time", clock)
+    fixture = tmp_path / "synthetic.rgb"
+    fixture.write_bytes(struct.pack("<4I", 720, 1280, 1, 1) + bytes(view.RAW_SIZE - 16))
+    latencies = iter((0.4, 0.02))
+
+    @contextmanager
+    def capture(cookie, action):
+        assert cookie == owner and action == "screencap"
+        captured.append(now)
+        advance(next(latencies))
+        with fixture.open("rb") as stream:
+            proc = Mock(stdout=stream)
+            proc.wait.return_value = 0
+            yield proc
+
+    monkeypatch.setattr(viewer, "capture", capture)
+    monkeypatch.setattr(view.zlib, "compress", lambda *_: bytes(compressed))
+    arrivals = []
+
+    def write(event):
+        if event.startswith(b"data:"):
+            arrivals.append(now - start)
+
+    viewer.wfile.write.side_effect = write
+    if revoke:
+        with pytest.raises(view.Denied):
+            viewer.snapshots(owner, deadline)
+        assert arrivals == pytest.approx([0.4])
+        assert view.phone.dispatch(["status"]) == {"private": True}
+        return
+    viewer.snapshots(owner, deadline)
+    assert arrivals == pytest.approx([0.4, 0.4 + interval])
+    assert captured[1] >= tap_at
+    assert view.session.idle == pytest.approx(tap_at + view.IDLE, rel=0, abs=1e-6)
+    viewer.wfile.write.assert_called_with(b": capture-expired\n\n")
+
+
 def test_empty_stream_uses_owner_only_captures_until_revocation(view, monkeypatch):
     owner = grant(view, monkeypatch)
     viewer = view.Viewer.__new__(view.Viewer)
