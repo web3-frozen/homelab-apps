@@ -79,11 +79,14 @@ spec:
   storageClassName: longhorn-fast
   # Agent scratch/worktrees and toolchain caches share this volume with
   # /workspace; 30Gi filled up, then 60Gi reached 96% (2.9GiB free) with old
-  # settled thread scratch and caches. 120Gi doubles the headroom while
-  # worktree cleanup and bounded cache maintenance keep it bounded.
+  # settled thread scratch and caches. 120Gi was tried first, but Longhorn's
+  # admission webhook caps this worker-2 disk at +28GiB right now
+  # (StorageScheduled 170GiB of the 198GiB provisioned limit). 88Gi is the
+  # largest accepted request; worktree cleanup and bounded caches keep it
+  # usable until scheduled replicas or the node disk grow.
   resources:
     requests:
-      storage: 120Gi
+      storage: 88Gi
 ---
 # Legacy: /workspace now lives on t3code-fast. Kept so the pre-migration
 # checkouts remain available as a rollback copy; safe to delete once the fast
