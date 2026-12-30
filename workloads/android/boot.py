@@ -13,6 +13,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 SDK = Path(os.environ["ANDROID_HOME"])
@@ -77,7 +79,7 @@ def drop_privileges() -> None:
         sys.exit("Android user cannot open the allocated KVM device")
 
 
-def prepare(home: Path) -> None:
+def prepare(home: Path) -> int | None:
     if not (SDK / IMAGE / "system.img").is_file():
         sys.exit("Missing API 36.1 Google Play image")
     android = home / ".android"
@@ -99,12 +101,14 @@ def prepare(home: Path) -> None:
         staging.write_text(f"avd.ini.encoding=UTF-8\npath={phone}\ntarget={TARGET}\n")
         staging.replace(profile)
         phone.mkdir()
-    # Only regenerate the device description, never its disks, keys or accounts.
-    (phone / "config.ini").write_text(CONFIG)
-    key = android / "adbkey"
-    if not key.exists():
-        subprocess.run([ADB, "keygen", str(key)], check=True, timeout=15)
-    subprocess.run([ADB, "start-server"], check=True, timeout=15)
+    with instance_lock(phone) as previous:
+        # Only regenerate the device description, never its disks, keys or accounts.
+        (phone / "config.ini").write_text(CONFIG)
+        key = android / "adbkey"
+        if not key.exists():
+            subprocess.run([ADB, "keygen", str(key)], check=True, timeout=15)
+        subprocess.run([ADB, "start-server"], check=True, timeout=15)
+        return previous
 
 
 def console(*args: str, deadline: float | None = None) -> bytes:
@@ -217,34 +221,39 @@ def power_off() -> None:
         console("kill")
 
 
-def check_instance(avd: Path) -> int | None:
-    """Check the SDK's kernel lock and read its separate Linux PID marker."""
+def marker_pid(avd: Path) -> int | None:
+    """Read only the SDK's NUL-terminated Linux PID marker."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
-        fd = os.open(avd / "multiinstance.lock", flags)
+        marker = os.open(avd / "hardware-qemu.ini.lock", flags)
     except FileNotFoundError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(marker)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            sys.exit("Invalid SDK process marker")
+        value = os.read(marker, 12)
+        if re.fullmatch(rb"[1-9][0-9]{0,9}\x00", value):
+            return int(value[:-1])
+        return None
+    finally:
+        os.close(marker)
+
+
+@contextmanager
+def instance_lock(avd: Path) -> Iterator[int | None]:
+    """Exclude direct SDK writers during preparation, including first boot."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CREAT
+    fd = os.open(avd / "multiinstance.lock", flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             sys.exit("Invalid SDK instance lock")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("Android device is in use")
-        try:
-            marker = os.open(avd / "hardware-qemu.ini.lock", flags)
-        except FileNotFoundError:
-            return None
-        try:
-            info = os.fstat(marker)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-                sys.exit("Invalid SDK process marker")
-            value = os.read(marker, 12)
-            if re.fullmatch(rb"[1-9][0-9]{0,9}\x00", value):
-                return int(value[:-1])
-            return None
-        finally:
-            os.close(marker)
+        yield marker_pid(avd)
     finally:
         # The SDK takes this same kernel lock during normal startup.
         os.close(fd)
@@ -260,8 +269,7 @@ def start_phone(home: Path) -> None:
         except BlockingIOError:
             sys.exit("Android device is in use")
         avd = home / ".android/avd/phone.avd"
-        previous = check_instance(avd)
-        prepare(home)
+        previous = prepare(home)
         run_emulator(avd, previous)
     finally:
         os.close(directory)
@@ -329,9 +337,11 @@ def run_emulator(avd: Path, previous: int | None) -> None:
             and not booted
             and not stopping
             and previous == proc.pid
-            and check_instance(avd) == previous
         ):
             sys.exit(f"Emulator stopped with status {code}")
+        with instance_lock(avd) as current:
+            if current != previous:
+                sys.exit("SDK process marker changed after launch")
         print("SDK detected a recycled process ID. Retrying once.", flush=True)
 
 

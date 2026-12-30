@@ -303,14 +303,20 @@ def restarting_phone(tmp_path, monkeypatch):
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
     import boot
 
+    monkeypatch.setattr(boot, "SDK", tmp_path / "sdk")
+    image = boot.SDK / boot.IMAGE / "system.img"
+    image.parent.mkdir(parents=True)
+    image.touch()
     avd = tmp_path / ".android/avd/phone.avd"
     avd.mkdir(parents=True)
+    (avd.parent / "phone.ini").write_text(f"target={boot.TARGET}\n")
+    (tmp_path / ".android/adbkey").touch()
     (avd / "multiinstance.lock").touch()
     (avd / "hardware-qemu.ini.lock").write_bytes(b"17\x00")
     (avd / "userdata-qemu.img").write_bytes(b"persistent")
     monkeypatch.setattr(boot, "SETUP", tmp_path / "setup.sock")
     monkeypatch.setattr(boot, "PENDING", tmp_path / "initial-setup")
-    monkeypatch.setattr(boot, "prepare", Mock())
+    monkeypatch.setattr(boot.subprocess, "run", Mock())
     monkeypatch.setattr(boot.signal, "signal", Mock())
 
     def child(pid, returncode, output):
@@ -340,7 +346,9 @@ def test_recycled_pid_retries_once_under_the_same_writer_lock(
 
     second.__enter__.side_effect = second_start
     boot.start_phone(tmp_path)
-    boot.prepare.assert_called_once_with(tmp_path)
+    boot.subprocess.run.assert_called_once_with(
+        [boot.ADB, "start-server"], check=True, timeout=15
+    )
     assert [c.args for c in boot.subprocess.Popen.call_args_list] == [(boot.ARGS,)] * 2
     assert lock.stat().st_ino == inode and lock.read_bytes() == b"17\x00"
     assert (avd / "userdata-qemu.img").read_bytes() == b"persistent"
@@ -415,8 +423,30 @@ def test_never_prepare_an_in_use_avd(tmp_path, restarting_phone):
         fcntl.flock(kernel, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(SystemExit, match="in use"):
             boot.start_phone(tmp_path)
-    boot.prepare.assert_not_called()
+    assert not (avd / "config.ini").exists()
+    boot.subprocess.run.assert_not_called()
     boot.subprocess.Popen.assert_not_called()
+
+
+def test_sdk_lock_held_during_prepare_and_released_for_the_sdk(
+    tmp_path, restarting_phone
+):
+    boot, avd, _, normal = restarting_phone
+    with (avd / "multiinstance.lock").open() as direct:
+
+        def verify_exclusion(*args, **kwargs):
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(direct, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def acquire_as_sdk(*args, **kwargs):
+            fcntl.flock(direct, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return normal
+
+        boot.subprocess.run.side_effect = verify_exclusion
+        boot.subprocess.Popen.side_effect = acquire_as_sdk
+        boot.start_phone(tmp_path)
+        boot.subprocess.run.assert_called_once()
+        boot.subprocess.Popen.assert_called_once()
 
 
 def test_pid_conflict_is_never_retried_twice(tmp_path, restarting_phone):
@@ -437,7 +467,8 @@ def test_recovery_does_not_follow_lock_symlinks(tmp_path, restarting_phone, file
     lock.symlink_to(avd / "userdata-qemu.img")
     with pytest.raises(OSError):
         boot.start_phone(tmp_path)
-    boot.prepare.assert_not_called()
+    assert not (avd / "config.ini").exists()
+    boot.subprocess.run.assert_not_called()
     boot.subprocess.Popen.assert_not_called()
 
 
@@ -447,7 +478,9 @@ def test_ordinary_start_needs_no_previous_lock_files(tmp_path, restarting_phone)
     (avd / "hardware-qemu.ini.lock").unlink()
     boot.subprocess.Popen.side_effect = [normal]
     boot.start_phone(tmp_path)
-    boot.prepare.assert_called_once_with(tmp_path)
+    boot.subprocess.run.assert_called_once_with(
+        [boot.ADB, "start-server"], check=True, timeout=15
+    )
     boot.subprocess.Popen.assert_called_once()
 
 
