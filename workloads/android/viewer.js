@@ -258,7 +258,15 @@ async function waitForPhone(channel) {
       }
       if (channel.signal.aborted || document.hidden) break;
       reason.textContent = "手機暫時離線，正在等候重連，最多 2 分鐘。";
-      await new Promise(resolve => setTimeout(resolve, 4000));
+      await new Promise(resolve => {
+        function done() {
+          clearTimeout(timer);
+          channel.signal.removeEventListener("abort", done);
+          resolve();
+        }
+        const timer = setTimeout(done, 4000);
+        channel.signal.addEventListener("abort", done, { once: true });
+      });
     }
     return unavailable;
   } finally {

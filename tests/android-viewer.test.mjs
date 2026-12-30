@@ -343,6 +343,27 @@ for (const stop of ["hide", "close", "timeout"]) {
   });
 }
 
+test("the deadline ends the wait immediately between boot checks", { timeout: 5000 }, async (t) => {
+  let deadline;
+  const waiting = Promise.withResolvers();
+  const { controls, endVideo, actions } = await display(t, {
+    ready: () => Response.json({ ready: false }),
+    wait: fn => waiting.resolve(fn),
+    deadline(fn) { deadline = fn; },
+  });
+  endVideo(false);
+  while (controls.cover.hidden) await setImmediate();
+  const retry = controls.retry.onclick();
+  const oldTimer = await waiting.promise;
+  deadline();
+  await setImmediate();
+  assert.equal(controls.retry.hidden, false);
+  assert.match(controls.reason.textContent, /未能連接/);
+  oldTimer();
+  await retry;
+  assert.deepEqual(actions, [["connect"], ["ready"]]);
+});
+
 for (const phase of ["ready", "reconnect"]) {
   test("denied " + phase + " explains the session without retrying", { timeout: 5000 }, async (t) => {
     let reloads = 0;
