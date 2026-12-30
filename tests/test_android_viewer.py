@@ -570,7 +570,8 @@ def test_consent_expiring_during_consumption_never_sends_home(view, monkeypatch)
     view.phone.adb.assert_not_called()
 
 
-def test_deadline_crossed_while_closing_cannot_grant_control(view, monkeypatch):
+@pytest.mark.parametrize("event", ["active", "private", "io-error"])
+def test_deadline_crossed_while_closing_cannot_grant_control(view, monkeypatch, event):
     owner = grant(view, monkeypatch)
     command = prepare_handoff(view, owner)
     expiry = view.session.handoff.expires
@@ -578,7 +579,12 @@ def test_deadline_crossed_while_closing_cannot_grant_control(view, monkeypatch):
 
     def unlink_slowly(path, **kwargs):
         unlink(path, **kwargs)
-        if path == view.phone.WEB / "active":
+        if path == view.phone.STATE / "private":
+            assert (view.phone.WEB / "active").exists()
+            assert view.phone.dispatch(["status"]) == {"private": True}
+            if event == "io-error":
+                raise OSError("test failure after unlink")
+        if path.name == event:
             monkeypatch.setattr(view.time, "monotonic", lambda: expiry)
 
     monkeypatch.setattr(Path, "unlink", unlink_slowly)
@@ -586,9 +592,11 @@ def test_deadline_crossed_while_closing_cannot_grant_control(view, monkeypatch):
     monkeypatch.setattr(
         view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
     )
-    with pytest.raises(view.Denied):
+    with pytest.raises(OSError if event == "io-error" else view.Denied):
         view.session.action(owner, TAB, command)
     assert not view.session.owner
+    assert (view.phone.STATE / "private").exists()
+    assert not (view.phone.WEB / "active").exists()
     assert view.phone.dispatch(["status"]) == {"private": True}
 
 

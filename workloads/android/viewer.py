@@ -259,17 +259,32 @@ class Session:
             # terminal launch across an idle timeout, never a browser grant.
             self.finish(expired=True)
 
-    def finish(self, *, expired: bool = False) -> None:
+    def finish(self, *, expired: bool = False, release_by: float | None = None) -> None:
         # A dropped tab, a timeout and a sidecar restart must all fail closed.
-        (phone.STATE / "private").touch(mode=0o600)
+        private, active = phone.STATE / "private", phone.WEB / "active"
+        private.touch(mode=0o600)
         self.owner = ""
         self.tab = ""
         self.draining_tab = ""
         self.discard_handoff()
         self.flows.clear()
-        (phone.WEB / "active").unlink(missing_ok=True)
         if not expired:
             (phone.WEB / "pending").unlink(missing_ok=True)
+        if release_by is None:
+            active.unlink(missing_ok=True)
+            return
+        # Keep the second gate on tmpfs while persistent storage is busy.
+        # Both checks and any rollback run under the shared device lock.
+        try:
+            require(time.monotonic() < release_by)
+            private.unlink()
+            require(time.monotonic() < release_by)
+            active.unlink()
+            require(time.monotonic() < release_by)
+        except (Denied, OSError):
+            private.touch(mode=0o600)
+            active.unlink(missing_ok=True)
+            raise
 
     def discard_handoff(self) -> None:
         self.handoff = None
@@ -381,11 +396,7 @@ class Session:
             }:
                 self.check(cookie)
                 require(time.monotonic() < deadline)
-                self.finish()
-                # Cleanup touches the persistent volume and can stall.
-                # Release only while the original consent is still fresh.
-                require(time.monotonic() < deadline)
-                (phone.STATE / "private").unlink()
+                self.finish(release_by=deadline)
                 return {"private": False}
         raise Denied
 
