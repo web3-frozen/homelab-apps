@@ -55,6 +55,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
     }
     res.writeHead(200, { "Content-Type": "application/json" });
     if (cmd[0] === "prepare-resume") return res.end(JSON.stringify({ confirmation }));
+    if (cmd[0] === "cancel-resume") return res.end(JSON.stringify({ cancelled: true }));
     if (cmd[0] === "ready") return res.end(JSON.stringify({ ready: true }));
     if (cmd[0] === "connect") return res.end(JSON.stringify({ yuu: false }));
     if (cmd[0] === "yuu-apk") return res.end(JSON.stringify({ pending: true }));
@@ -81,6 +82,12 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   const confirm = await page.locator("#allow").boundingBox();
   assert.ok(confirm.x >= 0 && confirm.x + confirm.width <= 360);
   assert.ok(confirm.y >= 0 && confirm.y + confirm.height <= 640);
+  const cancelled = page.waitForResponse(response => response.url() === origin + "/action");
+  await page.getByRole("button", { name: "取消" }).click();
+  await cancelled;
+  assert.deepEqual(calls, [["prepare-resume"], ["cancel-resume", confirmation]]);
+  calls.length = 0;
+  await page.getByRole("button", { name: "交給 Agent" }).click();
   await page.getByRole("button", { name: "確認恢復" }).click();
   await page.locator("#finish").waitFor({ state: "hidden" });
   assert.deepEqual(calls, [["prepare-resume"], ["resume", confirmation]]);

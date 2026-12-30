@@ -289,30 +289,36 @@ class Session:
         ):
             self.discard_handoff()
         require(not self.handoff or self.handoff.tab == tab)
+        if args in (["close"], ["prepare-resume"]):
+            # A reload has a new tab ID. The authenticated owner can recover
+            # a dead display, but cannot take over a different live tab.
+            require(not self.streaming.locked() or self.tab == tab or self.handoff)
         if args == ["close"]:
-            require(not self.tab or self.tab == tab)
             self.finish()
             return {"private": True}
         if args == ["prepare-resume"]:
-            require(not self.tab or self.tab == tab)
+            self.tab = ""  # revoke display and input, including queued frames
             (phone.WEB / "confirming").touch(mode=0o600)
             self.handoff = Handoff(
                 tab, secrets.token_urlsafe(24), time.monotonic() + 60
             )
             return {"confirmation": self.handoff.confirmation}
-        if args[0] == "resume":
+        if args[0] in ("cancel-resume", "resume"):
             offer = self.handoff
-            require(not self.tab or self.tab == tab)
             if not offer:
                 raise Denied
-            self.discard_handoff()
             require(
                 len(args) == 2
                 and isinstance(args[1], str)
                 and args[1].isascii()
                 and secrets.compare_digest(args[1], offer.confirmation)
             )
+            self.discard_handoff()
+            if args[0] == "cancel-resume":
+                return {"cancelled": True}
             return self.resume(cookie, offer.expires)
+        # A late connect must not invalidate a visible confirmation.
+        require(not self.handoff)
         if args[0] == "ready":
             # A manual reconnect may outlast an emulator restart. Do not
             # claim a tab, wake the device or extend either session deadline.
@@ -325,15 +331,8 @@ class Session:
                 == b"1"
             )
             return {"ready": ready}
-        if args == ["connect"] and not self.streaming.locked():
-            self.tab = tab
-        require(tab and self.tab == tab)
-        if self.handoff:
-            self.discard_handoff()
-        # A late wake after a reboot must not grant a fresh idle window.
-        if args != ["connect"]:
-            self.idle = time.monotonic() + IDLE
         if args == ["connect"]:
+            require(not self.streaming.locked())
             phone.gesture("wake", [])
             # This AVD has a hardware keyboard. Enable Android's soft keyboard
             # so credentials never pass through an input-text or clipboard API.
@@ -342,7 +341,10 @@ class Session:
             )
             installed = phone.installed(phone.YUU)
             self.check(cookie)
+            self.tab = tab
             return {"yuu": installed}
+        require(self.tab == tab)
+        self.idle = time.monotonic() + IDLE
         if args in (["store"], ["yuu"]):
             result = phone.launch(args[0])
             return {"ok": args == ["store"] or result["foreground"] == phone.YUU}
@@ -584,6 +586,7 @@ class Viewer(BaseHTTPRequestHandler):
         # also release the device lock promptly for input or operator exit.
         with phone.locked():
             session.check(cookie)
+            require(session.tab)
             if until is not None and time.monotonic() >= until:
                 return False
             timeout = self.connection.gettimeout()
@@ -600,6 +603,7 @@ class Viewer(BaseHTTPRequestHandler):
         # cache or history. Recheck ownership both at launch and at each write.
         with phone.locked():
             session.check(cookie)
+            require(session.tab)
             proc = subprocess.Popen(
                 [
                     phone.ADB,

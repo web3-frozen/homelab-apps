@@ -114,8 +114,11 @@ request. Wait for the terminal to print the address.
 
 The initial page starts no capture and sends no device input. The first
 handoff click clears the display and requests a single-use confirmation tied
-to the owner and tab. A new pause cancels it. Neither click extends the
-session. The second click sends Home once. Control resumes only after Android
+to the owner and tab. A new pause cancels it. Cancel or hide the tab to
+withdraw an offer. If the browser loses contact, the offer expires after
+one minute. A reloaded tab of the same authenticated browser can take over
+once there is no active stream or outstanding offer. Neither handoff click
+extends the session. The second click sends Home once. Control resumes only after Android
 reports a supported launcher in the foreground. An offline phone has to
 finish booting first. After handoff check MCP `status` for `private=false`,
 `android_version="16"` and `yuu=true`. If a response was lost, check status

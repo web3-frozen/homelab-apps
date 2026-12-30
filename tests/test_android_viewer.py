@@ -453,7 +453,7 @@ def test_authenticated_handoff_needs_no_screen_or_wake(view, https, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    "event", ["close", "timeout", "idle", "pause", "new", "connect"]
+    "event", ["close", "timeout", "idle", "pause", "new", "cancel"]
 )
 def test_handoff_cannot_be_replayed_after_a_change(view, monkeypatch, event):
     nonce, data = begin(view)
@@ -472,13 +472,65 @@ def test_handoff_cannot_be_replayed_after_a_change(view, monkeypatch, event):
         view.phone.dispatch(["pause"])
     elif event == "new":
         prepare_handoff(view, owner)
-    elif event == "connect":
-        view.session.action(owner, TAB, ["connect"])
-        view.phone.adb.reset_mock()
+    elif event == "cancel":
+        assert view.session.action(owner, TAB, ["cancel-resume", cmd[1]]) == {
+            "cancelled": True
+        }
     with pytest.raises(view.Denied):
         view.session.action(owner, TAB, cmd)
     view.phone.adb.assert_not_called()
     assert view.phone.dispatch(["status"]) == {"private": True}
+
+
+@pytest.mark.parametrize("failed_wake", [True, False])
+def test_new_owner_tab_recovers_without_wake_or_capture(view, monkeypatch, failed_wake):
+    nonce, data = begin(view)
+    monkeypatch.setattr(view, "authorize", Mock())
+    owner = view.session.authenticate(nonce, data)
+    if failed_wake:
+        view.phone.adb.side_effect = view.phone.Refused()
+        with pytest.raises(view.phone.Refused):
+            view.session.action(owner, TAB, ["connect"])
+        assert not view.session.tab
+        view.phone.adb.side_effect = None
+    else:
+        view.session.action(owner, TAB, ["connect"])
+        with view.session.streaming:
+            for cmd in (["close"], ["prepare-resume"]):
+                with pytest.raises(view.Denied):
+                    view.session.action(owner, "b" * 32, cmd)
+    view.phone.adb.reset_mock()
+    deadlines = view.session.idle, view.session.expires
+    cmd = prepare_handoff(view, owner, "b" * 32)
+    assert not view.session.tab
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, ["cancel-resume", cmd[1]])
+    assert view.session.action(owner, "b" * 32, ["cancel-resume", cmd[1]]) == {
+        "cancelled": True
+    }
+    assert not (view.phone.WEB / "confirming").exists()
+    assert (view.session.idle, view.session.expires) == deadlines
+    assert view.session.action(owner, "c" * 32, ["close"]) == {"private": True}
+    view.phone.adb.assert_not_called()
+
+
+def test_late_display_and_cancel_cannot_override_new_consent(view, monkeypatch):
+    owner = grant(view, monkeypatch)
+    view.phone.adb.reset_mock()
+    first = prepare_handoff(view, owner)
+    second = prepare_handoff(view, owner)
+    for late in (["connect"], ["yuu"], ["tap", 1, 2], ["cancel-resume", first[1]]):
+        with pytest.raises(view.Denied):
+            view.session.action(owner, TAB, late)
+    with pytest.raises(view.Denied):
+        view.Viewer.send_event(Mock(), owner, b"stale video")
+    view.phone.adb.assert_not_called()
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    monkeypatch.setattr(
+        view.phone, "foreground", Mock(return_value="com.android.launcher3/.Launcher")
+    )
+    assert view.session.action(owner, TAB, second) == {"private": False}
+    view.phone.adb.assert_called_once_with("shell", "input", "keyevent", "KEYCODE_HOME")
 
 
 @pytest.mark.parametrize("event", ["adb", "timeout", "idle", "absolute"])

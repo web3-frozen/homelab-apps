@@ -60,6 +60,25 @@ function landing(message) {
   notice.textContent = message;
 }
 
+async function cancelHandoff(token) {
+  const generation = installGeneration;
+  try {
+    const response = await request("/action", ["cancel-resume", token], AbortSignal.timeout(6000));
+    if (response.ok && (await response.json()).cancelled === true) return;
+  } catch {
+    // On unload the browser may lose the response. The offer still expires.
+  }
+  if (!finished && generation === installGeneration && !document.hidden) {
+    notice.textContent = "未能確認取消。原有確認要求會在 1 分鐘內失效，請勿在其他分頁確認。";
+  }
+}
+
+function dismissHandoff() {
+  const token = confirmation;
+  landing("已取消交接，Agent 仍然暫停。");
+  if (token) return cancelHandoff(token);
+}
+
 async function prepareHandoff() {
   if (activeAction || finished || confirmation || document.hidden) return;
   landing("正在核對私人連線…");
@@ -69,12 +88,18 @@ async function prepareHandoff() {
   try {
     const response = await request("/action", ["prepare-resume"], AbortSignal.timeout(12000));
     const result = response.ok ? await response.json() : null;
-    if (finished || generation !== installGeneration || document.hidden) return;
-    if (!response.ok || typeof result?.confirmation !== "string" ||
-        !/^[A-Za-z0-9_-]{32}$/.test(result.confirmation)) {
+    const valid = typeof result?.confirmation === "string" &&
+      /^[A-Za-z0-9_-]{32}$/.test(result.confirmation);
+    if (finished) return;
+    if (generation !== installGeneration || document.hidden) {
+      if (valid) await cancelHandoff(result.confirmation);
+      return;
+    }
+    if (!valid) {
       notice.textContent = connectionIssue(response.status);
       return;
     }
+    byId("badge").textContent = "Agent 已暫停";
     confirmation = result.confirmation;
     start.hidden = resume.hidden = true;
     byId("confirm").hidden = false;
@@ -96,6 +121,7 @@ function request(path, args, signal) {
     redirect: "error",
     credentials: "same-origin",
     cache: "no-store",
+    keepalive: args[0] === "cancel-resume",
     headers: { "Content-Type": "application/json", "X-Android-Operator": "1", "X-Android-Tab": tab },
     body: JSON.stringify(args),
     signal,
@@ -151,8 +177,9 @@ async function action(...args) {
     const result = response.ok ? await response.json() : null;
     if (finished && !closing) return false;
     if (closing && result?.private !== true) throw new Error("Unconfirmed close");
-    if (resuming && response.status === 403) {
-      landing("未能確認交接。請先確認私人連線仍然有效，並檢查手機是否已開機。");
+    if (resuming && [403, 502, 503, 504].includes(response.status)) {
+      byId("badge").textContent = "交接狀態未確認";
+      landing("未能確認交接。請先核對 T3 的狀態。如 Agent 仍暫停，待手機開機後可重新選擇「交給 Agent」。");
       return false;
     }
     if (resuming && result?.private !== false) throw new Error("Unconfirmed handoff");
@@ -479,11 +506,12 @@ byId("close").onclick = () => action("close");
 byId("install").onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
 start.onclick = () => connect();
 resume.onclick = prepareHandoff;
-byId("cancel").onclick = () => landing("已取消交接，Agent 仍然暫停。");
+byId("cancel").onclick = dismissHandoff;
 byId("allow").onclick = () => action("resume", confirmation);
 function hidePhone() {
   if (finished || activeAction === "resume") return;
-  if (screenPanel.hidden) landing("私人畫面已關閉。如需交接，請再次選擇「交給 Agent」。");
+  if (confirmation) void dismissHandoff();
+  else if (screenPanel.hidden) landing("私人畫面已關閉。如需交接，請再次選擇「交給 Agent」。");
   else conceal(reason.textContent === denied ? denied : "畫面已隱藏");
 }
 document.addEventListener("visibilitychange", () => {

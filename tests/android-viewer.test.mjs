@@ -24,6 +24,7 @@ async function display(t, config = {}) {
     events[name] = callback;
   }
   const document = { getElementById, hidden: false, addEventListener, querySelectorAll: () => buttons };
+  getElementById("finish").hidden = false;
   for (const id of ["screen", "confirm", "controls", "retry"]) getElementById(id).hidden = true;
   const rendered = Promise.withResolvers();
   const paints = [];
@@ -78,6 +79,10 @@ async function display(t, config = {}) {
     const cmd = JSON.parse(options.body);
     actions.push(cmd);
     if (cmd[0] === "prepare-resume") return config.prepare?.() ?? Response.json({ confirmation });
+    if (cmd[0] === "cancel-resume") {
+      assert.equal(options.keepalive, true);
+      return Response.json({ cancelled: true });
+    }
     if (cmd[0] === "ready") return config.ready?.(options.signal) ?? Response.json({ ready: true });
     if (cmd[0] === "connect") {
       if (actions.length > 1 && config.reconnect) return config.reconnect(options.signal);
@@ -520,9 +525,32 @@ for (const stage of ["preparing", "confirming"]) {
     await pending;
     assert.equal(controls.confirm.hidden, true);
     await controls.allow.onclick();
-    assert.deepEqual(actions, [["prepare-resume"]]);
+    assert.deepEqual(actions, [["prepare-resume"], ["cancel-resume", confirmation]]);
   });
 }
+
+test("an offline handoff allows fresh consent, without replay or video", async (t) => {
+  let attempts = 0;
+  const { controls, actions } = await display(t, {
+    landing: true, resume: () => ++attempts === 1
+      ? new Response(null, { status: 503 }) : Response.json({ private: false }),
+  });
+  await controls.resume.onclick();
+  await controls.allow.onclick();
+  assert.equal(controls.finish.hidden, false);
+  assert.equal(controls.resume.hidden, false);
+  assert.equal(controls.confirm.hidden, true);
+  assert.match(controls.badge.textContent, /未確認/);
+  await controls.allow.onclick();
+  assert.equal(attempts, 1);
+  await controls.resume.onclick();
+  await controls.allow.onclick();
+  assert.deepEqual(actions, [
+    ["prepare-resume"], ["resume", confirmation],
+    ["prepare-resume"], ["resume", confirmation],
+  ]);
+  assert.match(controls.badge.textContent, /已恢復/);
+});
 
 test("a dropped video still offers consent without a reconnect", async (t) => {
   const { controls, actions, endVideo, paintBuffer } = await display(t);
@@ -551,10 +579,10 @@ test("handing back to the agent needs a second deliberate click", { timeout: 500
   const { controls, actions, concealed } = await display(t);
   await controls.resume.onclick();
   assert.equal(controls.confirm.hidden, false);
-  controls.cancel.onclick();
+  await controls.cancel.onclick();
   assert.equal(controls.confirm.hidden, true);
   await controls.allow.onclick();
-  assert.deepEqual(actions, [["connect"], ["prepare-resume"]]);
+  assert.deepEqual(actions, [["connect"], ["prepare-resume"], ["cancel-resume", confirmation]]);
   await controls.resume.onclick();
   await controls.allow.onclick();
   assert.deepEqual(actions.at(-1), ["resume", confirmation]);
