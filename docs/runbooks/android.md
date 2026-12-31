@@ -357,6 +357,8 @@ If Android reports no focused window after idle, check `display_asleep`.
 When true, send MCP `key(name="wake")` once and check health and the current
 screen again. With no focused window the controller accepts only this key
 when Android confirms sleep or doze. It never dismisses a lock screen.
+On Android 16 QPR2 the global power state must agree with the reported
+power groups. An inconclusive reading leaves `display_asleep` null.
 Private mode still requires the operator to hand back control.
 
 For an empty yuu Play catalogue, `health` reports the Android AppOps mode

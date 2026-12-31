@@ -210,7 +210,21 @@ def metric(*args: str) -> bytes | None:
 
 def display_asleep() -> bool | None:
     power = metric("dumpsys", "power") or b""
-    states = re.findall(rb"(?m)^[ \t]*mWakefulness=([^\r\n]*)", power)
+    # Android 16 QPR2 also prints numeric mWakefulness per power group.
+    # Require the text summary to agree with the highest wakefulness group
+    # in PowerManagerService.recalculateGlobalWakefulnessLocked() order.
+    summary, header, groups = power.replace(b"\r\n", b"\n").partition(
+        b"\nPower Group User Activity:\n"
+    )
+    field = rb"(?m)^[ \t]*mWakefulness=([^\r\n]*)"
+    states = re.findall(field, summary)
+    if header:
+        modes = set(re.findall(field, groups))
+        priority = {b"1": b"Awake", b"2": b"Dreaming", b"3": b"Dozing", b"0": b"Asleep"}
+        if not modes or not modes.issubset(priority):
+            return None
+        if states != [next(name for key, name in priority.items() if key in modes)]:
+            return None
     if states in ([b"Asleep"], [b"Dozing"]):
         return True
     return False if states == [b"Awake"] else None

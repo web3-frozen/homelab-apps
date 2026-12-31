@@ -1067,12 +1067,55 @@ def test_wake_after_idle_sends_only_wakeup(control, monkeypatch, state):
 
 
 @pytest.mark.parametrize(
+    "global_state,groups,expected",
+    [
+        (b"Awake", [b"1"], False),
+        (b"Awake", [b"0", b"1"], False),
+        (b"Asleep", [b"0"], True),
+        (b"Dozing", [b"3", b"0"], True),
+        (b"Asleep", [b"0", b"1"], None),
+        (b"Dozing", [b"2", b"3"], None),
+        (b"Dozing", [b"0"], None),
+        (b"Asleep", [b"unknown"], None),
+        (b"Asleep", [], None),
+        (b"Asleep", [b"Awake"], None),
+        (b"Dreaming", [b"2"], None),
+        (b"0", [b"0"], None),
+    ],
+)
+def test_android_16_power_group_dump(
+    control, monkeypatch, global_state, groups, expected
+):
+    power = (
+        b"POWER MANAGER (dumpsys power)\n\nPower Manager State:\n"
+        b"  mWakefulness=" + global_state + b"\n  mWakefulnessChanging=false\n"
+        b"Power Group User Activity:\n"
+    )
+    for index, value in enumerate(groups):
+        power += b"groupId: %d\nmWakefulness=%s\n" % (index, value)
+    window = b"  mCurrentFocus=null\n"
+    adb = Mock(side_effect=[power, window, power, b""])
+    monkeypatch.setattr(control, "adb", adb)
+    assert control.display_asleep() is expected
+    if expected is True:
+        assert control.dispatch(["wake"]) == {"ok": True}
+        assert adb.call_args == call("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        assert adb.call_count == 4
+    else:
+        with pytest.raises(control.Refused):
+            control.dispatch(["wake"])
+        assert adb.call_count == 3
+
+
+@pytest.mark.parametrize(
     "state",
     [
         b"mWakefulness=Awake",
         b"mWakefulness=Dreaming",
         b"mWakefulness=AsleepOther",
         b"mWakefulness=Asleep\nmWakefulness=Awake",
+        b"mWakefulness=Asleep\nmWakefulness=0",
+        b"Power Manager State:\nPower Group User Activity:\ngroupId: 0\nmWakefulness=0",
         b"",
         subprocess.TimeoutExpired("power", 2),
     ],
