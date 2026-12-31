@@ -219,10 +219,16 @@ def display_asleep() -> bool | None:
     field = rb"(?m)^[ \t]*mWakefulness=([^\r\n]*)"
     states = re.findall(field, summary)
     if header:
-        modes = set(re.findall(field, groups))
-        priority = {b"1": b"Awake", b"2": b"Dreaming", b"3": b"Dozing", b"0": b"Asleep"}
-        if not modes or not modes.issubset(priority):
+        prefix, *reports = re.split(rb"(?m)^[ \t]*groupId: \d+[ \t]*$", groups)
+        if prefix.strip() or not reports:
             return None
+        priority = {b"1": b"Awake", b"2": b"Dreaming", b"3": b"Dozing", b"0": b"Asleep"}
+        modes = set()
+        for report in reports:
+            values = re.findall(field, report)
+            if len(values) != 1 or values[0] not in priority:
+                return None
+            modes.add(values[0])
         if states != [next(name for key, name in priority.items() if key in modes)]:
             return None
     if states in ([b"Asleep"], [b"Dozing"]):

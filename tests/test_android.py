@@ -1116,6 +1116,8 @@ def test_android_16_power_group_dump(
         b"mWakefulness=Asleep\nmWakefulness=Awake",
         b"mWakefulness=Asleep\nmWakefulness=0",
         b"Power Manager State:\nPower Group User Activity:\ngroupId: 0\nmWakefulness=0",
+        b"mWakefulness=Asleep\nPower Group User Activity:\ngroupId: 0\nmWakefulness=0\ngroupId: 1\n",
+        b"mWakefulness=Asleep\nPower Group User Activity:\ngroupId: 0\nmWakefulness=0\nmWakefulness=0\n",
         b"",
         subprocess.TimeoutExpired("power", 2),
     ],
