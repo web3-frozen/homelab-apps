@@ -175,6 +175,10 @@ class YuuNotResponding(Refused):
     """A system dialog must never count as a usable yuu activity."""
 
 
+class NoFocusedWindow(Refused):
+    """Android explicitly reports a single null focus, as it does at idle."""
+
+
 def focused_component(data: bytes) -> str:
     if re.search(
         rb"(?m)^[ \t]*mCurrentFocus=Window\{[a-fA-F0-9]+ u\d+ "
@@ -186,6 +190,8 @@ def focused_component(data: bytes) -> str:
         )
     focus = re.search(rb"mCurrentFocus=Window\{[^\n]*? u\d+ ([\w.]+)/([\w.$]+)", data)
     if not focus:
+        if re.findall(rb"(?m)^[ \t]*mCurrentFocus=([^\r\n]*)", data) == [b"null"]:
+            raise NoFocusedWindow("Cannot verify the foreground window.")
         raise Refused("Cannot verify the foreground window.")
     return "/".join(group.decode("ascii") for group in focus.groups())
 
@@ -194,16 +200,63 @@ def foreground() -> str:
     return focused_component(adb("shell", "dumpsys", "window", "displays"))
 
 
+def metric(*args: str) -> bytes | None:
+    # Keep the nine optional probes within the same 18s device-lock budget.
+    try:
+        return adb("shell", *args, timeout=2)
+    except (Refused, subprocess.TimeoutExpired):
+        return None
+
+
+def display_asleep() -> bool | None:
+    power = metric("dumpsys", "power") or b""
+    states = re.findall(rb"(?m)^[ \t]*mWakefulness=([^\r\n]*)", power)
+    if states in ([b"Asleep"], [b"Dozing"]):
+        return True
+    return False if states == [b"Awake"] else None
+
+
+def yuu_usage_mode() -> str | None:
+    # AppOps can include package and UID overrides plus private usage timestamps.
+    data = metric("cmd", "appops", "get", "--user", "0", YUU, "GET_USAGE_STATS")
+    if data and data.strip() == b"No operations.\nDefault mode: default":
+        return "default"
+    modes = set(
+        re.findall(
+            rb"(?m)^[ \t]*(?:Uid mode: )?GET_USAGE_STATS: ([^;\r\n]+)(?:;|$)",
+            data or b"",
+        )
+    )
+    if len(modes) != 1:
+        return None
+    mode = modes.pop()
+    return (
+        mode.decode("ascii")
+        if mode in (b"allow", b"ignore", b"deny", b"default", b"foreground")
+        else None
+    )
+
+
+def yuu_installer() -> str | None:
+    # pm filters by substring. Match only the exact package and omit unknown names.
+    data = metric("pm", "list", "packages", "-i", "--user", "0", YUU)
+    matches = re.findall(
+        rb"(?m)^package:"
+        + re.escape(YUU.encode())
+        + rb"[ \t]+installer=([^ \t\r\n]+)$",
+        data or b"",
+    )
+    if len(matches) != 1:
+        return None
+    return {
+        STORE.encode(): "play",
+        b"com.android.shell": "shell",
+        b"null": "unrecorded",
+    }.get(matches[0])
+
+
 def phone_health() -> dict[str, Any]:
     """Only fixed, non-personal metrics. Never return dumps, PIDs or descriptions."""
-
-    def metric(*args: str) -> bytes | None:
-        try:
-            # Six optional probes share the device lock with a private handover.
-            return adb("shell", *args, timeout=3)
-        except (Refused, subprocess.TimeoutExpired):
-            return None
-
     try:
         display = metric("dumpsys", "window", "displays") or b""
         in_front = focused_component(display).partition("/")[0] == YUU
@@ -259,6 +312,9 @@ def phone_health() -> dict[str, Any]:
         ),
         "available_mib": int(available[1]) // 1024 if available else None,
         "pressure_10s_pct": pressure,
+        "display_asleep": display_asleep(),
+        "yuu_usage_mode": yuu_usage_mode(),
+        "yuu_installer": yuu_installer(),
     }
 
 
@@ -279,6 +335,9 @@ def hierarchy() -> ET.Element:
 def ui() -> list[dict[str, str]]:
     elements: list[dict[str, str]] = []
     for node in hierarchy().iter("node"):
+        # Playtime opens support in Chrome with per-user URL parameters.
+        if node.get("resource-id") == "com.android.chrome:id/url_bar":
+            continue
         if len(elements) < 150 and (
             node.get("text")
             or node.get("content-desc")
@@ -481,7 +540,14 @@ def dispatch(request: Any) -> Any:
     if request == ["store"] or request == ["yuu"]:
         return launch(action)
 
-    window = foreground()
+    try:
+        window = foreground()
+    except NoFocusedWindow:
+        # A sleeping display may have no focused activity. Wake once without
+        # dismissing keyguard, reading the screen or replaying any other input.
+        if request == ["wake"] and display_asleep() is True:
+            return gesture("wake", [])
+        raise
     if re.search(
         r"auth|credential|signin|login|password|account|otp|com\.google\.android\.gms/",
         window,

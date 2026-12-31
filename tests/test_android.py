@@ -852,6 +852,7 @@ def test_private_mode_survives_new_requests(control, monkeypatch):
         ["yuu-apk"],
         ["yuu-status"],
         ["health"],
+        ["wake"],
     ):
         with pytest.raises(control.Refused, match="Private mode"):
             control.dispatch(cmd)
@@ -905,6 +906,10 @@ def test_health_only_returns_bounded_metrics_and_exact_main_process(
             pressure * 3,
             b"141.17 180.37\n",
             b"3.12 1.15 0.26 4/1234 1337\n",
+            b"  mWakefulness=Awake\n  mWakefulnessChanging=false\n",
+            b"GET_USAGE_STATS: allow; time=+42s ago\n",
+            b"package:com.yuurewards.app.other  installer=private.app\n"
+            b"package:com.yuurewards.app  installer=com.android.vending\n",
         ]
     )
     monkeypatch.setattr(control, "adb", adb)
@@ -916,15 +921,41 @@ def test_health_only_returns_bounded_metrics_and_exact_main_process(
         "yuu_recent_exits": ["initialization_failed", "low_memory", "other"],
         "available_mib": 1024,
         "pressure_10s_pct": {"io": 5.56, "cpu": 5.56, "memory": 5.56},
+        "display_asleep": False,
+        "yuu_usage_mode": "allow",
+        "yuu_installer": "play",
     }
     assert adb.call_args_list[1] == call(
-        "shell", "dumpsys", "activity", "exit-info", control.YUU, timeout=3
+        "shell", "dumpsys", "activity", "exit-info", control.YUU, timeout=2
     )
-    assert adb.call_count == 6
-    assert all(c.kwargs == {"timeout": 3} for c in adb.call_args_list)
-    assert adb.call_args_list[-2:] == [
-        call("shell", "cat", "/proc/uptime", timeout=3),
-        call("shell", "cat", "/proc/loadavg", timeout=3),
+    assert adb.call_count == 9
+    assert all(c.kwargs == {"timeout": 2} for c in adb.call_args_list)
+    assert adb.call_args_list[4:] == [
+        call("shell", "cat", "/proc/uptime", timeout=2),
+        call("shell", "cat", "/proc/loadavg", timeout=2),
+        call("shell", "dumpsys", "power", timeout=2),
+        call(
+            "shell",
+            "cmd",
+            "appops",
+            "get",
+            "--user",
+            "0",
+            control.YUU,
+            "GET_USAGE_STATS",
+            timeout=2,
+        ),
+        call(
+            "shell",
+            "pm",
+            "list",
+            "packages",
+            "-i",
+            "--user",
+            "0",
+            control.YUU,
+            timeout=2,
+        ),
     ]
     adb.side_effect = [
         b"mCurrentFocus=Window{u u0 other.private/.Account}",
@@ -935,6 +966,9 @@ def test_health_only_returns_bounded_metrics_and_exact_main_process(
         else control.Refused("restricted"),
         b"12.34 56.00\nprivate details\n",
         b"NaN 1.15 0.26 4/1234 1337\n",
+        b"mWakefulness=Unknown\n",
+        b"GET_USAGE_STATS: allow\nUid mode: GET_USAGE_STATS: ignore\n",
+        b"package:com.yuurewards.app.fake  installer=com.android.vending\n",
     ]
     assert control.dispatch(["health"]) == {
         "yuu_foreground": False,
@@ -944,6 +978,9 @@ def test_health_only_returns_bounded_metrics_and_exact_main_process(
         "yuu_recent_exits": [],
         "available_mib": None,
         "pressure_10s_pct": None,
+        "display_asleep": None,
+        "yuu_usage_mode": None,
+        "yuu_installer": None,
     }
 
 
@@ -957,6 +994,9 @@ def test_health_keeps_other_metrics_during_a_window_transition(control, monkeypa
             unavailable,
             b"100.01 10.77\n",
             unavailable,
+            b"  mWakefulness=Asleep\n",
+            b"Uid mode: GET_USAGE_STATS: ignore\n",
+            b"package:com.yuurewards.app  installer=com.android.shell\n",
         ]
     )
     monkeypatch.setattr(control, "adb", adb)
@@ -968,8 +1008,11 @@ def test_health_keeps_other_metrics_during_a_window_transition(control, monkeypa
         "yuu_recent_exits": ["initialization_failed"],
         "available_mib": 512,
         "pressure_10s_pct": None,
+        "display_asleep": True,
+        "yuu_usage_mode": "ignore",
+        "yuu_installer": "shell",
     }
-    adb.side_effect = [unavailable] * 6
+    adb.side_effect = [unavailable] * 9
     assert all(value is None for value in control.dispatch(["health"]).values())
 
 
@@ -992,7 +1035,7 @@ def test_unresponsive_dialog_is_only_a_diagnostic(
         + process
         + b"}\n"
     )
-    adb = Mock(side_effect=[window, b"", b"", b"", b"", b""])
+    adb = Mock(side_effect=[window] + [b""] * 8)
     monkeypatch.setattr(control, "adb", adb)
     health = control.dispatch(["health"])
     assert health["yuu_anr_dialog"] is expected
@@ -1001,10 +1044,109 @@ def test_unresponsive_dialog_is_only_a_diagnostic(
     adb.reset_mock()
     adb.side_effect = None
     adb.return_value = window
-    for action in (["tap", 1, 2], ["home"], ["screen"], ["ui"]):
+    for action in (["tap", 1, 2], ["home"], ["screen"], ["ui"], ["wake"]):
         with pytest.raises(control.Refused):
             control.dispatch(action)
-    assert adb.call_args_list == [call("shell", "dumpsys", "window", "displays")] * 4
+    assert adb.call_args_list == [call("shell", "dumpsys", "window", "displays")] * 5
+
+
+@pytest.mark.parametrize("state", [b"Asleep", b"Dozing"])
+def test_wake_after_idle_sends_only_wakeup(control, monkeypatch, state):
+    adb = Mock(
+        side_effect=[b"  mCurrentFocus=null\n", b"  mWakefulness=" + state + b"\n", b""]
+    )
+    monkeypatch.setattr(control, "adb", adb)
+    assert control.dispatch(["wake"]) == {"ok": True}
+    assert adb.call_args_list == [
+        call("shell", "dumpsys", "window", "displays"),
+        call("shell", "dumpsys", "power", timeout=2),
+        call("shell", "input", "keyevent", "KEYCODE_WAKEUP"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        b"mWakefulness=Awake",
+        b"mWakefulness=Dreaming",
+        b"mWakefulness=AsleepOther",
+        b"mWakefulness=Asleep\nmWakefulness=Awake",
+        b"",
+        subprocess.TimeoutExpired("power", 2),
+    ],
+)
+def test_wake_rejects_unconfirmed_sleep(control, monkeypatch, state):
+    adb = Mock(side_effect=[b"mCurrentFocus=null\n", state])
+    monkeypatch.setattr(control, "adb", adb)
+    with pytest.raises(control.Refused):
+        control.dispatch(["wake"])
+    assert adb.call_count == 2
+    assert adb.call_args == call("shell", "dumpsys", "power", timeout=2)
+
+
+def test_no_focus_blocks_other_input_and_unknown_windows(control, monkeypatch):
+    adb = Mock(return_value=b"mCurrentFocus=null\n")
+    monkeypatch.setattr(control, "adb", adb)
+    for request in (
+        ["wake", 0],
+        ["screen"],
+        ["ui"],
+        ["tap", 1, 2],
+        ["home"],
+        ["back"],
+        ["text", "hi"],
+    ):
+        with pytest.raises(control.Refused):
+            control.dispatch(request)
+    for window in (
+        b"",
+        b"mCurrentFocus=unknown",
+        b"mCurrentFocus=null\nmCurrentFocus=Window{f01 u0 com.google.android.gms/.Login}\n",
+        b"mCurrentFocus=null\nmCurrentFocus=Window{f01 u0 Application Not Responding: com.yuurewards.app}\n",
+    ):
+        adb.return_value = window
+        with pytest.raises(control.Refused):
+            control.dispatch(["wake"])
+    assert all(
+        c == call("shell", "dumpsys", "window", "displays") for c in adb.call_args_list
+    )
+
+
+def test_yuu_only_reports_recognized_mode_and_installer(control, monkeypatch):
+    adb = Mock(
+        side_effect=[
+            b"No operations.\nDefault mode: default\n",
+            b"package:com.yuurewards.app  installer=null\n",
+            b"GET_USAGE_STATS: unknown; secret details here\n",
+            b"package:com.yuurewards.app  installer=private.other\n",
+            b"private details GET_USAGE_STATS: allow\n",
+            b"package:com.yuurewards.app  installer=com.android.vending.extra\n",
+        ]
+    )
+    monkeypatch.setattr(control, "adb", adb)
+    assert control.yuu_usage_mode() == "default"
+    assert control.yuu_installer() == "unrecorded"
+    for _ in range(2):
+        assert control.yuu_usage_mode() is None
+        assert control.yuu_installer() is None
+
+
+def test_chrome_hides_support_url_but_keeps_faq_and_password_guard(
+    control, monkeypatch
+):
+    xml = b"""<hierarchy>
+      <node package="com.android.chrome" resource-id="com.android.chrome:id/url_bar"
+            text="example.test/?member=private" content-desc="private" clickable="true" />
+      <node package="com.android.chrome" text="Playtime FAQ" />
+    </hierarchy>"""
+    adb = Mock(return_value=xml)
+    monkeypatch.setattr(control, "adb", adb)
+    nodes = control.ui()
+    assert [n["text"] for n in nodes] == ["Playtime FAQ"]
+    assert "private" not in json.dumps(nodes)
+    adb.return_value = xml.replace(b'clickable="true"', b'password="true"')
+    with pytest.raises(control.Refused, match="Password"):
+        control.ui()
 
 
 def test_yuu_dialog_does_not_authorize_another_displays_activity(control, monkeypatch):
