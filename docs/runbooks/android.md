@@ -353,6 +353,21 @@ uninterruptible sleep. Sustained load well above two can mean that boot
 work is still competing for CPU or storage. Let it settle and compare
 another sample. Android can report `booted=true` before it is responsive.
 
+If Android reports no focused window after idle, check `display_asleep`.
+When true, send MCP `key(name="wake")` once and check health and the current
+screen again. With no focused window the controller accepts only this key
+when Android confirms sleep or doze. It never dismisses a lock screen.
+Private mode still requires the operator to hand back control.
+
+For an empty yuu Play catalogue, `health` reports the Android AppOps mode
+for yuu's usage access in `yuu_usage_mode` and the recorded install source
+in `yuu_installer` (`play`, `shell` or `unrecorded`). A null field means
+the probe was inconclusive. These checks cannot establish eligibility,
+Play certification or whether the user is signed in to Google Play.
+Check the in-app Help and Active tabs before installing a game.
+Chrome's address bar is omitted from `elements` because support URLs
+may include identifiers. Keep personal screens and screenshots private.
+
 Check `yuu_foreground` again after launch. If `yuu_anr_dialog=true`, Android
 is showing the unresponsive-app dialog for the main yuu process. Use the
 private operator page to inspect it and choose **Wait** or **Close app**.
@@ -362,7 +377,7 @@ dialog.
 
 The report also includes available guest RAM in MiB and 10-second CPU, I/O
 and memory pressure percentages where available. A missing reading is
-`null`. Each probe times out after three seconds. No window titles, other
+`null`. Each probe times out after two seconds. No window titles, other
 app names, raw Android reports or screen content are returned.
 
 The offline integration tests use synthetic profiles, frames and temporary
