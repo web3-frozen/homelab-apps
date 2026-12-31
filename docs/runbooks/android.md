@@ -377,7 +377,7 @@ dialog.
 
 The report also includes available guest RAM in MiB and 10-second CPU, I/O
 and memory pressure percentages where available. A missing reading is
-`null`. Each probe times out after three seconds. No window titles, other
+`null`. Each probe times out after two seconds. No window titles, other
 app names, raw Android reports or screen content are returned.
 
 The offline integration tests use synthetic profiles, frames and temporary
