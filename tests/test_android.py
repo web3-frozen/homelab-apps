@@ -908,8 +908,10 @@ def test_health_only_returns_bounded_metrics_and_exact_main_process(
             b"3.12 1.15 0.26 4/1234 1337\n",
             b"  mWakefulness=Awake\n  mWakefulnessChanging=false\n",
             b"GET_USAGE_STATS: allow; time=+42s ago\n",
-            b"package:com.yuurewards.app.other  installer=private.app\n"
-            b"package:com.yuurewards.app  installer=com.android.vending\n",
+            (
+                b"package:com.yuurewards.app.other  installer=private.app\n"
+                b"package:com.yuurewards.app  installer=com.android.vending\n"
+            ),
         ]
     )
     monkeypatch.setattr(control, "adb", adb)
