@@ -123,7 +123,15 @@ def verify_seeker() -> None:
         raise Refused("Unverified Seeker model or display size.")
 
 
-def physical_home(window: str) -> bool:
+def component_name(value: str) -> tuple[str, str]:
+    match = re.fullmatch(r"([a-zA-Z][a-zA-Z0-9._]*)/([a-zA-Z0-9_.$]+)", value)
+    if not match or match[1] == "android":
+        raise Refused(OFF_SCREEN)
+    package, activity = match.groups()
+    return package, package + activity if activity.startswith(".") else activity
+
+
+def home_component() -> tuple[str, str]:
     # Resolve the current user's launcher. Never infer it from a caller's string.
     data = adb(
         "shell",
@@ -141,16 +149,72 @@ def physical_home(window: str) -> bool:
     )
     lines = data.strip().splitlines()
 
-    def component(value: str) -> tuple[str, str]:
-        match = re.fullmatch(r"([a-zA-Z][a-zA-Z0-9._]*)/([a-zA-Z0-9_.$]+)", value)
-        if not match or match[1] == "android":
-            raise Refused(OFF_SCREEN)
-        package, activity = match.groups()
-        return package, package + activity if activity.startswith(".") else activity
+    if not lines:
+        raise Refused(OFF_SCREEN)
+    return component_name(lines[-1].decode("ascii", "replace"))
 
-    return bool(
-        lines and component(lines[-1].decode("ascii", "replace")) == component(window)
+
+def physical_home(window: str) -> bool:
+    return home_component() == component_name(window)
+
+
+def check_taskbar(
+    package: bytes, uid: bytes, body: bytes, frame: tuple[int, int, int, int]
+) -> None:
+    """Android 16's system launcher can own the phone navigation bar."""
+    left, top, right, bottom = frame
+    if (left, right, bottom) != (0, *SEEKER_SIZE) or not 2450 <= top < bottom:
+        raise Refused("window_taskbar_bounds")
+    # Only the current orientation's LayoutParams apply. Other rotations
+    # include their own type and flag lines in a nested section.
+    params = body.partition(b"paramsForRotation:")[0]
+    kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params)
+    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", params)
+    if kinds not in ([b"NAVIGATION_BAR"], [b"NAVIGATION_BAR_PANEL"]):
+        raise Refused("window_taskbar_type")
+    if len(flags) != 1 or not re.search(rb"\bNOT_FOCUSABLE\b", flags[0]):
+        raise Refused("window_taskbar_flags")
+
+    # WindowState.dump emits a region only for custom or pending insets.
+    # A custom touch region must be contained in the excluded bottom strip.
+    insets = re.findall(rb"(?m)^[ \t]*mTouchableInsets=([^\r\n]+)", body)
+    regions = re.findall(rb"(?m)^[ \t]*touchable region=([^\r\n]+)", body)
+    if insets or regions:
+        if (
+            len(insets) != 1
+            or not re.fullmatch(rb"[123] mGivenInsetsPending=false", insets[0])
+            or len(regions) != 1
+            or len(regions[0]) > 4096
+            or not re.fullmatch(
+                rb"SkRegion\((?:\(\d{1,4},\d{1,4},\d{1,4},\d{1,4}\))*\)", regions[0]
+            )
+        ):
+            raise Refused("window_taskbar_region")
+        for rectangle in re.findall(rb"\(([\d,]+)\)", regions[0]):
+            x1, y1, x2, y2 = map(int, rectangle.split(b","))
+            if not (left <= x1 < x2 <= right and top <= y1 < y2 <= bottom):
+                raise Refused("window_taskbar_region")
+
+    # A matching title is insufficient. Verify both the actual Home package
+    # and its user-0 system package UID before excluding the strip.
+    launcher, _ = home_component()
+    if package != launcher.encode() or int(uid) >= 100000:
+        raise Refused("window_taskbar_launcher")
+    packages = adb(
+        "shell",
+        "cmd",
+        "package",
+        "list",
+        "packages",
+        "--user",
+        "0",
+        "-s",
+        "-U",
+        launcher,
+        timeout=3,
     )
+    if b"package:" + package + b" uid:" + uid not in packages.splitlines():
+        raise Refused("window_taskbar_owner")
 
 
 def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
@@ -177,6 +241,45 @@ def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
     if not re.search(rb"\bIS_ROUNDED_CORNERS_OVERLAY\b", private[0]):
         raise Refused("window_decoration_shape")
     return True
+
+
+def blocked_layer(
+    body: bytes, behind: bool, package: bytes, top: int, bottom: int
+) -> Refused:
+    """Report only fixed categories. Never return a window name, UID or bounds."""
+    attrs = body.partition(b"paramsForRotation:")[0]
+    kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", attrs)
+    kind = {
+        b"NAVIGATION_BAR": "nav",
+        b"NAVIGATION_BAR_PANEL": "panel",
+        b"STATUS_BAR": "status",
+        b"BASE_APPLICATION": "activity",
+        b"APPLICATION": "activity",
+        b"APPLICATION_PANEL": "popup",
+        b"APPLICATION_SUB_PANEL": "popup",
+        b"APPLICATION_ATTACHED_DIALOG": "dialog",
+        b"APPLICATION_OVERLAY": "overlay",
+        b"ACCESSIBILITY_OVERLAY": "accessibility",
+        b"INPUT_METHOD": "keyboard",
+        b"INPUT_METHOD_DIALOG": "keyboard",
+        b"WALLPAPER": "wallpaper",
+        b"TOAST": "toast",
+        b"DISPLAY_OVERLAY": "display",
+    }.get(kinds[0] if len(kinds) == 1 else b"", "other")
+    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", attrs)
+    passive = len(flags) == 1 and re.search(rb"\bNOT_TOUCHABLE\b", flags[0])
+    if 2450 <= top < bottom <= SEEKER_SIZE[1]:
+        area = "bottom"
+    elif 0 <= top < bottom <= 180:
+        area = "top"
+    elif top <= 0 and bottom >= SEEKER_SIZE[1]:
+        area = "full"
+    else:
+        area = "other"
+    position = "behind" if behind else "above"
+    owner = "yuu" if package == YUU.encode() else "other"
+    contact = "passive" if passive else "unverified"
+    return Refused(f"window_layer_{position}_{owner}_{kind}_{area}_{contact}")
 
 
 def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
@@ -233,6 +336,10 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
             # WindowManager reports windows top-to-bottom. Wallpaper can be
             # visible behind the launcher but cannot receive a gesture.
             continue
+        elif re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 Taskbar\}", name):
+            check_taskbar(package, uid, body, (left, top, right, bottom))
+            bottom_edge = min(bottom_edge, top)
+            continue
         elif package in (b"com.android.systemui", b"android") and int(uid) < 100000:
             if re.search(rb"\bty=STATUS_BAR\b", body) and 0 <= top < bottom <= 180:
                 top_edge = max(top_edge, bottom)
@@ -253,7 +360,7 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
                 raise Refused("window_system_overlay")
             continue
         else:
-            raise Refused("window_other_overlay")
+            raise blocked_layer(body, found, package, top, bottom)
         top_edge = max(top_edge, top)
         bottom_edge = min(bottom_edge, bottom)
     if not found:
