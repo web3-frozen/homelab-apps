@@ -42,6 +42,10 @@ PRIVATE = re.compile(
 class Blocked(Exception):
     """Only these fixed categories can reach the client."""
 
+    def __init__(self, state: str, check: str = ""):
+        super().__init__(state)
+        self.check = check
+
 
 class Window(NamedTuple):
     app: str
@@ -73,14 +77,14 @@ def forget() -> None:
     _frame = None
 
 
-def require(condition: bool, state: str = "obstructed") -> None:
+def require(condition: bool, state: str = "obstructed", *, check: str = "") -> None:
     if not condition:
-        raise Blocked(state)
+        raise Blocked(state, check)
 
 
-def single(pattern: bytes, data: bytes) -> Any:
+def single(pattern: bytes, data: bytes, check: str) -> Any:
     matches = re.findall(pattern, data, re.MULTILINE)
-    require(len(matches) == 1)
+    require(len(matches) == 1, check=check)
     return matches[0]
 
 
@@ -92,50 +96,56 @@ def foreground() -> tuple[bytes, int, int]:
     require(guard is not None, "unavailable")
     require(guard is False, "locked")
     displays = device.adb("shell", "dumpsys", "window", "displays", timeout=3)
-    raw = single(rb"^[ \t]*mCurrentFocus=([^\r\n]+)", displays).strip()
-    size = single(rb"\bcur=(\d+x\d+)\b", displays)
+    raw = single(rb"^[ \t]*mCurrentFocus=([^\r\n]+)", displays, "focus").strip()
+    size = single(rb"\bcur=(\d+x\d+)\b", displays, "display_size")
     require(size in (b"1200x2670", b"2670x1200"), "unsupported")
     width, height = map(int, size.split(b"x"))
     return raw, width, height
 
 
 def main_window(body: bytes, app: str, activity: str) -> tuple[int, bytes]:
-    task = single(rb"^[ \t]*mDisplayId=0 taskId=([1-9]\d{0,8})\b", body)
-    require(body.count(b"taskId=") == 1)
-    record = single(rb"^[ \t]*mActivityRecord=([^\r\n]+)", body)
+    task = single(rb"^[ \t]*mDisplayId=0 taskId=([1-9]\d{0,8})\b", body, "task")
+    require(body.count(b"taskId=") == 1, check="task")
+    record = single(rb"^[ \t]*mActivityRecord=([^\r\n]+)", body, "activity")
     owner = re.fullmatch(
         rb"ActivityRecord\{([a-fA-F0-9]+) u0 ([\w.]+/[\w.$]+) t(\d+)\}", record
     )
-    if (
-        not owner
-        or owner[3] != task
-        or device.component_name(owner[2].decode("ascii")) != (app, activity)
-    ):
-        raise Blocked("obstructed")
+    if not owner:
+        raise Blocked("obstructed", "activity_format")
+    require(owner[3] == task, check="activity_task")
+    require(
+        device.component_name(owner[2].decode("ascii")) == (app, activity),
+        check="activity_identity",
+    )
     require(
         body.count(b"mObscured=") == 1
         and re.search(
             rb"(?m)^[ \t]*mViewVisibility=0x0 mHaveFrame=true mObscured=false[ \t]*\r?$",
             body,
         )
-        is not None
+        is not None,
+        check="app_obscured" if b"mObscured=true" in body else "app_visibility",
     )
     params = body.partition(b"paramsForRotation:")[0]
+    kind = single(rb"^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params, "app_layout")
     require(
-        single(rb"^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params) == b"BASE_APPLICATION"
+        kind == b"BASE_APPLICATION",
+        check="app_secondary" if kind == b"APPLICATION" else "app_type",
     )
-    flags = single(rb"^[ \t]*fl=([^\r\n]+)", params)
+    flags = single(rb"^[ \t]*fl=([^\r\n]+)", params, "app_flags")
     require(not re.search(rb"\bSECURE\b", flags), "sensitive")
     require(
         not re.search(
             rb"\b(?:NOT_TOUCHABLE|NOT_FOCUSABLE|NOT_TOUCH_MODAL|WATCH_OUTSIDE_TOUCH|SHOW_WHEN_LOCKED)\b",
             flags,
-        )
+        ),
+        check="app_lock_flag" if b"SHOW_WHEN_LOCKED" in flags else "app_input",
     )
     require(
         not re.search(
             rb"(?m)^[ \t]*(?:mParentWindow|mTouchableInsets|touchable region)=", body
-        )
+        ),
+        check="app_insets",
     )
     return int(task), owner[1]
 
@@ -144,7 +154,7 @@ def window() -> Window:
     identity, width, height = foreground()
     focus = re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 ([\w.]+/[\w.$]+)\}", identity)
     if not focus:
-        raise Blocked("obstructed")
+        raise Blocked("obstructed", "focus")
     app, activity = device.component_name(focus[1].decode("ascii"))
     require(
         len(app) <= 160
@@ -155,9 +165,9 @@ def window() -> Window:
     )
     require(len(activity) <= 255 and not PRIVATE.search(activity), "sensitive")
     dump = device.adb("shell", "dumpsys", "window", "windows", timeout=3)
-    require(len(dump) <= 4_000_000)
+    require(len(dump) <= 4_000_000, check="window_list")
     sections = re.split(rb"(?m)^[ \t]*Window #", dump)[1:]
-    require(0 < len(sections) <= 300)
+    require(0 < len(sections) <= 300, check="window_list")
     # Neither a display edge nor a system control belongs to the game.
     left, top, right, bottom = 24, 24, width - 24, height - 24
     main = None
@@ -165,43 +175,72 @@ def window() -> Window:
     for index, section in enumerate(sections):
         header, _, body = section.partition(b"\n")
         prefix = str(index).encode() + b" "
-        require(header.startswith(prefix) and header.rstrip().endswith(b"}:"))
+        require(
+            header.startswith(prefix) and header.rstrip().endswith(b"}:"),
+            check="window_header",
+        )
         name = header[len(prefix) :].rstrip()[:-1]
-        on_screen = single(rb"^[ \t]*isOnScreen=([^\r\n]+)", body)
-        visible = single(rb"^[ \t]*isVisible=([^\r\n]+)", body)
+        on_screen = single(rb"^[ \t]*isOnScreen=([^\r\n]+)", body, "window_visibility")
+        visible = single(rb"^[ \t]*isVisible=([^\r\n]+)", body, "window_visibility")
         if on_screen == visible == b"false" and name != identity:
             continue
-        require(on_screen == visible == b"true")
-        require(single(rb"^[ \t]*mHasSurface=(\w+)\b", body) == b"true")
-        require(single(rb"^[ \t]*mDisplayId=(\d+)\b", body) == b"0")
+        require(on_screen == visible == b"true", check="window_transition")
+        require(
+            single(rb"^[ \t]*mHasSurface=(\w+)\b", body, "window_surface") == b"true",
+            check="window_surface",
+        )
+        require(
+            single(rb"^[ \t]*mDisplayId=(\d+)\b", body, "window_display") == b"0",
+            check="window_display",
+        )
         owners = device.WINDOW_OWNER.findall(body)
         frames = device.WINDOW_FRAME.findall(body)
-        require(len(owners) == len(frames) == 1)
+        require(len(owners) == 1, check="window_owner")
+        require(len(frames) == 1, check="window_frame")
         uid, package = owners[0]
         x1, y1, x2, y2 = map(int, frames[0])
         if name == identity:
             require(
                 main is None
                 and package == app.encode()
-                and bool(re.fullmatch(rb"1[0-9]{4}", uid))
+                and bool(re.fullmatch(rb"1[0-9]{4}", uid)),
+                check="app_owner",
             )
-            require((x1, y1, x2, y2) == (0, 0, width, height))
+            require(
+                (x1, y1, x2, y2) == (0, 0, width, height),
+                check="app_edge"
+                if 0 <= x1 <= 220
+                and 0 <= y1 <= 180
+                and width - 220 <= x2 <= width
+                and height - 220 <= y2 <= height
+                else "app_bounds",
+            )
             task, record = main_window(body, app, activity)
             main = int(uid), task, record
             continue
         if re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 Taskbar\}", name):
-            require(not taskbar)
+            require(not taskbar, check="taskbar")
             device.check_taskbar(body, (x1, y1, x2, y2), (width, height))
             device.verify_taskbar_owner(package, uid)
             bottom = min(bottom, y1)
             taskbar = True
             continue
-        require(package in (b"android", b"com.android.systemui") and int(uid) < 100000)
+        misplaced = "layer_above" if main is None else "layer_below"
+        require(
+            package in (b"android", b"com.android.systemui") and int(uid) < 100000,
+            check=misplaced,
+        )
         if device.screen_decoration(name, package, body):
             continue
         params = body.partition(b"paramsForRotation:")[0]
-        kind = single(rb"^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params)
-        require(0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height)
+        kind = single(
+            rb"^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params, "system_layout"
+        )
+        bar = kind in (b"STATUS_BAR", b"NAVIGATION_BAR")
+        require(
+            0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height,
+            check="system_bar_bounds" if bar else "system_bounds",
+        )
         if kind == b"STATUS_BAR" and y2 <= 180:
             top = max(top, y2)
         elif kind == b"NAVIGATION_BAR" and y1 >= height - 220:
@@ -211,9 +250,9 @@ def window() -> Window:
         elif kind == b"NAVIGATION_BAR" and x1 >= width - 220:
             right = min(right, x1)
         else:
-            raise Blocked("obstructed")
+            raise Blocked("obstructed", "system_bar" if bar else misplaced)
     if main is None:
-        raise Blocked("obstructed")
+        raise Blocked("obstructed", "app_missing")
     return Window(
         app,
         activity,
@@ -298,12 +337,14 @@ def run(
             first = proc.stdout.read(1)
             if first == b"N":
                 raise Blocked("not_game")
-            require(first in (b"0", b"1", b"2", b"3"), "unavailable")
+            require(
+                first in (b"0", b"1", b"2", b"3"), "unavailable", check="handset_start"
+            )
             rotation = int(first)
-            require((rotation % 2 == 0) == (target.width == 1200))
+            require((rotation % 2 == 0) == (target.width == 1200), check="rotation")
             if frame:
                 require(rotation == frame.rotation)
-            require(window() == target)
+            require(window() == target, check="changed")
             if frame:
                 require(
                     time.monotonic() < frame.until
@@ -322,7 +363,7 @@ def run(
             output, _ = proc.communicate(
                 input=release, timeout=device.display_timeout(5)
             )
-            require(proc.returncode == 0, "unavailable")
+            require(proc.returncode == 0, "unavailable", check="handset_finish")
             return rotation, output
         finally:
             if proc.poll() is None:
@@ -394,11 +435,11 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     if _frame and (_frame.window != target or _frame.rotation != rotation):
         forget()
     if action != "game-screen":
-        require(data == b"K", "unavailable")
+        require(data == b"K", "unavailable", check="handset_finish")
     if action not in ("game-status", "game-screen"):
         return {"ok": True}
 
-    require(window() == target)
+    require(window() == target, check="changed")
     width, height = target.width // 2, target.height // 2
     result: dict[str, Any] = {"package": target.app, "width": width, "height": height}
     if action == "game-status":
@@ -419,16 +460,84 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     return {**result, "frame": ref, "png": base64.b64encode(data).decode("ascii")}
 
 
+# An allowlist on each side prevents names, focus strings, exception details,
+# window text and package identifiers from reaching diagnostic output.
+CHECKS = frozenset(
+    [
+        "ready",
+        "asleep",
+        "locked",
+        "unavailable",
+        "unsupported",
+        "not_game",
+        "sensitive",
+        "obstructed",
+        "focus",
+        "display_size",
+        "task",
+        "activity",
+        "activity_format",
+        "activity_task",
+        "activity_identity",
+        "app_obscured",
+        "app_visibility",
+        "app_layout",
+        "app_type",
+        "app_secondary",
+        "app_flags",
+        "app_input",
+        "app_lock_flag",
+        "app_insets",
+        "app_owner",
+        "system_bar_bounds",
+        "app_edge",
+        "app_bounds",
+        "app_missing",
+        "window_list",
+        "window_header",
+        "window_visibility",
+        "window_transition",
+        "window_surface",
+        "window_display",
+        "window_owner",
+        "window_frame",
+        "taskbar",
+        "decoration",
+        "layer_above",
+        "layer_below",
+        "system_layout",
+        "system_bounds",
+        "system_bar",
+        "rotation",
+        "changed",
+        "handset_start",
+        "handset_finish",
+    ]
+)
+
+
 def dispatch(request: list[Any]) -> dict[str, Any]:
     action, *args = request
+    diagnostic = request == ["game-diagnose"]
     state = "unavailable"
+    check = ""
     budget = device._display_deadline.set(time.monotonic() + 28)
     try:
+        if diagnostic:
+            # Run exactly the same identity checks as status. No UI, pixels,
+            # activity signals or input. Do not expose even a verified package.
+            operation("game-status", [])
+            return {"check": "ready"}
         return operation(action, args)
     except Blocked as exc:
         state = str(exc)
+        check = exc.check
+    except device.Refused as exc:
+        if str(exc).startswith("window_taskbar_"):
+            check = "taskbar"
+        elif str(exc).startswith("window_decoration"):
+            check = "decoration"
     except (
-        device.Refused,
         OSError,
         subprocess.TimeoutExpired,
         ValueError,
@@ -437,6 +546,9 @@ def dispatch(request: list[Any]) -> dict[str, Any]:
     finally:
         device._display_deadline.reset(budget)
     forget()
+    if diagnostic:
+        code = check or state
+        return {"check": code if code in CHECKS else "unavailable"}
     if request == ["game-status"]:
         return {"state": state}
     raise device.Refused(

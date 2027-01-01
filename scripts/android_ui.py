@@ -33,6 +33,58 @@ GAME_STATES = frozenset(
     )
 )
 GAME_SIZES = frozenset(((600, 1335), (1335, 600)))
+GAME_CHECKS = frozenset(
+    [
+        "ready",
+        "asleep",
+        "locked",
+        "unavailable",
+        "unsupported",
+        "not_game",
+        "sensitive",
+        "obstructed",
+        "focus",
+        "display_size",
+        "task",
+        "activity",
+        "activity_format",
+        "activity_task",
+        "activity_identity",
+        "app_obscured",
+        "app_visibility",
+        "app_layout",
+        "app_type",
+        "app_secondary",
+        "app_flags",
+        "app_input",
+        "app_lock_flag",
+        "app_insets",
+        "app_owner",
+        "system_bar_bounds",
+        "app_edge",
+        "app_bounds",
+        "app_missing",
+        "window_list",
+        "window_header",
+        "window_visibility",
+        "window_transition",
+        "window_surface",
+        "window_display",
+        "window_owner",
+        "window_frame",
+        "taskbar",
+        "decoration",
+        "layer_above",
+        "layer_below",
+        "system_layout",
+        "system_bounds",
+        "system_bar",
+        "rotation",
+        "changed",
+        "handset_start",
+        "handset_finish",
+    ]
+)
 GAME_FRAME = re.compile(r"[0-9a-f]{24}", re.ASCII)
 MAX_PNG_BYTES = 3_500_000
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -665,6 +717,15 @@ class Phone:
 
     def game_status(self) -> dict[str, Any]:
         return parse_game_status(read("game-status"))
+
+    def game_diagnose(self) -> dict[str, str]:
+        raw = read("game-diagnose")
+        if not isinstance(raw, dict) or set(raw) != {"check"}:
+            raise Failure("invalid_reply")
+        code = raw["check"]
+        if not isinstance(code, str) or code not in GAME_CHECKS:
+            raise Failure("invalid_reply")
+        return {"check": code}
 
     def game_screenshot(self, output: str) -> dict[str, Any]:
         path, filename = normalize_output(output)
