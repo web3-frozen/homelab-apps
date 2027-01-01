@@ -181,7 +181,7 @@ def check_taskbar(
     body: bytes,
     frame: tuple[int, int, int, int],
     size: tuple[int, int] = SEEKER_SIZE,
-) -> None:
+) -> Literal["left", "right", "bottom"]:
     """Android 16's system launcher can own the phone navigation bar."""
     # Only the current orientation's LayoutParams apply. Other rotations
     # include their own type and flag lines in a nested section.
@@ -192,13 +192,30 @@ def check_taskbar(
         # An application can choose the same title as the launcher.
         raise Refused("window_other_overlay")
     left, top, right, bottom = frame
-    if (left, right, bottom) != (0, *size) or not bottom - 220 <= top < bottom:
+    # Launcher3 can move the phone's three-button controls to either side
+    # in landscape. Only game windows use the rotated display dimensions.
+    edge: Literal["left", "right", "bottom"]
+    if (left, right, bottom) == (0, *size) and bottom - 220 <= top < bottom:
+        edge = "bottom"
+    elif size == SEEKER_SIZE[::-1] and (top, bottom) == (0, size[1]):
+        if left == 0 and 0 < right <= 220:
+            edge = "left"
+        elif right == size[0] and right - 220 <= left < right:
+            edge = "right"
+        else:
+            raise Refused("window_taskbar_bounds")
+    else:
         raise Refused("window_taskbar_bounds")
     if len(flags) != 1 or not re.search(rb"\bNOT_FOCUSABLE\b", flags[0]):
         raise Refused("window_taskbar_flags")
+    check_bar_region(body, frame)
+    return edge
 
+
+def check_bar_region(body: bytes, frame: tuple[int, int, int, int]) -> None:
     # WindowState.dump emits a region only for custom or pending insets.
-    # A custom touch region must be contained in the excluded bottom strip.
+    # A custom touch region must be contained in the excluded bar strip.
+    left, top, right, bottom = frame
     insets = re.findall(rb"(?m)^[ \t]*mTouchableInsets=([^\r\n]+)", body)
     regions = re.findall(rb"(?m)^[ \t]*touchable region=([^\r\n]+)", body)
     if insets or regions:
@@ -227,6 +244,13 @@ def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
         raise Refused("window_other_overlay") from None
     if package != launcher.encode() or int(uid) >= 100000:
         raise Refused("window_other_overlay")
+    verify_system_uid(launcher, uid)
+
+
+def verify_system_uid(system_package: str, uid: bytes) -> None:
+    # Only the resolved home component or an internal system package literal.
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9._]*", system_package):
+        raise Refused("window_other_overlay")
     packages = adb(
         "shell",
         "cmd",
@@ -237,10 +261,13 @@ def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
         "0",
         "-s",
         "-U",
-        launcher,
+        system_package,
         timeout=3,
     )
-    if b"package:" + package + b" uid:" + uid not in packages.splitlines():
+    if (
+        b"package:" + system_package.encode() + b" uid:" + uid
+        not in packages.splitlines()
+    ):
         raise Refused("window_other_overlay")
 
 

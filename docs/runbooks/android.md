@@ -140,9 +140,25 @@ means the identity checks passed, and the separate screen checks still apply.
   the focused window. Neither identifies it or indicates that it is safe.
 - `system_*`, `taskbar` and `decoration` indicate an unverified system surface.
   `handset_start` or `handset_finish` indicates an incomplete helper exchange.
+- `transition_*` and `detached_*` indicate conflicting visibility signals
+  for another layer. `bar_*` indicates a failed check on a possible
+  system bar. No layer name is returned.
 
 The diagnostic never grants permission to bypass a refusal. On a lock,
 private mode or a sensitive screen, stop without issuing any input.
+
+In [immersive mode](https://developer.android.com/develop/ui/views/layout/immersive)
+Android can keep the system bar's surface on screen while the app requests
+hidden insets. Android 16's [WindowState](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-16.0.0_r1/services/core/java/com/android/server/wm/WindowState.java)
+checks the inset provider in `isVisible()` but uses separate criteria for
+`isOnScreen()`. Only a verified SystemUI status or navigation bar or the
+verified system launcher's Taskbar can use this exception. The bar must
+be a non-focusable edge strip above the app, with matching owner, type,
+frame and touch region. The whole strip remains excluded, even when hidden.
+In landscape this includes the launcher's left or right three-button
+navigation strip. Portrait Taskbars still have to occupy the bottom edge.
+A bar reappearing invalidates the frame. The game itself must still pass
+both visibility checks. Unknown or partially hidden layers block the request.
 
 To take one game-only PNG after checking status, use a private temporary directory.
 

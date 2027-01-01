@@ -467,6 +467,221 @@ def test_system_bars_and_inert_decoration_are_not_targets(device):
     assert u.released == [1, 1, 1, 2]
 
 
+def inset(
+    n=0, title="StatusBar", kind="STATUS_BAR", frame="[0,0][1200,112]", package=SYS
+):
+    raw = layer(
+        n,
+        f"Window{{aa{n} u0 {title}}}".encode(),
+        package,
+        1010,
+        kind,
+        frame,
+        flags="NOT_FOCUSABLE DRAWS_SYSTEM_BAR_BACKGROUNDS",
+    )
+    return (
+        raw.replace(b"isVisible=true", b"isVisible=false")
+        .replace(b" taskId=41", b"")
+        .replace(
+            b"    mActivityRecord=ActivityRecord{abc u0 example.game/example.game.Main t41}\n",
+            b"",
+        )
+    )
+
+
+def system_uid(usb, package=SYS, uid=1010):
+    usb.replies[
+        ("cmd", "package", "list", "packages", "--user", "0", "-s", "-U", package)
+    ] = f"package:{package} uid:{uid}\n".encode()
+
+
+def test_immersive_system_bars_are_reserved_and_bound_to_frame(device):
+    c, _g, u = device
+    system_uid(u)
+    bars = inset() + inset(1, "NavigationBar0", "NAVIGATION_BAR", "[0,2480][1200,2670]")
+    u.replies[WINDOWS] = bars + layer(2)
+    assert c.dispatch(["game-status"])["state"] == "ready"
+    assert c.dispatch(activity()) == {"ok": True}
+    for pos in [(54, 55), (345, 1240)]:
+        ref = capture(c)["frame"]
+        with pytest.raises(c.Refused):
+            c.dispatch(["game-tap", ref, *pos])
+    ref = capture(c)["frame"]
+    assert c.dispatch(["game-swipe", ref, 100, 120, 300, 450, 260]) == {"ok": True}
+    ref = capture(c)["frame"]
+    u.replies[WINDOWS] = bars.replace(b"isVisible=false", b"isVisible=true") + layer(2)
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-tap", ref, 123, 456])
+    assert u.released == [0, 4, 1, 1, 1, 3, 1]
+
+
+@pytest.mark.parametrize(
+    "bounds,edge", [("[0,0][100,1200]", 30), ("[2570,0][2670,1200]", 1300)]
+)
+def test_immersive_landscape_navigation_strip(device, bounds, edge):
+    c, _g, u = device
+    system_uid(u)
+    u.replies[FOCUS] = u.replies[FOCUS].replace(b"cur=1200x2670", b"cur=2670x1200")
+    u.first = b"1"
+    u.data = png(1335, 600)
+    u.replies[WINDOWS] = inset(0, "NavigationBar0", "NAVIGATION_BAR", bounds) + layer(
+        1, bounds="[0,0][2670,1200]"
+    )
+    ref = capture(c)["frame"]
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-swipe", ref, 200, 300, edge, 300, 180])
+    assert u.released == [1]
+
+
+@pytest.mark.parametrize("kind", ["NAVIGATION_BAR", "NAVIGATION_BAR_PANEL"])
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize(
+    "bounds,edge,rotation",
+    [
+        ("[0,0][100,1200]", 30, b"3"),
+        ("[2570,0][2670,1200]", 1300, b"1"),
+    ],
+)
+def test_three_button_landscape_taskbar_reserves_the_correct_edge(
+    device, monkeypatch, kind, hidden, bounds, edge, rotation
+):
+    c, _g, u = device
+    launcher = "example.launcher"
+    monkeypatch.setattr(c, "home_component", lambda: (launcher, launcher + ".Home"))
+    system_uid(u, launcher)
+    u.replies[FOCUS] = u.replies[FOCUS].replace(b"cur=1200x2670", b"cur=2670x1200")
+    u.first = rotation
+    u.data = png(1335, 600)
+    bar = inset(0, "Taskbar", kind, bounds, launcher)
+    if not hidden:
+        bar = bar.replace(b"isVisible=false", b"isVisible=true")
+    app = layer(1, bounds="[0,0][2670,1200]")
+    u.replies[WINDOWS] = bar + app
+    ref = capture(c)["frame"]
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-swipe", ref, edge, 125, 675, 300, 180])
+    ref = capture(c)["frame"]
+    assert c.dispatch(["game-tap", ref, 675, 300]) == {"ok": True}
+    u.replies[WINDOWS] = (
+        bar
+        + b"    mTouchableInsets=3 mGivenInsetsPending=false\n    touchable region=SkRegion((200,0,290,100))\n"
+        + app
+    )
+    assert c.dispatch(["game-diagnose"]) == {"check": "taskbar"}
+    assert u.released == [1, 1, 2]
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        "[1,0][100,1200]",
+        "[0,0][240,1200]",
+        "[0,0][100,1199]",
+        "[2570,0][2669,1200]",
+        "[2350,0][2670,1200]",
+        "[2570,2][2670,1200]",
+    ],
+)
+def test_reject_partial_or_oversized_landscape_launcher_strip(device, bounds):
+    c, _g, u = device
+    u.replies[FOCUS] = u.replies[FOCUS].replace(b"cur=1200x2670", b"cur=2670x1200")
+    u.replies[WINDOWS] = inset(
+        0, "Taskbar", "NAVIGATION_BAR", bounds, "example.launcher"
+    ) + layer(1, bounds="[0,0][2670,1200]")
+    assert c.dispatch(["game-diagnose"]) == {"check": "taskbar"}
+    assert not u.packets
+
+
+@pytest.mark.parametrize("kind", ["NAVIGATION_BAR", "NAVIGATION_BAR_PANEL"])
+def test_immersive_launcher_taskbar_requires_system_home_and_region(
+    device, monkeypatch, kind
+):
+    c, _g, u = device
+    launcher = "example.launcher"
+    monkeypatch.setattr(c, "home_component", lambda: (launcher, launcher + ".Home"))
+    system_uid(u, launcher)
+    bar = inset(0, "Taskbar", kind, "[0,2570][1200,2670]", launcher)
+    region = b"    mTouchableInsets=3 mGivenInsetsPending=false\n    touchable region=SkRegion((0,2570,1200,2670))\n"
+    u.replies[WINDOWS] = bar + region + layer(1)
+    ref = capture(c)["frame"]
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-tap", ref, 300, 1300])
+    u.replies[WINDOWS] = bar + region.replace(b",2570,", b",200,") + layer(1)
+    assert c.dispatch(["game-diagnose"]) == {"check": "taskbar"}
+    u.replies[WINDOWS] = bar + region + layer(1)
+    system_uid(u, launcher, 1011)
+    assert c.dispatch(["game-diagnose"]) == {"check": "taskbar"}
+    assert u.released == [1]
+
+
+@pytest.mark.parametrize(
+    "old,new,code",
+    [
+        (b"StatusBar", b"NotStatusBar", "transition_above"),
+        (b"u0 StatusBar", b"u10 StatusBar", "transition_above"),
+        (b"com.android.systemui", b"example.overlay", "bar_owner"),
+        (b"mOwnerUid=1010", b"mOwnerUid=1011", "bar_owner"),
+        (b"ty=STATUS_BAR", b"ty=APPLICATION_OVERLAY", "bar_layout"),
+        (b"ty=STATUS_BAR", b"ty=NAVIGATION_BAR", "bar_layout"),
+        (b"NOT_FOCUSABLE", b"NOT_FOCUSABLE_SUFFIX", "bar_flags"),
+        (
+            b"NOT_FOCUSABLE",
+            b"LAYOUT_STABLE\n  paramsForRotation:\n   fl=NOT_FOCUSABLE",
+            "bar_flags",
+        ),
+        (b"mObscured=false", b"mObscured=true", "bar_visibility"),
+        (b"mViewVisibility=0x0", b"mViewVisibility=0x8", "bar_visibility"),
+        (b"mSession=", b"taskId=41 mSession=", "bar_parent"),
+        (b"mAttrs=", b"mAnimatingExit=true\n mAttrs=", "bar_parent"),
+        (b"mAttrs=", b"mParentWindow=other\n mAttrs=", "bar_parent"),
+        (
+            b"mAttrs=",
+            b"mTouchableInsets=3 mGivenInsetsPending=true\n mAttrs=",
+            "bar_region",
+        ),
+        (b"frame=[0,0]", b"frame=[1,0]", "bar_layout"),
+        (b"frame=[0,0][1200,112]", b"frame=[0,0][1200,880]", "bar_layout"),
+        (b"isVisible=false", b"isVisible=unknown", "window_transition"),
+        (b"mHasSurface=true", b"mHasSurface=false", "window_surface"),
+    ],
+)
+def test_transition_only_trusts_checked_system_edges(device, old, new, code):
+    c, _g, u = device
+    system_uid(u)
+    assert old in inset()
+    u.replies[WINDOWS] = inset().replace(old, new) + layer(1)
+    assert c.dispatch(["game-diagnose"]) == {"check": code}
+    assert c.dispatch(["game-status"]) == {"state": "obstructed"}
+    with pytest.raises(c.Refused):
+        capture(c)
+    assert not u.packets
+
+
+def test_inset_does_not_authorize_untrusted_or_changed_layers(device):
+    c, _g, u = device
+    system_uid(u)
+    for dump, code in [
+        (inset() + inset(1) + layer(2), "bar_layout"),
+        (layer(0) + inset(1), "transition_below"),
+        (
+            inset()
+            .replace(b"isVisible=false", b"isVisible=true")
+            .replace(b"isOnScreen=true", b"isOnScreen=false")
+            + layer(1),
+            "detached_above",
+        ),
+        (
+            inset()
+            + layer(1)
+            + layer(2, b"Window{bbb u0 Unknown}", SYS, 1010, "INPUT_METHOD"),
+            "layer_below",
+        ),
+    ]:
+        u.replies[WINDOWS] = dump
+        assert c.dispatch(["game-diagnose"]) == {"check": code}
+    assert not u.packets
+
+
 @pytest.mark.parametrize("operation", [1, 2, 3, 4])
 def test_handset_ui_denial_is_final_and_discards_the_frame(device, operation):
     # VerifyPlay exercises sensitive and changing UI on the actual Java code.
