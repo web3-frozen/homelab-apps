@@ -81,7 +81,8 @@ public final class SeekerPlay extends WindowInfosListener
     private long frameUntil;
     private boolean downAttempted;
     private UiAutomation ui;
-    private int gameWindow = -1;
+    private static final int NO_APP = -1, INVALID_WINDOW = -2;
+    private int gameWindow = NO_APP;
     private int nodeCount;
     // Only the calling thread sets these fixed checkpoints. Never include a
     // window, node, exception message or any other device-supplied string.
@@ -268,38 +269,67 @@ public final class SeekerPlay extends WindowInfosListener
                     || source.getPackageSource() == PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED);
     }
 
-    // SurfaceFlinger's registration result can be empty in a fresh process.
-    // Also require a connected Android accessibility observer and synchronously
-    // check the interactive windows. Never read a different window's tree.
-    private boolean clearWindow() {
+    private int invalidWindow(String check) {
+        captureCheck = check;
+        return INVALID_WINDOW;
+    }
+
+    // An absent application is distinct from an invalid window. Inspect
+    // metadata only, without querying any application's control tree.
+    private int readWindowId() {
         captureCheck = "window_cache";
-        if (!unchanged() || !ui.clearCache()) return false;
+        if (!unchanged() || !ui.clearCache()) return INVALID_WINDOW;
         captureCheck = "observer_windows";
-        int selected = -1;
+        int selected = NO_APP;
         Rect bounds = new Rect();
         for (AccessibilityWindowInfo window : ui.getWindows()) {
-            if (window.getDisplayId() != 0) return false;
+            if (window.getDisplayId() != 0) return INVALID_WINDOW;
             window.getBoundsInScreen(bounds);
             if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                if (selected != -1 || !window.isActive() || !window.isFocused()
-                        || window.getId() < 0) return refuse("window_game");
+                if (selected != NO_APP || !window.isActive() || !window.isFocused()
+                        || window.getId() < 0) return invalidWindow("window_game");
                 if (bounds.left != 0 || bounds.top != 0 || bounds.right != width
-                        || bounds.bottom != height) return refuse("window_bounds");
+                        || bounds.bottom != height) return invalidWindow("window_bounds");
                 selected = window.getId();
             } else {
                 if (window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM
                         || window.isFocused() || window.isActive() || bounds.isEmpty()
                         || bounds.left < 0 || bounds.top < 0 || bounds.right > width
                         || bounds.bottom > height || (bounds.bottom > 180 && bounds.right > 220
-                            && bounds.top < height - 220 && bounds.left < width - 220)) return refuse("window_system");
+                            && bounds.top < height - 220 && bounds.left < width - 220)) return invalidWindow("window_system");
                 if (action != SCREEN && bounds.left <= Math.max(x, endX)
                         && bounds.top <= Math.max(y, endY) && bounds.right > Math.min(x, endX)
-                        && bounds.bottom > Math.min(y, endY)) return false;
+                        && bounds.bottom > Math.min(y, endY)) return INVALID_WINDOW;
             }
         }
-        if (selected == -1) return refuse("window_empty");
-        if (gameWindow != -1 && gameWindow != selected) return refuse("window_changed");
-        gameWindow = selected;
+        return selected;
+    }
+
+    // The test service can connect before Android publishes the app's
+    // accessibility window ID. Wait only for that initial missing ID, never
+    // on an invalid window, during a controls read or after starting input.
+    private boolean awaitInitialWindow() throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 1000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (!focused()) return refuse("window_changed");
+            if (SystemClock.elapsedRealtime() >= deadline) break;
+            int selected = readWindowId();
+            if (selected == INVALID_WINDOW || !unchanged()) return false;
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining <= 0) break;
+            if (selected >= 0) {
+                gameWindow = selected;
+                return true;
+            }
+            SystemClock.sleep(Math.min(50, remaining));
+        }
+        return refuse("window_empty");
+    }
+
+    private boolean clearWindow() {
+        int selected = readWindowId();
+        if (selected == INVALID_WINDOW) return false;
+        if (selected == NO_APP || gameWindow != selected) return refuse("window_changed");
         return unchanged();
     }
 
@@ -484,7 +514,7 @@ public final class SeekerPlay extends WindowInfosListener
                     AccessibilityServiceInfo info = ui.getServiceInfo();
                     if (info == null || (info.flags & AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0
                             || (info.eventTypes & GameObserver.CHANGES) != GameObserver.CHANGES
-                            || !clearWindow()) return;
+                            || !awaitInitialWindow()) return;
                     ui.setOnAccessibilityEventListener(this);
                     if (action == SCREEN) {
                         byte[] controls = currentControls();

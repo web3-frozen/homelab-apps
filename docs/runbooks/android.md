@@ -186,6 +186,12 @@ another capture route.
 - `input_*` concerns Android's input geometry or its availability.
 - `observer_*` and `window_*` concern the temporary UI observer and its
   view of the active windows. A change during capture invalidates the image.
+  At startup Android may still be registering the game's accessibility
+  window. The helper allows one second for the first application window ID,
+  checking focus and refreshing only window metadata. `window_empty` means
+  no verified ID was available within that budget. An unexpected layer,
+  a lock or a later window loss stops the operation without waiting again.
+  No touch or screenshot is retried.
 - `controls_*` means the game controls could not be verified or changed.
   Stop on `controls_policy` as the screen may contain sensitive content.
 - `snapshot_*` concerns the task image, its identity, or encoding. Stop on

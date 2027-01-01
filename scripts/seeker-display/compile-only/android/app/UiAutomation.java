@@ -16,6 +16,8 @@ public final class UiAutomation {
     public static AccessibilityNodeInfo root;
     public static boolean connected, rejectFlags, cache;
     public static boolean timeout;
+    public static int queries, rootReads, clears;
+    public static Runnable onQuery;
     private final IUiAutomationConnection connection;
     public static void reset(boolean landscape) {
         assert !connected && listener == null;
@@ -29,6 +31,8 @@ public final class UiAutomation {
         rejectFlags = false;
         timeout = false;
         cache = true;
+        queries = rootReads = clears = 0;
+        onQuery = () -> {};
     }
     public UiAutomation(Looper l, IUiAutomationConnection c) {
         assert l != null && c != null;
@@ -46,12 +50,18 @@ public final class UiAutomation {
         connected = false;
         listener = null;
     }
-    public boolean clearCache() { assert connected; return cache; }
+    public boolean clearCache() { assert connected; clears++; return cache; }
     public void setOnAccessibilityEventListener(OnAccessibilityEventListener l) { listener = l; }
     public AccessibilityServiceInfo getServiceInfo() { assert connected; return service; }
-    public List<AccessibilityWindowInfo> getWindows() { assert connected; return windows; }
+    public List<AccessibilityWindowInfo> getWindows() {
+        assert connected && clears > queries;
+        queries++;
+        onQuery.run();
+        return windows;
+    }
     public AccessibilityNodeInfo getRootInActiveWindow() {
         assert connected && listener != null;
+        rootReads++;
         return root;
     }
 }
