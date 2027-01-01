@@ -153,21 +153,47 @@ def physical_home(window: str) -> bool:
     )
 
 
+def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
+    """Recognize only SystemUI's inert display cutout / rounded corner layers."""
+    # Android 16 ScreenDecorations.getWindowLayoutBaseParams uses a navigation
+    # bar panel even for the hardware-composited layer. Never allow the panel
+    # type alone, a title prefix, or flags found in another field.
+    if package != b"com.android.systemui" or not re.fullmatch(
+        rb"Window\{[a-fA-F0-9]+ u0 ScreenDecor(?:HwcOverlay|Overlay(?:Bottom|Left|Right)?)\}",
+        name,
+    ):
+        return False
+    types = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", body)
+    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", body)
+    private = re.findall(rb"(?m)^[ \t]*pfl=([^\r\n]+)", body)
+    if types not in ([b"NAVIGATION_BAR_PANEL"], [b"DISPLAY_OVERLAY"]):
+        raise Refused("window_decoration")
+    if len(flags) != 1 or not {b"NOT_FOCUSABLE", b"NOT_TOUCHABLE"}.issubset(
+        re.findall(rb"\w+", flags[0])
+    ):
+        raise Refused("window_decoration_input")
+    if len(private) != 1 or not re.search(rb"\bTRUSTED_OVERLAY\b", private[0]):
+        raise Refused("window_decoration_trust")
+    if not re.search(rb"\bIS_ROUNDED_CORNERS_OVERLAY\b", private[0]):
+        raise Refused("window_decoration_shape")
+    return True
+
+
 def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
     """Check WindowManager's visible surfaces, not just the focused activity."""
     dump = adb("shell", "dumpsys", "window", "windows", timeout=3)
     if len(dump) > 4_000_000:
-        raise Refused(OFF_SCREEN)
+        raise Refused("window_list")
     sections = re.split(rb"(?m)^[ \t]*Window #", dump)[1:]
     if not sections or len(sections) > 300:
-        raise Refused(OFF_SCREEN)
+        raise Refused("window_list")
     found = False
     top_edge, bottom_edge = 0, SEEKER_SIZE[1]
     for index, section in enumerate(sections):
         header, _, body = section.partition(b"\n")
         prefix = str(index).encode() + b" "
         if not header.startswith(prefix) or not header.rstrip().endswith(b"}:"):
-            raise Refused(OFF_SCREEN)
+            raise Refused("window_header")
         name = header[len(prefix) :].rstrip()[:-1]
         on_screen = re.findall(rb"(?m)^[ \t]*isOnScreen=([^\r\n]+)", body)
         visible = re.findall(rb"(?m)^[ \t]*isVisible=([^\r\n]+)", body)
@@ -180,27 +206,28 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
             rb"(?m)^[ \t]*Frames: [^\r\n]*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]",
             body,
         )
-        if (
-            len(owners) != 1
-            or len(frames) != 1
-            or re.findall(rb"(?m)^[ \t]*mDisplayId=(\d+)\b", body) != [b"0"]
-            or on_screen != [b"true"]
-            or visible != [b"true"]
-            or not re.search(rb"(?m)^[ \t]*mHasSurface=true\b", body)
-        ):
-            raise Refused(OFF_SCREEN)
+        if len(owners) != 1:
+            raise Refused("window_owner")
+        if len(frames) != 1:
+            raise Refused("window_frame")
+        if re.findall(rb"(?m)^[ \t]*mDisplayId=(\d+)\b", body) != [b"0"]:
+            raise Refused("window_display")
+        if on_screen != [b"true"] or visible != [b"true"]:
+            raise Refused("window_visibility")
+        if not re.search(rb"(?m)^[ \t]*mHasSurface=true\b", body):
+            raise Refused("window_surface")
         uid, package = owners[0]
         left, top, right, bottom = map(int, frames[0])
         if name == focus:
+            if found or name.split(b" ", 2)[-1].partition(b"/")[0] != package:
+                raise Refused("window_identity")
             if (
-                found
-                or name.split(b" ", 2)[-1].partition(b"/")[0] != package
-                or left != 0
+                left != 0
                 or right != SEEKER_SIZE[0]
                 or not 0 <= top <= 180
                 or not 2450 <= bottom <= SEEKER_SIZE[1]
             ):
-                raise Refused(OFF_SCREEN)
+                raise Refused("window_bounds")
             found = True
         elif found and b"ty=WALLPAPER" in body and b"NOT_TOUCHABLE" in body:
             # WindowManager reports windows top-to-bottom. Wallpaper can be
@@ -214,23 +241,25 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
                 and 2450 <= top < bottom <= SEEKER_SIZE[1]
             ):
                 bottom_edge = min(bottom_edge, top)
-            elif (
-                re.search(rb"\bty=DISPLAY_OVERLAY\b", body)
-                and b"NOT_TOUCHABLE" in body
-                and re.fullmatch(
-                    rb"Window\{[a-fA-F0-9]+ u0 ScreenDecorOverlay\w*\}", name
-                )
-            ):
+            elif screen_decoration(name, package, body):
                 continue
+            elif re.search(rb"\bty=(?:STATUS_BAR|NAVIGATION_BAR)\b", body):
+                raise Refused("window_system_bar")
+            elif re.search(rb"\bty=NOTIFICATION_SHADE\b", body):
+                raise Refused("window_shade")
+            elif re.search(rb"\bty=NAVIGATION_BAR_PANEL\b", body):
+                raise Refused("window_panel")
             else:
-                raise Refused(OFF_SCREEN)
+                raise Refused("window_system_overlay")
             continue
         else:
-            raise Refused(OFF_SCREEN)
+            raise Refused("window_other_overlay")
         top_edge = max(top_edge, top)
         bottom_edge = min(bottom_edge, bottom)
-    if not found or any(not top_edge <= y < bottom_edge for y in touch[1:4:2]):
-        raise Refused(OFF_SCREEN)
+    if not found:
+        raise Refused("window_identity")
+    if any(not top_edge <= y < bottom_edge for y in touch[1:4:2]):
+        raise Refused("window_system_bar")
 
 
 # Retain the native window token only in memory to catch activity replacement
@@ -618,7 +647,7 @@ def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
     controls: list[dict[str, str]] = []
     for node in tree.iter("node"):
         if node.get("package") != YUU:
-            raise Refused(OFF_SCREEN)
+            raise Refused("window_mixed_ui")
         text, desc, rid = (
             node.get(field, "") for field in ("text", "content-desc", "resource-id")
         )

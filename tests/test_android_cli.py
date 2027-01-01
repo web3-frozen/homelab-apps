@@ -332,6 +332,8 @@ def test_close_description_is_not_loaded_content(phone, capsys, monkeypatch):
             "private_screen",
         ),
         ("ui", bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
+        ("ui", bridge.ToolError("window_decoration"), "window_decoration"),
+        ("ui", bridge.ToolError("window_hidden_private_value"), "bridge_unavailable"),
         (
             "ui",
             bridge.ToolError(

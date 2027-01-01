@@ -71,6 +71,14 @@ to the native display. It can launch yuu and its Play listing from Home.
 Finishing a private session requires a fresh confirmation and a verified
 return to the phone's configured launcher.
 
+If `health` reports yuu in front but `snapshot` returns a `window_*`
+error, input remains blocked. Close any visible shade, floating window or
+dialog on the handset and retry the read-only snapshot. A persistent error
+identifies the failed check without printing window names, app content or a
+screen capture. The Android 16 SystemUI corner and cutout layers must have
+their exact system titles, trusted rounded-corner flags and both non-focusable
+and non-touchable flags. Other panels stay blocked.
+
 Keep the device dedicated and do not switch apps during a session. The
 viewer checks the foreground window, its bounds, obstructions and its
 identity around each frame. Touches include the displayed window reference.
