@@ -232,10 +232,23 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         never.noEffects();
 
         VerifyPlay slow = new VerifyPlay(false);
-        UiAutomation.onQuery = () -> SystemClock.elapsed += 1000;
-        slow.check(1, "0!window_empty");
-        assert UiAutomation.queries == 1 && UiAutomation.rootReads == 0;
-        slow.noEffects();
+        UiAutomation.onQuery = () -> {
+            if (UiAutomation.queries == 1) SystemClock.elapsed += 1100;
+        };
+        slow.check(1, "0PNG");
+        assert slow.captures == 1 && UiAutomation.rootReads == 2;
+
+        for (boolean lock : new boolean[]{true, false}) {
+            VerifyPlay finalQuery = new VerifyPlay(false);
+            UiAutomation.windows.clear();
+            UiAutomation.onQuery = () -> {
+                SystemClock.elapsed += 1100;
+                finalQuery.locked = lock;
+            };
+            finalQuery.check(1, lock ? "0!window_changed" : "0!window_empty");
+            assert UiAutomation.queries == 1 && UiAutomation.rootReads == 0;
+            finalQuery.noEffects();
+        }
 
         VerifyPlay shifted = new VerifyPlay(false);
         UiAutomation.windows.clear();

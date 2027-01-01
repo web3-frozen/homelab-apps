@@ -187,9 +187,10 @@ another capture route.
 - `observer_*` and `window_*` concern the temporary UI observer and its
   view of the active windows. A change during capture invalidates the image.
   At startup Android may still be registering the game's accessibility
-  window. The helper allows one second for the first application window ID,
-  checking focus and refreshing only window metadata. `window_empty` means
-  no verified ID was available within that budget. An unexpected layer,
+  window. For one second the helper can refresh window metadata if the
+  first application window ID is absent. Android can take longer to answer
+  an individual query. The helper checks focus again after each response.
+  `window_empty` means no verified ID arrived. An unexpected layer,
   a lock or a later window loss stops the operation without waiting again.
   No touch or screenshot is retried.
 - `controls_*` means the game controls could not be verified or changed.

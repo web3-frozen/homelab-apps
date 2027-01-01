@@ -306,23 +306,27 @@ public final class SeekerPlay extends WindowInfosListener
     }
 
     // The test service can connect before Android publishes the app's
-    // accessibility window ID. Wait only for that initial missing ID, never
-    // on an invalid window, during a controls read or after starting input.
+    // accessibility window ID. The deadline bounds starting further reads
+    // after an absent ID. A synchronous Binder call can itself take longer.
+    // Revalidate its result, never wait on an invalid or previously bound ID.
     private boolean awaitInitialWindow() throws Exception {
+        if (!focused()) return refuse("window_changed");
         long deadline = SystemClock.elapsedRealtime() + 1000;
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (!focused()) return refuse("window_changed");
-            if (SystemClock.elapsedRealtime() >= deadline) break;
+        do {
             int selected = readWindowId();
-            if (selected == INVALID_WINDOW || !unchanged()) return false;
-            long remaining = deadline - SystemClock.elapsedRealtime();
-            if (remaining <= 0) break;
+            if (selected == INVALID_WINDOW) return false;
+            if (!focused()) return refuse("window_changed");
+            if (!unchanged()) return false;
             if (selected >= 0) {
                 gameWindow = selected;
                 return true;
             }
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining <= 0) break;
             SystemClock.sleep(Math.min(50, remaining));
-        }
+            if (!focused()) return refuse("window_changed");
+            if (!unchanged()) return false;
+        } while (SystemClock.elapsedRealtime() < deadline);
         return refuse("window_empty");
     }
 
