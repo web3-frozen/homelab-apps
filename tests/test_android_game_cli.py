@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("mcp")
 import android_cli as cli
 import android_mcp as bridge
+import android_ui
 
 PACKAGE = "com.example.game"
 FRAME = "0123456789abcdef01234567"
@@ -103,6 +104,45 @@ def run(capsys, *args, success=True):
     assert (code == 0) is success
     assert result["ok"] is success
     return result
+
+
+def test_diagnose_returns_a_code_only_and_rejects_app_override(
+    phone, capsys, monkeypatch
+):
+    state, send = phone
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[1] / "workloads/android")
+    )
+    import seeker_play
+
+    assert android_ui.GAME_CHECKS == seeker_play.CHECKS
+    for check in android_ui.GAME_CHECKS:
+        state["game-diagnose"] = {"check": check}
+        assert run(capsys, "game", "diagnose") == {"ok": True, "check": check}
+    assert send.call_args_list == [call("game-diagnose")] * len(android_ui.GAME_CHECKS)
+    send.reset_mock()
+    run(capsys, "--app", PACKAGE, "game", "diagnose", success=False)
+    run(capsys, "game", "diagnose", "game-screen", success=False)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        None,
+        READY,
+        {"check": []},
+        {"check": PACKAGE},
+        {"check": "ready", "package": PACKAGE},
+    ],
+)
+def test_diagnose_rejects_unexpected_data(phone, capsys, reply):
+    state, _send = phone
+    state["game-diagnose"] = reply
+    assert run(capsys, "game", "diagnose", success=False) == {
+        "ok": False,
+        "error": "invalid_reply",
+    }
 
 
 @pytest.mark.parametrize("width,height", [(600, 1335), (1335, 600)])

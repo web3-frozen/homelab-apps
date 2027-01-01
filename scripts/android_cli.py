@@ -244,6 +244,13 @@ def game_status(phone: Phone) -> Any:
     return phone.game_status()
 
 
+@game.command("diagnose")
+@click.pass_obj
+def game_diagnose(phone: Phone) -> Any:
+    """Report one failed status check without returning the app or screen."""
+    return phone.game_diagnose()
+
+
 @game.command("screenshot")
 @click.option("--output", required=True, help="New file path for the PNG frame.")
 @click.pass_obj

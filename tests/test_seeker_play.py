@@ -8,6 +8,7 @@ import subprocess
 import time
 import zlib
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -197,6 +198,76 @@ def capture(control):
     return control.dispatch(["game-screen", GAME])
 
 
+def test_diagnostics_only_run_status_and_discard_previous_frame(device):
+    c, g, u = device
+    ref = capture(c)["frame"]
+    u.packets.clear()
+    u.released.clear()
+    assert c.dispatch(["game-diagnose"]) == {"check": "ready"}
+    assert [p[0] for p in u.packets] == [0] and u.released == [0]
+    assert g._frame is None
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-tap", ref, 100, 100])
+    assert u.released == [0]
+
+
+@pytest.mark.parametrize(
+    "old,new,check",
+    [
+        (b"mHasSurface=true", b"mHasSurface=false", "window_surface"),
+        (b"isVisible=true", b"isVisible=false", "window_transition"),
+        (b"mDisplayId=0", b"mDisplayId=1", "window_display"),
+        (b"mOwnerUid=10600", b"mOwnerUid=999", "app_owner"),
+        (b"frame=[0,0]", b"frame=[0,100]", "app_edge"),
+        (b"frame=[0,0]", b"frame=[0,900]", "app_bounds"),
+        (b"BASE_APPLICATION", b"APPLICATION", "app_secondary"),
+        (b"BASE_APPLICATION", b"APPLICATION_OVERLAY", "app_type"),
+        (b"mObscured=false", b"mObscured=true", "app_obscured"),
+        (b"mHaveFrame=true", b"mHaveFrame=false", "app_visibility"),
+        (b"FULLSCREEN", b"SECURE", "sensitive"),
+        (b"FULLSCREEN", b"NOT_TOUCHABLE", "app_input"),
+        (b"FULLSCREEN", b"SHOW_WHEN_LOCKED", "app_lock_flag"),
+        (b"taskId=41", b"taskId=45", "activity_task"),
+        (b"example.game.Main t41", b"example.game.Private t41", "activity_identity"),
+        (b"example.game.Main t41", b"bad label t41", "activity_format"),
+    ],
+)
+def test_diagnose_refusals_do_not_return_details_or_contact_helper(
+    device, old, new, check
+):
+    c, g, u = device
+    u.replies[WINDOWS] = layer(0).replace(old, new)
+    assert c.dispatch(["game-diagnose"]) == {"check": check}
+    assert check in g.CHECKS
+    assert not u.packets and not u.released
+
+
+def test_diagnostics_enforce_private_mode_and_no_arguments(device):
+    c, _g, u = device
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-diagnose", "game-screen"])
+    (c.STATE / "private").touch()
+    with pytest.raises(c.Refused, match="Private mode"):
+        c.dispatch(["game-diagnose"])
+    assert not u.calls and not u.packets
+
+
+def test_diagnostics_reject_lock_before_focus_and_hide_arbitrary_errors(
+    device, monkeypatch
+):
+    c, g, u = device
+    u.replies[("dumpsys", "window", "policy")] = POLICY.replace(b"false", b"true")
+    assert c.dispatch(["game-diagnose"]) == {"check": "locked"}
+    assert FOCUS not in u.calls and not u.packets
+    for exc in (
+        c.Refused("private contents"),
+        g.Blocked("private"),
+        g.Blocked("obstructed", GAME),
+    ):
+        monkeypatch.setattr(g, "operation", Mock(side_effect=exc))
+        assert c.dispatch(["game-diagnose"]) == {"check": "unavailable"}
+
+
 def test_lookup_installed_game_only_returns_metadata(device):
     c, g, u = device
     assert c.dispatch(["game-status"]) == {
@@ -333,7 +404,34 @@ def test_unknown_layers_never_allowed(device, kind, behind):
     extra = layer(int(behind), b"Window{bab u0 Others}", SYS, 1010, kind)
     u.replies[WINDOWS] = layer(0) + extra if behind else extra + layer(1)
     assert c.dispatch(["game-status"]) == {"state": "obstructed"}
+    assert c.dispatch(["game-diagnose"]) == {
+        "check": "layer_below" if behind else "layer_above"
+    }
     assert not u.released and UI not in u.calls
+
+
+@pytest.mark.parametrize(
+    "kind", ["APPLICATION", "NAVIGATION_BAR", "NAVIGATION_BAR_PANEL"]
+)
+def test_diagnostics_recognize_taskbar_type_and_owner_refusals(
+    device, monkeypatch, kind
+):
+    c, _g, u = device
+    launcher = Mock(return_value=("example.launcher", "example.launcher.Home"))
+    monkeypatch.setattr(c, "home_component", launcher)
+    u.replies[WINDOWS] = layer(
+        0,
+        b"Window{aaa u0 Taskbar}",
+        "example.unverified",
+        1010,
+        kind,
+        "[0,2480][1200,2670]",
+        flags="NOT_FOCUSABLE",
+    ) + layer(1)
+    assert c.dispatch(["game-status"]) == {"state": "unavailable"}
+    assert c.dispatch(["game-diagnose"]) == {"check": "taskbar"}
+    assert launcher.call_count == (0 if kind == "APPLICATION" else 2)
+    assert not u.packets and not u.released
 
 
 def test_system_bars_and_inert_decoration_are_not_targets(device):

@@ -126,6 +126,24 @@ can still be refused, for example if a password form is visible. `asleep`,
 do not include an app name. Stop on private mode or a locked device.
 Do not ask the owner to keep switching apps to diagnose an unsupported game.
 
+If status keeps returning `obstructed` or `unavailable`, run
+`cli-anything-android --json game diagnose`. It performs the same status
+checks once and returns a single `check` code. It reads no UI, starts no app,
+and discards any outstanding frame. It never includes a package, window name
+or raw Android output. `ok` means the diagnostic ran. Only `check=ready`
+means the identity checks passed, and the separate screen checks still apply.
+
+- `focus`, `changed` or `window_transition` mean the view was not stable.
+- `app_edge` and `app_bounds` mean the app did not fill the display.
+  Other `app_*` or `activity_*` results identify the failed app window check.
+- `layer_above` and `layer_below` indicate an unverified layer relative to
+  the focused window. Neither identifies it or indicates that it is safe.
+- `system_*`, `taskbar` and `decoration` indicate an unverified system surface.
+  `handset_start` or `handset_finish` indicates an incomplete helper exchange.
+
+The diagnostic never grants permission to bypass a refusal. On a lock,
+private mode or a sensitive screen, stop without issuing any input.
+
 To take one game-only PNG after checking status, use a private temporary directory.
 
 ```bash
