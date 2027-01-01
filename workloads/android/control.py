@@ -1009,7 +1009,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "c74b79b1657534f1eca4e4410562dbfd811e5dafc7f0c1145f20804eb52a4919"
+GAME_DIGEST = "2e2c900e123ac0f30350f6c7da584fc7f7821641234b3c2c30c54d5e0352f208"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
