@@ -1,81 +1,79 @@
 // Offline only. None of the stand-in services are packaged in the DEX.
 import android.app.ActivityManager;
 import android.app.ActivityTaskManager;
-import android.app.trust.ITrustManager;
 import android.content.ComponentName;
 import android.os.IBinder;
 import android.os.IPowerManager;
 import android.os.ServiceManager;
+import android.os.SystemClock;
 import android.view.IWindowManager;
-import com.android.internal.policy.IKeyguardDismissCallback;
 import homelab.android.SeekerDisplay;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.PrintStream;
 
-public final class VerifyDisplay implements IBinder, IPowerManager, IWindowManager, ITrustManager {
-    private boolean interactive = true, showing, locked, lockDuringCheck;
-    private int signals, requests, inspected;
+public final class VerifyDisplay implements IBinder, IPowerManager, IWindowManager {
+    private boolean interactive = true, showing;
+    private int signals, inspected;
     private final ActivityTaskManager.RootTaskInfo task = new ActivityTaskManager.RootTaskInfo();
+    private final ComponentName home = new ComponentName("com.yuurewards.app", ".Main");
 
     public boolean isDisplayInteractive(int id) { assert id == 0; return interactive; }
     public boolean isKeyguardLocked() { return showing; }
-    public boolean isDeviceLocked(int user, int id) { assert user == 0 && id == 0; return locked; }
     public void userActivity(int id, long time, int event, int flags) {
         assert interactive && !showing && id == 0 && time == 800 && event == 0 && flags == 0;
         signals++;
     }
-    public void dismissKeyguard(IKeyguardDismissCallback callback, CharSequence message) {
-        assert interactive && showing && !locked && callback == null && message == null;
-        requests++;
+
+    private void check(int reply, Runnable transition, String expected) throws Exception {
+        task.isRunning = true;
+        task.mode = 1;
+        task.taskId = 7;
+        task.userId = task.displayId = ActivityManager.user = 0;
+        task.topActivity = home;
+        SystemClock.elapsed = 100;
+        interactive = true;
+        showing = false;
+        int initial = signals;
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(output));
+        System.setIn(new InputStream() {
+            public int read() {
+                assert output.toString().equals("R");
+                transition.run();
+                return reply;
+            }
+        });
+        SeekerDisplay.main(new String[0]);
+        assert output.toString().equals(expected);
+        assert signals == initial + (expected.equals("Ractivity\n") ? 1 : 0);
     }
 
     private void run() throws Exception {
-        for (String name : new String[]{"power", "window", "trust"}) ServiceManager.services.put(name, this);
-        ActivityTaskManager.service = () -> {
-            inspected++;
-            if (lockDuringCheck) locked = true;
-            return task;
-        };
-        task.isRunning = true;
-        task.mode = 1;
-        ComponentName home = new ComponentName("com.yuurewards.app", ".Main");
-        task.topActivity = home;
-        String[] activity = {}, resume = {"resume"};
+        for (String name : new String[]{"power", "window"}) ServiceManager.services.put(name, this);
+        ActivityTaskManager.service = () -> { inspected++; return task; };
         SeekerDisplay.main(new String[]{"invalid"});
-        SeekerDisplay.main(resume);
         interactive = false;
-        SeekerDisplay.main(activity);
-        interactive = true;
-        showing = locked = true;
-        SeekerDisplay.main(activity);
-        SeekerDisplay.main(resume);
-        assert inspected == 0 && signals == 0 && requests == 0;
-
-        locked = false;
-        task.topActivity = new ComponentName("other.app", ".Main");
-        SeekerDisplay.main(resume);
-        task.topActivity = new ComponentName("com.yuurewards.app", ".LoginActivity");
-        SeekerDisplay.main(resume);
-        task.topActivity = home;
-        task.userId = 10;
-        SeekerDisplay.main(resume);
-        task.userId = 0;
-        task.displayId = 2;
-        SeekerDisplay.main(resume);
-        task.displayId = 0;
-        task.mode = 6;
-        SeekerDisplay.main(resume);
-        task.mode = 1;
-        ActivityManager.user = 10;
-        SeekerDisplay.main(resume);
-        ActivityManager.user = 0;
-        lockDuringCheck = true;
-        SeekerDisplay.main(resume);
-        assert locked && requests == 0 && signals == 0;
-
-        locked = lockDuringCheck = false;
-        SeekerDisplay.main(resume);
-        showing = false;
-        SeekerDisplay.main(activity);
-        assert requests == 1 && signals == 1;
+        SeekerDisplay.main(new String[0]);
+        interactive = showing = true;
+        SeekerDisplay.main(new String[0]);
+        assert inspected == 0 && signals == 0;
+        check(-1, () -> {}, "R");
+        check(0, () -> {}, "R");
+        check(1, () -> showing = true, "R");
+        check(1, () -> interactive = false, "R");
+        check(1, () -> task.isRunning = false, "R");
+        check(1, () -> task.userId = 10, "R");
+        check(1, () -> task.displayId = 2, "R");
+        check(1, () -> task.mode = 6, "R");
+        check(1, () -> ActivityManager.user = 10, "R");
+        check(1, () -> task.taskId++, "R");
+        check(1, () -> task.topActivity = new ComponentName("other.app", ".Main"), "R");
+        check(1, () -> task.topActivity = new ComponentName("com.yuurewards.app", ".Login"), "R");
+        check(1, () -> task.topActivity = new ComponentName("com.yuurewards.app", ".Other"), "R");
+        check(1, () -> SystemClock.elapsed += 12000, "R");
+        assert signals == 0;
+        check(1, () -> {}, "Ractivity\n");
     }
 
     public static void main(String[] args) throws Exception {

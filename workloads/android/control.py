@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 import re
+import select
 import socket
 import socketserver
 import ssl
@@ -357,14 +358,21 @@ def visible_surface(
 Surface = tuple[str, bytes]
 
 
+def keyguard_showing() -> bool | None:
+    policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
+    flags = [
+        re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy)
+        for field in (b"showing", b"inputRestricted")
+    ]
+    if flags == [[b"false"], [b"false"]]:
+        return False
+    return True if flags == [[b"true"], [b"true"]] else None
+
+
 def unlocked_focus() -> Surface:
     """Never use key events to unlock, change settings or guess at ambiguous focus."""
     verify_seeker()
-    policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
-    if any(
-        re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy) != [b"false"]
-        for field in (b"showing", b"inputRestricted")
-    ):
+    if keyguard_showing() is not False:
         raise Refused(LOCKED)
     displays = adb("shell", "dumpsys", "window", "displays", timeout=3)
     focus = re.findall(rb"(?m)^[ \t]*mCurrentFocus=([^\r\n]+)", displays)
@@ -850,40 +858,41 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 # The caller cannot supply a path, payload, Android command or time value.
 # The same digest is checked in the controller and on USB before starting ART.
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
-DISPLAY_DIGEST = "e09c75fd1cdbe540fa0038534ec7cd95fb98f143af70dab9de1b1324b27cc068"
+DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 DISPLAY_COMMAND = r"""
 set -eu
 umask 077
 dir=$(mktemp -d /data/local/tmp/yuu-screen.XXXXXXXX)
 trap 'rm -f -- "$dir/display.dex" && rmdir -- "$dir"' EXIT
 trap 'exit 1' HUP INT TERM
-cat > "$dir/display.dex"
+dd bs=1 count=@size@ of="$dir/display.dex" 2>/dev/null
 chmod 400 "$dir/display.dex"
 sum=$(sha256sum "$dir/display.dex")
 [ "${sum%% *}" = "@digest@" ]
-CLASSPATH="$dir/display.dex" app_process /system/bin homelab.android.SeekerDisplay
+CLASSPATH="$dir/display.dex" timeout 15 app_process /system/bin homelab.android.SeekerDisplay
 """.replace("@digest@", DISPLAY_DIGEST)
 
 
-def require_cover() -> None:
-    # No screen capture, hierarchy, simulated swipe or input on a lock screen.
-    # Android itself makes the trust decision on the phone.
-    policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
-    for field, expected in (
-        (b"showing", b"true"),
-        (b"occluded", b"false"),
-        (b"deviceHasKeyguard", b"true"),
-        (b"currentUser", b"0"),
-        (b"bootCompleted", b"true"),
-        (b"interactiveState", b"INTERACTIVE_STATE_AWAKE"),
-    ):
-        if re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy) != [expected]:
-            raise Refused("Cannot verify the foreground window.")
+def resume_yuu() -> dict[str, bool | str]:
+    """Wake only from verified sleep. Do not query tasks or dismiss any cover."""
+    asleep = display_asleep()
+    if asleep is None:
+        return {"woke": False, "state": "check_display"}
+    if asleep:
+        gesture("wake", [])
+        # Let Android settle after wake. Never retry a key or navigate here.
+        time.sleep(0.5)
+        if display_asleep() is not False:
+            return {"woke": True, "state": "check_display"}
+    guard = keyguard_showing()
+    if guard is None:
+        return {"woke": asleep, "state": "check_display"}
+    return {"woke": asleep, "state": "local_unlock_required" if guard else "awake"}
 
 
-def display_request(*, resume: bool) -> dict[str, bool]:
-    """One native request. No wake lock, timer, key, tap or setting change."""
-    until = time.monotonic() + 10
+def display_request() -> dict[str, bool]:
+    """One native signal. No wake lock, timer, key, tap or setting change."""
+    until = time.monotonic() + 18
     if (
         not PHYSICAL
         or adb("shell", "getprop", "ro.build.version.release", timeout=2).strip()
@@ -897,28 +906,53 @@ def display_request(*, resume: bool) -> dict[str, bool]:
         raise Refused("Display activity unavailable.") from None
     if hashlib.sha256(payload).hexdigest() != DISPLAY_DIGEST:
         raise Refused("Display activity unavailable.")
-    if resume:
-        require_cover()
-        command = DISPLAY_COMMAND.rstrip() + " resume"
-    else:
-        _, items = phone_navigation()
-        on_play_tab(items)
-        command = DISPLAY_COMMAND
+    expected, items = phone_navigation()
+    tab = on_play_tab(items)
     if time.monotonic() >= until:
         raise Refused("Display activity expired.")
-    result = subprocess.run(
-        [*adb_prefix(), "shell", "-T", command],
-        input=payload,
-        capture_output=True,
-        check=False,
-        timeout=5,
-    )
-    if resume and not result.returncode and result.stdout == b"local\n":
-        raise Refused("Seeker requires local unlock.")
-    if result.returncode or result.stdout != (
-        b"requested\n" if resume else b"activity\n"
-    ):
-        raise Refused("Display activity unconfirmed.")
+    # dd consumes exactly the pinned bytes. ART reads the one-byte release
+    # only after the controller checks the window and public UI a second time.
+    command = DISPLAY_COMMAND.replace("@size@", str(len(payload)))
+    try:
+        with subprocess.Popen(
+            [*adb_prefix(), "shell", "-T", command],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        ) as proc:
+            try:
+                if (
+                    proc.stdin is None
+                    or proc.stdout is None
+                    or proc.stdin.write(payload) != len(payload)
+                    or not select.select([proc.stdout], [], [], 5)[0]
+                    or proc.stdout.read(1) != b"R"
+                    or display_asleep() is not False
+                ):
+                    raise Refused("Display activity unavailable.")
+                current, fresh = phone_navigation()
+                if (
+                    current != expected
+                    or on_play_tab(fresh) != tab
+                    or time.monotonic() >= until
+                ):
+                    raise Refused("Display activity expired.")
+                output, _ = proc.communicate(input=b"\x01", timeout=5)
+                if proc.returncode or output != b"activity\n":
+                    raise Refused("Display activity unconfirmed.")
+            finally:
+                if proc.poll() is None:
+                    # Send EOF without a release. Let the remote shell remove
+                    # its temporary directory before disconnecting the client.
+                    if proc.stdin is not None:
+                        proc.stdin.close()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused("Display activity unconfirmed.") from None
     return {"ok": True}
 
 
@@ -931,9 +965,9 @@ def physical_request(request: list[Any]) -> Any:
     if request == ["ui"]:
         return phone_navigation()[1]
     if request == ["keep-awake"]:
-        return display_request(resume=False)
+        return display_request()
     if request == ["resume-yuu"]:
-        return display_request(resume=True)
+        return resume_yuu()
     if action == "tap":
         expected, items = phone_navigation()
         verify_play_target(items, args)

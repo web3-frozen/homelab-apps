@@ -24,8 +24,6 @@ from android_ui import (
     Failure,
     Phone,
     diagnostics,
-    playtime,
-    yuu_home,
 )
 
 
@@ -231,12 +229,8 @@ def yuu() -> None:
 @yuu.command()
 @click.pass_obj
 def resume(phone: Phone) -> Any:
-    """Ask Android to uncover yuu only when authentication is already satisfied."""
-    health = phone.ready(resume=True)
-    if health["yuu_foreground"] is not True:
-        phone.send("resume-yuu")
-    phone.wait(lambda s: yuu_home(s) or playtime(s), launching=True)
-    return {"app": YUU}
+    """Wake once if asleep and verify the existing yuu page. Never unlock."""
+    return {"app": YUU, "woke": phone.resume_yuu()}
 
 
 @yuu.command("open")

@@ -98,20 +98,17 @@ does not install, play or claim rewards.
 
 ### Keep an active Seeker session awake
 
-After a confirmed sleep, use `cli-anything-android --json key wake` once.
-Once the display is awake, `cli-anything-android --json yuu resume` can
-ask Android to uncover an existing full-screen yuu task. It verifies the
-home or Playtime controls before reporting success. This is separate from
-returning a private operator session to the agent.
+Use `cli-anything-android --json yuu resume` to check an existing session.
+It sends one WAKEUP key only when Android confirms sleep. It checks the
+keyguard before querying the foreground window and verifies the yuu home
+or Playtime controls before reporting success. It does not launch yuu,
+dismiss a lock screen, enter credentials or release a private session.
 
-The request is limited to the primary user's default display. Android's
-trust service must report that authentication has already been satisfied.
-The phone checks this before reading the focused task and again before
-asking Android to dismiss the cover. Android can still refuse. An answer of
-`local_unlock_required` means a local user action is required. No command
-takes a PIN, changes a trust setting, dismisses an authentication challenge
-or repeatedly retries a failed request. Never replay a request with an
-unknown result. Check status and health first.
+An answer of `local_unlock_required` means the owner must unlock the
+handset locally. An answer of `check_display` means the display or keyguard
+state was inconclusive. An acknowledged wake can still leave the phone
+locked. Never replay a request with an unknown result. Check status and
+health first.
 
 Use `cli-anything-android --json keep-awake --seconds 180` while working on an
 already unlocked Android 16 Seeker. The command needs the verified Traditional
@@ -133,10 +130,12 @@ Only the controller mounts the compiled [helper](../../scripts/seeker-display/Se
 It streams one fixed, digest-checked DEX over the existing USB transport into
 a private temporary directory, makes the file read-only, verifies the
 digest again and removes it on shell exit. It installs no APK and changes
-no settings. Android 16 supplies the named framework methods. For keep-awake,
-the helper checks the display, focused task and keyguard and calls
-`userActivity` once. The result
-counts acknowledged signals. Verify continued display activity separately
+no settings. Android 16 supplies the named framework methods. The helper
+waits for the controller to verify the same window and public page again
+after startup. A single release byte lets it recheck the keyguard, display,
+user and focused task before calling `userActivity` once. A missing or
+stale release fails closed. Each invocation has a 15-second phone-side
+timeout. The result counts acknowledged signals. Verify continued display activity separately
 with `health`. A firmware update or device policy can reject this request.
 
 To verify the checked-in DEX, use JDK 21 and Google Maven
