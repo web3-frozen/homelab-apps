@@ -147,10 +147,16 @@ def test_usb_allocation_and_pairing_are_isolated():
     if not shutil.which("kubectl"):
         pytest.skip("Install kubectl to render Kustomize")
     raw = subprocess.check_output(["kubectl", "kustomize", str(ROOT)], text=True)
+    rendered = list(yaml.safe_load_all(raw))
+    for obj in rendered:
+        if obj["kind"] == "Deployment":
+            # Kyverno require-labels checks the Deployment itself.
+            assert (
+                obj["metadata"]["labels"]["app"]
+                == obj["spec"]["selector"]["matchLabels"]["app"]
+            )
     objects = {
-        (o["kind"], o["metadata"]["name"]): o["spec"]
-        for o in yaml.safe_load_all(raw)
-        if "spec" in o
+        (o["kind"], o["metadata"]["name"]): o["spec"] for o in rendered if "spec" in o
     }
     policy = objects["ValidatingAdmissionPolicy", "reserve-android-seeker"]
     assert policy["failurePolicy"] == "Fail"

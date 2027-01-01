@@ -190,6 +190,7 @@ kind: Deployment
 metadata:
   name: android-seeker-pair
   namespace: android
+  labels: {app: android-seeker-pair}
 spec:
   replicas: 1
   progressDeadlineSeconds: 3600
