@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+python="$HOME/.local/share/t3-android/venv/bin/python"
+if [[ ! -x "$python" ]]; then
+  echo '{"ok":false,"error":"missing_t3_android_client"}'
+  exit 1
+fi
+entry=$(readlink -f -- "$0")
+exec "$python" -I -B "$(dirname -- "$entry")/android_cli.py" "$@"
