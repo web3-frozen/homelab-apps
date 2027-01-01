@@ -1009,7 +1009,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "db79e7b4a0e9dcd10db0bbe938cf988f96d3738f3e92d817e8e2dd9b45cb4fb0"
+GAME_DIGEST = "98150514f6ab0f0785a38f96de52f39441352cb7405e512dcc38e79ba41c9355"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
@@ -1347,14 +1347,17 @@ def dispatch(request: Any) -> Any:
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
+    if action == "recent-game":
+        if not PHYSICAL or args:
+            raise Refused("Game check unavailable.")
+        verify_seeker()
+        return recent_game()
     if not PHYSICAL and SETUP.is_socket():
         return initial_setup(request)
     if PHYSICAL and request == ["keep-awake"]:
         return display_request()
     if PHYSICAL:
         verify_seeker()
-        if request == ["recent-game"]:
-            return recent_game()
     if request == ["health"]:
         return phone_health()
     if request == ["yuu-status"]:

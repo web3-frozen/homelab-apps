@@ -149,7 +149,16 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         check("");
         change = () -> SystemClock.elapsed += 8000;
         check("");
+        change = () -> ActivityTaskManager.service = () -> { locked = true; return task; };
+        check("");
+        locked = false;
+        ActivityTaskManager.service = () -> task;
         change = () -> {};
+        add("android.test", 0);
+        add("com.android.vending", 0);
+        add("com.google.android.gms.game", 0);
+        add("com.yuurewards.app", 0);
+        check("candidate example.game\n");
         add("example.second", 0);
         check("ambiguous\n");
     }

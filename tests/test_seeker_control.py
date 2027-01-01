@@ -1390,6 +1390,15 @@ def game_probe(device, monkeypatch, response=b"candidate example.game\n"):
     return phone, replies, run
 
 
+def test_recent_game_never_queries_the_emulator(device, monkeypatch):
+    phone, _, run = game_probe(device, monkeypatch)
+    monkeypatch.setattr(phone, "PHYSICAL", False)
+    with pytest.raises(phone.Refused, match="Game check unavailable"):
+        phone.dispatch(["recent-game"])
+    phone.adb.assert_not_called()
+    run.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "reply,expected",
     [

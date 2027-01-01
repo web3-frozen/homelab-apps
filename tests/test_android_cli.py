@@ -978,10 +978,9 @@ def test_resume_never_targets_emulator_or_private_session(phone, capsys, wrong):
 )
 def test_recent_game_cli_only_requests_game_metadata(phone, capsys, response):
     state, send = phone
-    state["status"] = SEEKER_STATUS
     state["recent-game"] = response
     assert run(capsys, "yuu", "recent-game") == {"ok": True, **response}
-    assert send.call_args_list == [call("status"), call("recent-game")]
+    assert send.call_args_list == [call("recent-game")]
 
 
 @pytest.mark.parametrize(
@@ -1000,20 +999,26 @@ def test_recent_game_cli_only_requests_game_metadata(phone, capsys, response):
 )
 def test_recent_game_cli_rejects_unknown_responses(phone, capsys, response):
     state, send = phone
-    state["status"] = SEEKER_STATUS
     state["recent-game"] = response
     assert run(capsys, "yuu", "recent-game", success=False) == {
         "ok": False,
         "error": "invalid_reply",
     }
-    assert send.call_args_list == [call("status"), call("recent-game")]
+    assert send.call_args_list == [call("recent-game")]
 
 
 @pytest.mark.parametrize(
-    "status", [STATUS, {"private": True}, {**SEEKER_STATUS, "android_version": "15"}]
+    "reason,expected",
+    [
+        ("Private mode. Operator in control.", "private"),
+        ("Game check unavailable.", "game_check_unavailable"),
+    ],
 )
-def test_recent_game_cli_enforces_preflight(phone, capsys, status):
+def test_recent_game_cli_uses_only_controller_checks(phone, capsys, reason, expected):
     state, send = phone
-    state["status"] = status
-    run(capsys, "yuu", "recent-game", success=False)
-    assert send.call_args_list == [call("status")]
+    state["recent-game"] = bridge.ToolError(reason)
+    assert run(capsys, "yuu", "recent-game", success=False) == {
+        "ok": False,
+        "error": expected,
+    }
+    assert send.call_args_list == [call("recent-game")]

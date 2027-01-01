@@ -176,6 +176,8 @@ def read(action: str) -> Any:
         message = str(err)
         if message.startswith("Private mode."):
             raise Failure("private") from None
+        if message == "Game check unavailable.":
+            raise Failure("game_check_unavailable") from None
         if message.startswith(("Sign-in window.", "Password field visible.")):
             raise Failure("private_screen") from None
         if message == "Unlock the Seeker locally and keep it in portrait orientation.":
@@ -279,7 +281,7 @@ class Phone:
         self.effect: str | None = None
         self.viewport: tuple[int, int] | None = None
 
-    def preflight(self) -> dict[str, Any]:
+    def preflight(self) -> None:
         self.viewport = None
         status = diagnostics("status")
         if status.get("private") is not False:
@@ -297,16 +299,12 @@ class Phone:
             if "viewport" in status
             else (WIDTH, HEIGHT)
         )
-        return status
 
     def recent_game(self) -> dict[str, str]:
-        status = self.preflight()
-        if (
-            self.app != YUU
-            or self.viewport != (1200, 2670)
-            or status.get("android_version") != "16"
-        ):
-            raise Failure("unsupported_device")
+        # The controller checks private mode, device and version. Do not query
+        # general status here. Its Android package filters match substrings.
+        if self.app != YUU:
+            raise Failure("wrong_app")
         response = read("recent-game")
         if not isinstance(response, dict):
             raise Failure("invalid_reply")

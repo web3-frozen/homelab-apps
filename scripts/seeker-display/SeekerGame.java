@@ -38,6 +38,7 @@ public final class SeekerGame {
                 || !"io.adjoe.sdk.internal.AdjoeActivity".equals(top.topActivity.getClassName())) {
             return -1;
         }
+        if (ActivityManager.getCurrentUser() != 0 || trust.isDeviceLocked(0, 0)) return -1;
         return top.taskId;
     }
 
@@ -57,6 +58,9 @@ public final class SeekerGame {
             if (info == null || !info.exported || !info.enabled || !game(info.applicationInfo)) continue;
             String name = info.packageName;
             if (name == null || !name.equals(info.applicationInfo.packageName)
+                    || name.equals("com.yuurewards.app") || name.startsWith("android.")
+                    || name.startsWith("com.android.") || name.equals("com.google.android.gms")
+                    || name.startsWith("com.google.android.gms.")
                     || name.length() > 160 || !name.matches("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+")
                     || !seen.add(name)) continue;
             PackageInfo pkg = pm.getPackageInfo(name, 0L, 0);
