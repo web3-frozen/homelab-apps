@@ -965,3 +965,60 @@ def test_resume_never_targets_emulator_or_private_session(phone, capsys, wrong):
     state["status"] = wrong
     run(capsys, "yuu", "resume", success=False)
     assert all(c.args[0] in ("health", "status") for c in send.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"state": "candidate", "package": "example.game"},
+        {"state": "none"},
+        {"state": "ambiguous"},
+        {"state": "unavailable"},
+    ],
+)
+def test_recent_game_cli_only_requests_game_metadata(phone, capsys, response):
+    state, send = phone
+    state["recent-game"] = response
+    assert run(capsys, "yuu", "recent-game") == {"ok": True, **response}
+    assert send.call_args_list == [call("recent-game")]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"state": "candidate", "package": "other.app\nexample.game"},
+        {"state": "candidate", "package": "android.hidden"},
+        {"state": "candidate", "package": "com.yuurewards.app"},
+        {"state": "candidate", "package": "com.android.vending"},
+        {"state": "candidate", "package": 23},
+        {"state": "candidate", "package": "example.app", "extra": "data"},
+        {"state": "ambiguous", "package": "example.app"},
+        {"state": []},
+        None,
+    ],
+)
+def test_recent_game_cli_rejects_unknown_responses(phone, capsys, response):
+    state, send = phone
+    state["recent-game"] = response
+    assert run(capsys, "yuu", "recent-game", success=False) == {
+        "ok": False,
+        "error": "invalid_reply",
+    }
+    assert send.call_args_list == [call("recent-game")]
+
+
+@pytest.mark.parametrize(
+    "reason,expected",
+    [
+        ("Private mode. Operator in control.", "private"),
+        ("Game check unavailable.", "game_check_unavailable"),
+    ],
+)
+def test_recent_game_cli_uses_only_controller_checks(phone, capsys, reason, expected):
+    state, send = phone
+    state["recent-game"] = bridge.ToolError(reason)
+    assert run(capsys, "yuu", "recent-game", success=False) == {
+        "ok": False,
+        "error": expected,
+    }
+    assert send.call_args_list == [call("recent-game")]

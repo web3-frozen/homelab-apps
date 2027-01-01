@@ -176,6 +176,8 @@ def read(action: str) -> Any:
         message = str(err)
         if message.startswith("Private mode."):
             raise Failure("private") from None
+        if message == "Game check unavailable.":
+            raise Failure("game_check_unavailable") from None
         if message.startswith(("Sign-in window.", "Password field visible.")):
             raise Failure("private_screen") from None
         if message == "Unlock the Seeker locally and keep it in portrait orientation.":
@@ -297,6 +299,30 @@ class Phone:
             if "viewport" in status
             else (WIDTH, HEIGHT)
         )
+
+    def recent_game(self) -> dict[str, str]:
+        # The controller checks private mode, device and version. Do not query
+        # general status here. Its Android package filters match substrings.
+        if self.app != YUU:
+            raise Failure("wrong_app")
+        response = read("recent-game")
+        if not isinstance(response, dict):
+            raise Failure("invalid_reply")
+        state = response.get("state")
+        if set(response) == {"state"} and state in ("none", "ambiguous", "unavailable"):
+            return {"state": state}
+        name = response.get("package")
+        if (
+            set(response) != {"state", "package"}
+            or state != "candidate"
+            or not isinstance(name, str)
+            or len(name) > 160
+            or not re.fullmatch(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", name, re.ASCII)
+            or name in (YUU, "com.android.vending", "com.google.android.gms")
+            or name.startswith(("android.", "com.android.", "com.google.android.gms."))
+        ):
+            raise Failure("invalid_reply")
+        return {"state": "candidate", "package": name}
 
     def resume_yuu(self) -> bool:
         self.preflight()

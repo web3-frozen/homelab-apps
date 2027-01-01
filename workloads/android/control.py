@@ -1008,7 +1008,9 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 # The same digest is checked in the controller and on USB before starting ART.
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
-DISPLAY_COMMAND = r"""
+GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
+GAME_DIGEST = "98150514f6ab0f0785a38f96de52f39441352cb7405e512dcc38e79ba41c9355"
+HELPER_COMMAND = r"""
 set -eu
 umask 077
 dir=$(mktemp -d /data/local/tmp/yuu-screen.XXXXXXXX)
@@ -1018,8 +1020,56 @@ dd bs=1 count=@size@ of="$dir/display.dex" 2>/dev/null
 chmod 400 "$dir/display.dex"
 sum=$(sha256sum "$dir/display.dex")
 [ "${sum%% *}" = "@digest@" ]
-CLASSPATH="$dir/display.dex" timeout 15 app_process /system/bin homelab.android.SeekerDisplay
-""".replace("@digest@", DISPLAY_DIGEST)
+CLASSPATH="$dir/display.dex" timeout 15 app_process /system/bin homelab.android.@class@
+"""
+DISPLAY_COMMAND = HELPER_COMMAND.replace("@digest@", DISPLAY_DIGEST).replace(
+    "@class@", "SeekerDisplay"
+)
+GAME_COMMAND = HELPER_COMMAND.replace("@digest@", GAME_DIGEST).replace(
+    "@class@", "SeekerGame"
+)
+
+
+def recent_game() -> dict[str, str]:
+    """Only one recent Play game. No package argument or access to app content."""
+    error = "Game check unavailable."
+    if (
+        not PHYSICAL
+        or adb("shell", "getprop", "ro.build.version.release", timeout=2).strip()
+        != b"16"
+    ):
+        raise Refused(error)
+    try:
+        payload = GAME_DEX.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != GAME_DIGEST:
+            raise Refused(error)
+        command = GAME_COMMAND.replace("@size@", str(len(payload)))
+        result = subprocess.run(
+            [*adb_prefix(), "shell", "-T", command],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused(error) from None
+    data = result.stdout
+    if result.returncode or len(data) > 171:
+        raise Refused(error)
+    if data in (b"none\n", b"ambiguous\n", b"unavailable\n"):
+        return {"state": data[:-1].decode("ascii")}
+    match = re.fullmatch(rb"candidate ([A-Za-z]\w*(?:\.[A-Za-z]\w*)+)\n", data)
+    if not match:
+        raise Refused(error)
+    name = match[1].decode("ascii")
+    if (
+        name in (YUU, STORE)
+        or name.startswith(("android.", "com.android.", "com.google.android.gms."))
+        or name == "com.google.android.gms"
+    ):
+        raise Refused(error)
+    return {"state": "candidate", "package": name}
 
 
 def resume_yuu() -> dict[str, bool | str]:
@@ -1297,6 +1347,11 @@ def dispatch(request: Any) -> Any:
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
+    if action == "recent-game":
+        if not PHYSICAL or args:
+            raise Refused("Game check unavailable.")
+        verify_seeker()
+        return recent_game()
     if not PHYSICAL and SETUP.is_socket():
         return initial_setup(request)
     if PHYSICAL and request == ["keep-awake"]:

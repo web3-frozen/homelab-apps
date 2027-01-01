@@ -1380,3 +1380,128 @@ def test_verified_playtime_layer_allows_only_a_rechecked_display_signal(
     launch.return_value.communicate.assert_called_once_with(input=b"\x01", timeout=5)
     assert sum("uiautomator" in c.args for c in phone.adb.call_args_list) == 2
     assert not inputs(phone)
+
+
+def game_probe(device, monkeypatch, response=b"candidate example.game\n"):
+    phone, replies = device
+    replies["getprop", "ro.build.version.release"] = b"16\n"
+    run = Mock(return_value=phone.subprocess.CompletedProcess([], 0, stdout=response))
+    monkeypatch.setattr(phone.subprocess, "run", run)
+    return phone, replies, run
+
+
+def test_recent_game_never_queries_the_emulator(device, monkeypatch):
+    phone, _, run = game_probe(device, monkeypatch)
+    monkeypatch.setattr(phone, "PHYSICAL", False)
+    with pytest.raises(phone.Refused, match="Game check unavailable"):
+        phone.dispatch(["recent-game"])
+    phone.adb.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        (
+            b"candidate example.game\n",
+            {"state": "candidate", "package": "example.game"},
+        ),
+        (b"none\n", {"state": "none"}),
+        (b"ambiguous\n", {"state": "ambiguous"}),
+        (b"unavailable\n", {"state": "unavailable"}),
+    ],
+)
+def test_one_recent_game_is_a_fixed_metadata_query(
+    device, monkeypatch, reply, expected
+):
+    phone, _, run = game_probe(device, monkeypatch, reply)
+    assert phone.dispatch(["recent-game"]) == expected
+    run.assert_called_once()
+    argv = run.call_args.args[0]
+    assert argv[:-1] == [*phone.adb_prefix(), "shell", "-T"]
+    script = argv[-1]
+    dex = (ROOT / "SeekerGame.dex").read_bytes()
+    assert run.call_args.kwargs["input"] == dex
+    assert run.call_args.kwargs["stderr"] == phone.subprocess.DEVNULL
+    assert 0 < run.call_args.kwargs["timeout"] <= 20
+    assert script.count("app_process") == 1 and "homelab.android.SeekerGame" in script
+    assert phone.GAME_DIGEST in script and f"dd bs=1 count={len(dex)}" in script
+    assert all(
+        term not in script
+        for term in (
+            "example.game",
+            "uiautomator",
+            "screencap",
+            "input ",
+            "am start",
+            "settings ",
+        )
+    )
+    assert not inputs(phone)
+    assert all(c.args[1] in ("getprop", "wm") for c in phone.adb.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"",
+        b"none",
+        b"none\nextra\n",
+        b"candidate other.app\ncandidate example.game\n",
+        b"candidate bad;command\n",
+        b"candidate com..example\n",
+        b"candidate example.1app\n",
+        b"candidate com.yuurewards.app\n",
+        b"candidate com.android.vending\n",
+        b"candidate android.test\n",
+        b"candidate x." + b"a" * 159 + b"\n",
+        b"candidate example.game\xff\n",
+    ],
+)
+def test_recent_game_never_returns_malformed_or_multiple_rows(
+    device, monkeypatch, reply
+):
+    phone, _, run = game_probe(device, monkeypatch, reply)
+    with pytest.raises(phone.Refused) as err:
+        phone.dispatch(["recent-game"])
+    assert str(err.value) == "Game check unavailable."
+    run.assert_called_once()
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "invalid",
+        "private",
+        "login",
+        "active",
+        "changed",
+        "unknown",
+        "timeout",
+        "failure",
+    ],
+)
+def test_recent_game_refuses_changes_to_fixed_operation(device, monkeypatch, case):
+    phone, replies, run = game_probe(device, monkeypatch)
+    request = ["recent-game"]
+    if case == "invalid":
+        request.append("example.game")
+    elif case in ("private", "login"):
+        (phone.STATE / case).touch()
+    elif case == "active":
+        (phone.WEB / "active").touch()
+    elif case == "changed":
+        monkeypatch.setattr(phone, "GAME_DEX", phone.STATE / "untrusted.dex")
+        phone.GAME_DEX.write_bytes(b"other")
+    elif case == "unknown":
+        replies["getprop", "ro.build.version.release"] = b"17\n"
+    elif case == "timeout":
+        run.side_effect = phone.subprocess.TimeoutExpired("sensitive", 20)
+    elif case == "failure":
+        run.return_value.returncode = 1
+    with pytest.raises(phone.Refused) as err:
+        phone.dispatch(request)
+    assert "sensitive" not in str(err.value)
+    assert run.call_count == int(case in ("timeout", "failure"))
+    assert not inputs(phone)

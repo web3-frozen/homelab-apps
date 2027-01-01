@@ -234,6 +234,13 @@ def resume(phone: Phone) -> Any:
     return {"app": YUU, "woke": phone.resume_yuu()}
 
 
+@yuu.command("recent-game")
+@click.pass_obj
+def recent_game(phone: Phone) -> Any:
+    """Identify a single recent Play game on the Seeker. No UI, wake or launch."""
+    return phone.recent_game()
+
+
 @yuu.command("open")
 @click.pass_obj
 def open_app(phone: Phone) -> Any:
