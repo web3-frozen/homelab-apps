@@ -4,6 +4,7 @@ kind: Kustomization
 resources:
   - alertmanager-config.yaml
   - cloudflare-alertmanager-config.yaml
+  - jlp-journal-alertmanager-config.yaml
   - alertmanager-telegram-externalsecret.yaml
   - grafana-admin-externalsecret.yaml
   - grafana-oidc-externalsecret.yaml
@@ -64,3 +65,18 @@ configMapGenerator:
 
 generatorOptions:
   disableNameSuffixHash: true
+
+# Reuse the infrastructure chat without keeping another copy of its identifier.
+replacements:
+  - source:
+      kind: AlertmanagerConfig
+      name: onchain-monitor-telegram
+      fieldPath: spec.receivers.[name=telegram-infra].telegramConfigs.0.chatID
+    targets:
+      - select:
+          kind: AlertmanagerConfig
+          name: jlp-journal-continuity-telegram
+        fieldPaths:
+          - spec.receivers.[name=telegram-jlp-journal].telegramConfigs.0.chatID
+        options:
+          create: true

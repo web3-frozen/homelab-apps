@@ -54,3 +54,13 @@ PYTHONPATH=scripts python3 -m pytest -q tests/test_jlp_paper.py
 ```
 
 Prometheus alone can scrape port 8080. `/healthz` reports process liveness, `/monitorz` reports recent monitoring cycles even when an account is unavailable, and `/readyz` separately reports whether an account evaluation is fresh. A successful monitoring check does not imply the wallet is funded or execution is ready. Inspect the account, pending-order, transaction, STOP and stale-data alerts independently. Production trade enablement requires a separate deployment and explicit authorization.
+
+### Journal continuity during restarts
+
+`JlpJournalRegression` checks the operation log's highest ID, funding receipt count, gross adjustment count and the count, length of the longest gap and latest end time of recorded valuation gaps. These values come from the state volume. Process counters and signed funding differences can decrease normally and are excluded. The recording rule samples LIVE Pacifica after an attempt has loaded both audit tables, including a first poll that fails reconciliation. It takes the lowest value per field across pods, so another pod's higher value cannot hide a regression.
+
+A drop below a recorded value from the last 24 hours raises one critical alert per namespace and cluster. It stays active for 15 minutes after the last detected drop. The comparison needs a previous sample in Prometheus. A drop that recovers before the next observation, a lost baseline or a replacement with matching or higher counters can escape detection. Equal receipt counts alone cannot establish continuity.
+
+Preserve the PVC, database and associated WAL together. Compare `jlp_bot:live_journal_min` by `journal_field` with the original pod series and the storage timeline. Verify the last durable mark, pending operations, fills and receipts before any recovery write. A healthy volume and a fresh account poll do not establish that the earlier history survived. The alert neither pauses the keeper nor authorizes a restore or a trade.
+
+The monitoring namespace routes only critical `JlpJournalRegression` events from `jlp-hedge-bot` to the existing infrastructure chat. The message has fixed text and the alert status, with no pod names, measurements or account details. The keeper's own Telegram notifications have a separate delivery path. A resolved notification means the rule has cleared. It cannot certify a recovery.

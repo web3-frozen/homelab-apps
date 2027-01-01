@@ -175,3 +175,34 @@ spec:
           annotations:
             summary: "JLP performance cannot be marked"
             description: "Inspect the ledger, price freshness and pending transfers. Treat performance as unavailable."
+
+    - name: jlp-hedge-bot.journal
+      interval: 30s
+      rules:
+        # Keep the baseline outside the PVC. A blocked first read can have fully
+        # loaded audit data even though the process has no successful poll yet.
+        - record: jlp_bot:live_journal_min
+          expr: |
+            min by (cluster, namespace, journal_field) (
+              label_replace(
+                {namespace="jlp-hedge-bot",__name__=~"jlp_bot_(operation_count|funding_receipts|funding_diff_gross_micro|mark_gaps|mark_max_gap_seconds|mark_last_gap_end_timestamp_seconds)"}
+                and (jlp_bot_live_mode{namespace="jlp-hedge-bot"} == 1)
+                and (jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"} == 1)
+                and (jlp_bot_last_attempt_timestamp_seconds{namespace="jlp-hedge-bot"} > 0)
+                and (jlp_bot_funding_receipts{namespace="jlp-hedge-bot"} >= 0)
+                and (jlp_bot_mark_gaps{namespace="jlp-hedge-bot"} >= 0),
+                "journal_field", "$1", "__name__", "jlp_bot_(.+)"
+              )
+            )
+        - alert: JlpJournalRegression
+          expr: |
+            group by (cluster, namespace) (
+              jlp_bot:live_journal_min{namespace="jlp-hedge-bot"}
+              < max_over_time(jlp_bot:live_journal_min{namespace="jlp-hedge-bot"}[24h])
+            )
+          keep_firing_for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "JLP persisted history moved backwards"
+            description: "Compare the LIVE operation ID, funding receipts and mark gaps across restarts. Preserve the volume and check for missing history even if receipt counts have caught up."

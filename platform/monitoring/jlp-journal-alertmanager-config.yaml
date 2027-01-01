@@ -1,0 +1,35 @@
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: jlp-journal-continuity-telegram
+  namespace: monitoring
+spec:
+  route:
+    receiver: telegram-jlp-journal
+    groupBy: ["namespace", "alertname", "cluster"]
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 4h
+    matchers:
+      - name: namespace
+        value: jlp-hedge-bot
+        matchType: "="
+      - name: alertname
+        value: JlpJournalRegression
+        matchType: "="
+      - name: severity
+        value: critical
+        matchType: "="
+  receivers:
+    - name: telegram-jlp-journal
+      telegramConfigs:
+        # Kustomize supplies chatID from the existing infrastructure receiver.
+        - botToken:
+            name: alertmanager-telegram
+            key: token
+          sendResolved: true
+          parseMode: HTML
+          message: |
+            <b>JLP journal continuity</b> {{ .Status | toUpper }}
+            A persisted counter moved backwards. Preserve the volume and check the operation log, funding receipts and valuation gaps.
+            A cleared alert does not confirm that the history was restored.
