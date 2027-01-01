@@ -82,6 +82,18 @@ public final class SeekerGame {
     public static void main(String[] args) throws Exception {
         if (args.length != 0) return;
         ITrustManager trust = ITrustManager.Stub.asInterface(ServiceManager.getService("trust"));
+        // Distinguish required authentication from a swipe cover or a missing
+        // Playtime task. Do not query tasks or packages on this path.
+        if (ActivityManager.getCurrentUser() != 0) {
+            System.out.println("unavailable");
+            return;
+        }
+        if (trust.isDeviceLocked(0, 0)) {
+            boolean confirmed = ActivityManager.getCurrentUser() == 0
+                    && trust.isDeviceLocked(0, 0) && ActivityManager.getCurrentUser() == 0;
+            System.out.println(confirmed ? "device_locked" : "unavailable");
+            return;
+        }
         int task = playTask(trust);
         if (task < 0) {
             System.out.println("unavailable");

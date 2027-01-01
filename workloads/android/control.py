@@ -1009,7 +1009,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "98150514f6ab0f0785a38f96de52f39441352cb7405e512dcc38e79ba41c9355"
+GAME_DIGEST = "c74b79b1657534f1eca4e4410562dbfd811e5dafc7f0c1145f20804eb52a4919"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
@@ -1057,7 +1057,7 @@ def recent_game() -> dict[str, str]:
     data = result.stdout
     if result.returncode or len(data) > 171:
         raise Refused(error)
-    if data in (b"none\n", b"ambiguous\n", b"unavailable\n"):
+    if data in (b"none\n", b"ambiguous\n", b"unavailable\n", b"device_locked\n"):
         return {"state": data[:-1].decode("ascii")}
     match = re.fullmatch(rb"candidate ([A-Za-z]\w*(?:\.[A-Za-z]\w*)+)\n", data)
     if not match:

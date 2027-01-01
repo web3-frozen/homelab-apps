@@ -1409,6 +1409,7 @@ def test_recent_game_never_queries_the_emulator(device, monkeypatch):
         (b"none\n", {"state": "none"}),
         (b"ambiguous\n", {"state": "ambiguous"}),
         (b"unavailable\n", {"state": "unavailable"}),
+        (b"device_locked\n", {"state": "device_locked"}),
     ],
 )
 def test_one_recent_game_is_a_fixed_metadata_query(
@@ -1447,6 +1448,8 @@ def test_one_recent_game_is_a_fixed_metadata_query(
         b"",
         b"none",
         b"none\nextra\n",
+        b"device_locked example.game\n",
+        b"device_locked\ncandidate example.game\n",
         b"candidate other.app\ncandidate example.game\n",
         b"candidate bad;command\n",
         b"candidate com..example\n",

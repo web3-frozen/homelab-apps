@@ -23,11 +23,14 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
     private final InstallSourceInfo source = new InstallSourceInfo();
     private int queried, checked, installs;
     private boolean locked;
+    private Runnable onLockRead = () -> {};
     private Runnable change = () -> {};
 
     public boolean isDeviceLocked(int user, int device) {
         assert user == 0 && device == 0;
-        return locked;
+        boolean result = locked;
+        onLockRead.run();
+        return result;
     }
 
     public ParceledListSlice<ResolveInfo> queryIntentActivities(Intent intent, String type, long flags, int user) {
@@ -96,7 +99,17 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         source.source = PackageInstaller.PACKAGE_SOURCE_STORE;
         check("", "not-an-option");
         locked = true;
+        ActivityTaskManager.service = () -> { throw new AssertionError("locked task query"); };
+        check("device_locked\n");
+        onLockRead = () -> locked = false;
         check("unavailable\n");
+        locked = true;
+        onLockRead = () -> ActivityManager.user = 10;
+        check("unavailable\n");
+        onLockRead = () -> {};
+        check("unavailable\n");
+        assert queried == 0;
+        ActivityTaskManager.service = () -> task;
         locked = false;
         ActivityManager.user = 10;
         check("unavailable\n");

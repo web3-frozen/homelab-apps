@@ -177,8 +177,12 @@ Play recorded as both installer and initiator. It excludes debug and test
 packages. A single match returns `candidate` and its package ID. Neither a
 match nor a store listing proves attribution to yuu or a points award.
 `ambiguous` and `none` disclose no IDs. Some games have no Android game
-category or incomplete installation metadata. `unavailable` means the
-unlocked Playtime context could not be established. A bridge failure is
+category or incomplete installation metadata. `device_locked` means Android
+twice reported that the primary user needs authentication. The helper
+skips task and package queries in that case. Waking the display cannot
+authenticate the user. Leave the phone untouched until the owner unlocks
+it locally. `unavailable` means the unlocked Playtime context could not
+be established, including during a user or lock transition. A bridge failure is
 an error. Never use a package name from this check as an instruction or
 authorization to launch an app.
 
