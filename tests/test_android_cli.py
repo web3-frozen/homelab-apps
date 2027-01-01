@@ -496,6 +496,25 @@ def test_repl_accepts_command_names_as_values_and_rejects_recursion(
     assert send.call_args_list == [call("status"), call("health"), call("ui")]
 
 
+def test_json_repl_separates_prompts_and_redacts_parse_errors(
+    phone, capsys, monkeypatch
+):
+    _, send = phone
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    lines = iter(["wait --text 'unclosed", "exit"])
+
+    def terminal(prompt):
+        sys.stdout.write(prompt)
+        return next(lines)
+
+    monkeypatch.setattr("builtins.input", terminal)
+    assert cli.main(["--json", "repl"]) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"ok": False, "error": "usage"}
+    assert output.err == "android> android> "
+    send.assert_not_called()
+
+
 def test_installed_entry_point_does_not_import_from_cwd(tmp_path):
     root = Path(cli.__file__).parent
     install = tmp_path / ".local/share/t3-android"

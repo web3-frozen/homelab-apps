@@ -206,15 +206,19 @@ def repl(ctx: click.Context) -> None:
     if not sys.stdin.isatty():
         raise Failure("terminal_required")
     defaults = ["--app", ctx.obj.app, "--timeout", str(ctx.obj.timeout)]
-    if ctx.find_root().params["compact"]:
+    compact = ctx.find_root().params["compact"]
+    if compact:
         defaults.append("--json")
     while True:
         try:
-            args = shlex.split(input("android> "))
+            click.echo("android> ", nl=False, err=True)
+            args = shlex.split(input(""))
         except EOFError:
             break
         except ValueError:
-            click.echo("Invalid quoting.")
+            click.echo(
+                '{"ok":false,"error":"usage"}' if compact else "Invalid quoting."
+            )
             continue
         if args in (["exit"], ["quit"]):
             break
