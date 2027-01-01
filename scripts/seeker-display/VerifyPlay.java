@@ -2,6 +2,7 @@
 import android.app.ActivityManager;
 import android.app.ActivityTaskManager;
 import android.app.IActivityTaskManager;
+import android.app.UiAutomation;
 import android.app.trust.ITrustManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -10,17 +11,22 @@ import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
 import android.hardware.input.IInputManager;
 import android.os.IBinder;
+import android.os.HandlerThread;
 import android.os.IPowerManager;
 import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.view.InputEvent;
 import android.view.IWindowManager;
 import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.window.TaskSnapshot;
 import android.window.WindowInfosListener;
 import homelab.android.SeekerPlay;
 import java.io.*;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputManager,
@@ -39,6 +45,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private int failKind = -1;
     private int syncs, coverAt;
     private long holdMs = 30000;
+    private static byte[] controlSignature = new byte[32];
 
     public void syncInputTransactions(boolean animations) {
         assert !animations && WindowInfosListener.current != null;
@@ -94,6 +101,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     }
 
     private VerifyPlay(boolean landscape) {
+        UiAutomation.reset(landscape);
         for (String service : List.of("trust", "power", "window", "package", "input")) {
             ServiceManager.services.put(service, this);
         }
@@ -125,12 +133,14 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         d.writeUTF(NAME);
         d.writeByte(release);
         if (action == 4) d.writeLong(System.currentTimeMillis() + holdMs);
+        if (action == 2 || action == 3) d.write(controlSignature);
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         try {
             System.setOut(new PrintStream(result));
             System.setIn(new ByteArrayInputStream(request.toByteArray()) {
                 public synchronized int read() {
-                    if (available() == (action == 4 ? 9 : 1)) {
+                    if (result.size() == 1 && available() == (action == 4 ? 9 :
+                            action == 2 || action == 3 ? 33 : 1)) {
                         assert result.size() == 1 && result.toByteArray()[0] == 48 + rotation;
                         onRelease.run();
                     }
@@ -142,8 +152,16 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             System.setIn(originalInput);
             System.setOut(originalOutput);
         }
-        assert result.toString().equals(expected) : "Unexpected handset reply for " + action;
+        if (expected.endsWith("PNG")) {
+            byte[] data = result.toByteArray();
+            assert data.length == 36 && data[0] == expected.charAt(0)
+                    && new String(data, 33, 3).equals("PNG");
+            controlSignature = Arrays.copyOfRange(data, 1, 33);
+        } else {
+            assert result.toString().equals(expected) : "Unexpected handset reply for " + action;
+        }
         assert WindowInfosListener.current == null;
+        assert !UiAutomation.connected && !HandlerThread.running && UiAutomation.listener == null;
         for (MotionEvent event : events) assert event.recycled;
     }
     private final InputStream originalInput = System.in;
@@ -286,6 +304,52 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         rejected.check(3, "0");
         assert rejected.events.size() == 3 && rejected.events.get(2).action == 3;
         for (int action : new int[]{2, 3}) {
+            for (int cause = 0; cause < 14; cause++) {
+                VerifyPlay changed = new VerifyPlay(false);
+                switch (cause) {
+                    case 0 -> UiAutomation.windows.clear();
+                    case 1 -> UiAutomation.windows.get(0).active = false;
+                    case 2 -> UiAutomation.windows.get(0).width--;
+                    case 3 -> UiAutomation.root.text = "Exit";
+                    case 4 -> UiAutomation.root.enabled = false;
+                    case 5 -> UiAutomation.root.password = true;
+                    case 6 -> UiAutomation.root.sensitive = true;
+                    case 7 -> UiAutomation.root.pkg = "other.app";
+                    case 8 -> UiAutomation.root.id++;
+                    case 9 -> UiAutomation.root.child = new AccessibilityNodeInfo();
+                    case 10 -> UiAutomation.rejectFlags = true;
+                    case 11 -> UiAutomation.cache = false;
+                    case 12 -> UiAutomation.service = null;
+                    case 13 -> UiAutomation.root = null;
+                }
+                changed.check(action, "0");
+                changed.noEffects();
+            }
+            VerifyPlay notified = new VerifyPlay(false);
+            notified.onDown = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+            notified.check(action, "0");
+            assert notified.events.size() == 2 && notified.events.get(1).action == 3;
+            VerifyPlay silent = new VerifyPlay(false);
+            silent.onDown = () -> {
+                // Simulate a covering overlay without delivering an async callback.
+                AccessibilityWindowInfo extra = new AccessibilityWindowInfo();
+                extra.type = AccessibilityWindowInfo.TYPE_SYSTEM;
+                extra.active = false;
+                extra.width = 1200;
+                extra.height = 1200;
+                UiAutomation.windows.add(extra);
+            };
+            silent.check(action, "0");
+            assert silent.events.size() == 2 && silent.events.get(1).action == 3;
+            VerifyPlay edge = new VerifyPlay(false);
+            AccessibilityWindowInfo bar = new AccessibilityWindowInfo();
+            bar.type = AccessibilityWindowInfo.TYPE_SYSTEM;
+            bar.active = false;
+            bar.width = 1200;
+            bar.height = 120;
+            UiAutomation.windows.add(bar);
+            edge.check(action, "0");
+            edge.noEffects();
             VerifyPlay denied = new VerifyPlay(false);
             ActivityManager.permission = -1;
             denied.check(action, "");
@@ -305,6 +369,10 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             assert late.events.get(late.events.size() - 1).action == MotionEvent.ACTION_CANCEL;
             for (MotionEvent event : late.events) assert event.action != MotionEvent.ACTION_UP;
         }
+        VerifyPlay changedCapture = new VerifyPlay(false);
+        changedCapture.onScreen = () -> UiAutomation.root.text = "Exit";
+        changedCapture.check(1, "0");
+        assert changedCapture.image.buffer.closed;
         for (long hold : new long[]{-1, 0, 900000}) {
             VerifyPlay delayed = new VerifyPlay(false);
             delayed.holdMs = hold;

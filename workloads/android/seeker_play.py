@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "eaae4d65291905550daa2884b25e399c3059573add1f631b31056109bf6cf0ea"
+DIGEST = "397ef6460cfcdc25f28f2eb2d0f1a1248a5fcd2a06c1b07bdead7ca76be0fd6d"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -63,6 +63,7 @@ class Frame(NamedTuple):
     until: float
     epoch: int
     controls: bytes
+    handset_controls: bytes
 
 
 # Only the binding lives here. No pixels, UI dumps or package inventory.
@@ -342,6 +343,10 @@ def run(
                     and frame.controls == controls
                 )
             release = b"\x01"
+            if frame:
+                # The handset rechecks its own view immediately before DOWN.
+                # Neither the UI nor this digest is supplied by the CLI.
+                release += frame.handset_controls
             if hold is not None:
                 # The request may have queued behind a capture or waited on
                 # Android. The handset checks the same deadline before acting.
@@ -431,6 +436,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     result: dict[str, Any] = {"package": target.app, "width": width, "height": height}
     if action == "game-status":
         return {"state": "ready", **result}
+    handset_controls, data = data[:32], data[32:]
     check_png(data, width, height)
     require(public_ui(target, rotation) == controls)
     require(window() == target)
@@ -442,6 +448,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         time.monotonic() + FRAME_SECONDS,
         device.STATE.stat().st_mtime_ns,
         controls,
+        handset_controls,
     )
     return {**result, "frame": ref, "png": base64.b64encode(data).decode("ascii")}
 

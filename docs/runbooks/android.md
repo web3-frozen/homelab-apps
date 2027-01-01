@@ -145,11 +145,14 @@ Delete the private image after inspection and keep it out of Git, logs and chat.
 Each screenshot replaces the previous reference. A reference expires after
 30 seconds and a gesture consumes it even on failure. The controller checks
 the window, activity, task, rotation, app UID, display bounds and session again.
-It compares Android's exposed controls, labels and positions before and
-after capture and before input. A changing menu or timer can invalidate
-the reference. An input-window change during a gesture cancels it, even
-when the game still has focus. A cancelled gesture may have delivered
-part of its movement.
+Both the controller and the handset independently compare exposed controls,
+labels and positions across capture and before input. A changing menu or
+timer can invalidate the reference. The handset needs a live Android
+UiAutomation connection for this operation. It leaves existing accessibility
+services running and disconnects after the action. It checks interactive
+windows before each touch event and attempts to cancel on observed window
+or content changes. Android cannot make those checks and delivery atomic.
+A cancelled gesture may have delivered part of its movement.
 After a lost response inspect a fresh frame, even when the previous gesture
 looked harmless. An acknowledgement does not prove a game result or a reward.
 There is no autoplay, reward collection or input retry.

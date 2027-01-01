@@ -96,6 +96,8 @@ class USB:
         self.released = []
         self.first = b"0"
         self.data = png()
+        self.controls = hashlib.sha256(tree()).digest()
+        self.last_check = lambda: None
         self.before = lambda: None
         self.after = lambda: None
         self.result = 0
@@ -139,6 +141,12 @@ class USB:
                         struct.unpack_from(">q", input, 1)[0]
                         > time.time_ns() // 1_000_000
                     )
+                elif values[0] in (2, 3):
+                    assert len(input) == 33 and input[:1] == b"\1"
+                    transport.last_check()
+                    if input[1:] != transport.controls:
+                        self.returncode = 0
+                        return b"", None
                 else:
                     assert input == b"\1"
                 assert values[1:3] == (10600, 41)
@@ -147,7 +155,10 @@ class USB:
                 transport.released.append(values[0])
                 self.returncode = transport.result
                 transport.after()
-                return (transport.data if values[0] == 1 else b"K", None)
+                return (
+                    transport.controls + transport.data if values[0] == 1 else b"K",
+                    None,
+                )
 
             def poll(self):
                 return self.returncode
@@ -679,6 +690,32 @@ def test_frame_consumed_on_failed_device_check(device):
     with pytest.raises(c.Refused):
         c.dispatch(["game-tap", ref, 100, 100])
     assert u.released == [1] and g._frame is None
+
+
+@pytest.mark.parametrize("swipe", [False, True])
+def test_handset_rejects_late_control_change_after_last_controller_check(device, swipe):
+    c, g, u = device
+    shot = capture(c)
+    assert set(shot) == {"package", "width", "height", "frame", "png"}
+    u.last_check = lambda: setattr(u, "controls", hashlib.sha256(b"Exit").digest())
+    with pytest.raises(c.Refused):
+        c.dispatch(
+            ["game-swipe", shot["frame"], 120, 155, 450, 480, 320]
+            if swipe
+            else ["game-tap", shot["frame"], 120, 155]
+        )
+    assert u.released == [1] and g._frame is None
+
+
+@pytest.mark.parametrize("signature", [b"", b"x" * 31, b"x" * 33])
+def test_incomplete_or_extra_handset_proof_cannot_authorize_a_gesture(
+    device, signature
+):
+    c, g, u = device
+    u.controls = signature
+    with pytest.raises(c.Refused):
+        capture(c)
+    assert g._frame is None
 
 
 def test_cli_to_control_and_back(device, tmp_path, monkeypatch, capsys):
