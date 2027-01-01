@@ -14,7 +14,7 @@ if __name__ == "__main__":
     # -I ignores PYTHONPATH and the working directory. Load the reviewed siblings.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from android_ui import PRIVATE, YUU, Failure, Phone, diagnostics
+from android_ui import PACKAGE, PRIVATE, YUU, Failure, Phone, diagnostics
 
 
 @click.group(
@@ -33,15 +33,12 @@ from android_ui import PRIVATE, YUU, Failure, Phone, diagnostics
     type=click.IntRange(0, 60),
     default=20,
     show_default=True,
-    help="Seconds to poll for a state, excluding a final in-flight read.",
+    help="Seconds per wait. Zero makes one observation without retrying.",
 )
 @click.pass_context
 def cli(ctx: click.Context, compact: bool, app: str, timeout: int) -> Any:
     """Operate the T3 Android test phone. Never supply secrets or sign-in data."""
-    if (
-        not re.fullmatch(r"[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+", app, re.ASCII)
-        or len(app) > 128
-    ):
+    if len(app) > 128 or not PACKAGE.fullmatch(app):
         raise Failure("invalid_app")
     if app in ("com.android.vending", "com.google.android.gms", "com.android.systemui"):
         raise Failure("protected_app")

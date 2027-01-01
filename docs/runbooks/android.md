@@ -319,7 +319,9 @@ Remove `--dry-run` only for an intended tap. The selector must resolve to one
 enabled, actionable target on two reads. `--expect` refuses to tap if the
 expected label is already visible, then checks for its appearance after
 the tap. Choose text unique to the next view. Each wait has a polling
-budget of 0–60 seconds. A final bridge call can finish later. Exit codes
+budget of up to 60 seconds. A final bridge call can finish later. Zero
+makes a single observation without retries. For a new launch that observation
+checks foreground health and, only if yuu is confirmed, reads its UI. Exit codes
 are 0 for a result, 1 for a refused or unverified operation and 2 for usage.
 Check the result fields even on success, including `private` and `state`.
 

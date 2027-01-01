@@ -9,6 +9,7 @@ from typing import Any
 import android_mcp as bridge
 
 YUU = "com.yuurewards.app"
+PACKAGE = re.compile(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", re.ASCII)
 SERVICE_ID = YUU + ":id/serviceNameTextView"
 # The current bridge rejects any input outside this portrait viewport.
 WIDTH, HEIGHT = 720, 1280
@@ -259,7 +260,7 @@ class Phone:
     ) -> Screen:
         # Poll only reads. Each individual RPC has its own bridge timeout.
         deadline = time.monotonic() + self.timeout
-        while True:
+        while not self.timeout or time.monotonic() < deadline:
             try:
                 # An acknowledged launch can leave the launcher in front. Poll
                 # diagnostics first so we never inspect it as if it were yuu.
@@ -274,6 +275,8 @@ class Phone:
                         or health["yuu_anr_dialog"] is not False
                     ):
                         raise Failure("transition")
+                    if self.timeout and time.monotonic() >= deadline:
+                        raise Failure("timeout")
                 screen = self.screen()
                 if test(screen):
                     return screen
@@ -281,9 +284,10 @@ class Phone:
                 if str(err) != "transition":
                     raise
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise Failure("timeout")
+            if not self.timeout or remaining <= 0:
+                break
             time.sleep(min(0.5, remaining))
+        raise Failure("timeout")
 
     def send(self, action: str, *args: int) -> None:
         self.effect = "unknown"
@@ -294,9 +298,16 @@ class Phone:
         if not isinstance(result, dict):
             raise Failure("check_before_retry")
         if action == "yuu":
-            if result.get("requested") != "yuu" or result.get("foreground") not in (
-                YUU,
-                "unknown",
+            # The bridge samples focus right after am start. Even a named
+            # launcher here is only an acknowledgement. Verify in wait().
+            focus = result.get("foreground")
+            if (
+                result.get("requested") != "yuu"
+                or not isinstance(focus, str)
+                or len(focus) > 255
+                or (
+                    focus not in ("unknown", "android") and not PACKAGE.fullmatch(focus)
+                )
             ):
                 raise Failure("launch_unverified")
         elif result.get("ok") is not True or len(result) != 1:

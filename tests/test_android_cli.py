@@ -142,14 +142,15 @@ def test_invalid_acknowledgment_is_an_unknown_outcome(phone, capsys):
     assert send.call_args_list.count(call("tap", 448, 985)) == 1
 
 
+@pytest.mark.parametrize("focus", ["unknown", "com.android.launcher3", YUU])
 def test_catalog_from_launcher_waits_for_webview_without_relaunch(
-    phone, capsys, monkeypatch
+    phone, capsys, monkeypatch, focus
 ):
     state, send = phone
     monkeypatch.setattr("android_ui.time.sleep", lambda _: None)
     launcher = {**HEALTH, "yuu_foreground": False}
     state["health"] = iter([launcher, launcher, HEALTH]).__next__
-    state["yuu"] = {"requested": "yuu", "foreground": "unknown"}
+    state["yuu"] = {"requested": "yuu", "foreground": focus}
     state["ui"] = iter([[node("Splash")], HOME, HOME, TABS[:1], EMPTY]).__next__
     assert run(capsys, "yuu", "games")["state"] == "empty"
     assert send.call_args_list[:6] == [
@@ -162,6 +163,53 @@ def test_catalog_from_launcher_waits_for_webview_without_relaunch(
     ]
     assert send.call_args_list.count(call("yuu")) == 1
     assert send.call_args_list.count(call("tap", 448, 985)) == 1
+
+
+def test_launch_acknowledgment_rejects_malformed_package(phone, capsys):
+    state, send = phone
+    state["health"] = {**HEALTH, "yuu_foreground": False}
+    state["yuu"] = {"requested": "yuu", "foreground": "bad/Activity"}
+    result = run(capsys, "yuu", "open", success=False)
+    assert result == {"ok": False, "error": "launch_unverified", "effect": "unknown"}
+    assert send.call_args_list == [call("status"), call("health"), call("yuu")]
+
+
+def test_slow_launch_health_consumes_wait_budget(phone, capsys, monkeypatch):
+    state, send = phone
+    clock = Mock()
+    clock.monotonic.return_value = 10
+    monkeypatch.setattr("android_ui.time", clock)
+
+    def health():
+        if call("yuu") not in send.call_args_list:
+            return {**HEALTH, "yuu_foreground": False}
+        clock.monotonic.return_value = 12
+        return HEALTH
+
+    state["health"] = health
+    state["yuu"] = {"requested": "yuu", "foreground": YUU}
+    result = run(capsys, "--timeout", "1", "yuu", "open", success=False)
+    assert result == {"ok": False, "error": "timeout", "effect": "acknowledged"}
+    assert send.call_args_list == [
+        call("status"),
+        call("health"),
+        call("yuu"),
+        call("health"),
+    ]
+
+
+def test_zero_budget_one_immediate_launch_observation(phone, capsys):
+    state, send = phone
+    state["health"] = iter([{**HEALTH, "yuu_foreground": False}, HEALTH]).__next__
+    state["yuu"] = {"requested": "yuu", "foreground": "unknown"}
+    assert run(capsys, "--timeout", "0", "yuu", "open")["app"] == YUU
+    assert send.call_args_list == [
+        call("status"),
+        call("health"),
+        call("yuu"),
+        call("health"),
+        call("ui"),
+    ]
 
 
 @pytest.mark.parametrize(
