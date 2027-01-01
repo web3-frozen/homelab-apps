@@ -48,7 +48,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private Runnable onDown = () -> {}, onScreen = () -> {}, onRelease = () -> {};
     private Runnable onDetach = () -> {};
     private int failKind = -1;
-    private int syncs, coverAt;
+    private int syncs, coverAt, checksUntilFocusLoss;
     private long holdMs = 30000;
     private long frameMs = 30000, registrationDelay;
     private static byte[] controlSignature = new byte[32];
@@ -82,6 +82,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     public int getDefaultDisplayRotation() { return rotation; }
     public ActivityTaskManager.RootTaskInfo getFocusedRootTaskInfo() {
         assert interactive && !locked && !keyguard && !safe && ActivityManager.user == 0;
+        if (checksUntilFocusLoss > 0 && --checksUntilFocusLoss == 0) return null;
         return top;
     }
     public void userActivity(int id, long t, int event, int flags) {
@@ -590,6 +591,12 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         changedCapture.onScreen = () -> UiAutomation.root.text = "Exit";
         changedCapture.check(1, "0!controls_changed");
         assert changedCapture.image.buffer.closed;
+        VerifyPlay changedFocus = new VerifyPlay(false);
+        // Keep focus through snapshot validation and the second controls
+        // read, then lose it at the very last check before writing the PNG.
+        changedFocus.onScreen = () -> changedFocus.checksUntilFocusLoss = 3;
+        changedFocus.check(1, "0!window_changed");
+        assert changedFocus.image.buffer.closed;
         for (long hold : new long[]{-1, 0, 900000}) {
             VerifyPlay delayed = new VerifyPlay(false);
             delayed.holdMs = hold;

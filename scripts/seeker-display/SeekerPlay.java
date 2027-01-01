@@ -400,12 +400,13 @@ public final class SeekerPlay extends WindowInfosListener
             Bitmap preview = Bitmap.createScaledBitmap(copy, width / 2, height / 2, true);
             if (!preview.compress(Bitmap.CompressFormat.PNG, 100, png) || png.size() > 3500000) return;
         }
-        if (MessageDigest.isEqual(controls, currentControls()) && focused() && unchanged()) {
-            captureCheck = null;
-            new DataOutputStream(System.out).writeLong(until);
-            System.out.write(controls);
-            png.writeTo(System.out);
-        }
+        if (!MessageDigest.isEqual(controls, currentControls())) return;
+        captureCheck = "window_changed";
+        if (!focused() || !unchanged()) return;
+        captureCheck = null;
+        new DataOutputStream(System.out).writeLong(until);
+        System.out.write(controls);
+        png.writeTo(System.out);
     }
 
     private boolean motion(IInputManager input, long down, int kind, float px, float py) throws Exception {
