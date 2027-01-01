@@ -1,0 +1,269 @@
+# Only the fixed USB container may request the phone. The existing namespace
+# deny policy leaves the registrar and the pairing pod isolated from the LAN.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: reserve-android-seeker
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: usesPhone
+      expression: >-
+        (object.spec.containers + object.spec.?initContainers.orValue([])).exists(c,
+          has(c.resources) &&
+          ((has(c.resources.limits) && 'devices.homelab.local/seeker' in c.resources.limits) ||
+          (has(c.resources.requests) && 'devices.homelab.local/seeker' in c.resources.requests)))
+    - name: hasIdentity
+      expression: >-
+        request.namespace == 'android' &&
+        object.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) &&
+          v.persistentVolumeClaim.claimName == 'android-seeker-home')
+  validations:
+    - message: The Seeker USB device and identity require a managed Android pod.
+      expression: >-
+        (!variables.usesPhone && !variables.hasIdentity) ||
+        (request.namespace == 'android' && variables.usesPhone && variables.hasIdentity &&
+          request.userInfo.username in ['system:serviceaccount:kube-system:replicaset-controller', 'system:kube-controller-manager'] &&
+          object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'ReplicaSet' &&
+            o.name.startsWith('android-seeker-pair-') && o.?controller.orValue(false)) &&
+          has(object.spec.nodeSelector) && object.spec.nodeSelector['kubernetes.io/hostname'] == 'k3s-worker-5' &&
+          object.spec.containers.size() == 1 && object.spec.containers[0].name == 'usb' &&
+          object.spec.?initContainers.orValue([]).all(c, !has(c.resources) ||
+            ((!has(c.resources.limits) || !('devices.homelab.local/seeker' in c.resources.limits)) &&
+            (!has(c.resources.requests) || !('devices.homelab.local/seeker' in c.resources.requests)))))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: reserve-android-seeker
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: reserve-android-seeker
+  validationActions: [Deny]
+---
+# Direct pod creation is blocked above. Also guard the two upstream controllers
+# so a different Deployment or a hand-made ReplicaSet cannot claim the volume.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: android-seeker-workloads
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, replicasets]
+  matchConditions:
+    - name: identity-volume
+      expression: >-
+        request.namespace == 'android' &&
+        object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) &&
+          v.persistentVolumeClaim.claimName == 'android-seeker-home')
+  validations:
+    - message: Only the GitOps controller and its Kubernetes controllers may manage the Seeker pod.
+      expression: >-
+        request.dryRun == true ||
+        (request.resource.resource == 'deployments' && object.metadata.name == 'android-seeker-pair' &&
+          request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller') ||
+        (request.userInfo.username in ['system:serviceaccount:kube-system:deployment-controller', 'system:kube-controller-manager'] &&
+          ((request.resource.resource == 'replicasets' &&
+            object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'Deployment' &&
+              o.name == 'android-seeker-pair' && o.?controller.orValue(false))) ||
+          (request.resource.resource == 'deployments' && object.metadata.name == 'android-seeker-pair' &&
+            request.operation == 'UPDATE')))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: android-seeker-workloads
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: android-seeker-workloads
+  validationActions: [Deny]
+---
+# No interactive Kubernetes subresource may reach the pairing or registrar pod.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: android-seeker-sessions
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT, UPDATE]
+        resources: [pods/exec, pods/attach, pods/portforward, pods/proxy, pods/ephemeralcontainers]
+  validations:
+    - message: Interactive access to Seeker pods is disabled.
+      expression: request.namespace != 'android' || !request.name.startsWith('android-seeker-')
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: android-seeker-sessions
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: android-seeker-sessions
+  validationActions: [Deny]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: android-seeker-usb
+  namespace: android
+spec:
+  selector:
+    matchLabels: {app: android-seeker-usb}
+  template:
+    metadata:
+      labels: {app: android-seeker-usb}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker-5
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      containers:
+        - name: register
+          image: squat/generic-device-plugin:58f5842@sha256:53898d86f5924e28739db357e2bfb08c48556cb2a52da1bf43d3a3d0c7b4ca48
+          args:
+            - --listen=127.0.0.1:8080
+            - --domain=devices.homelab.local
+            - --device
+            - '{"name":"seeker","groups":[{"count":1,"usb":[{"vendor":"0e8d","product":"201d"}]}]}'
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests: {cpu: 10m, memory: 24Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          volumeMounts:
+            - name: plugins
+              mountPath: /var/lib/kubelet/device-plugins
+      volumes:
+        - name: plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: android-seeker-home
+  namespace: android
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 256Mi
+---
+# Verify before cutover. This pod has no Service, login, screen or gesture API.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: android-seeker-pair
+  namespace: android
+  labels: {app: android-seeker-pair}
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 3600
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: android-seeker-pair}
+  template:
+    metadata:
+      labels: {app: android-seeker-pair}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker-5
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: seeker-identity
+          image: &image budtmo/docker-android:emulator_playstore_14.0_v3.9.1-p3@sha256:af534a3f8d968e9e86a10d39dd7bbed874f4f7686f9d269389e701089eb7df70
+          command: [/usr/bin/python3, -I, -S, /usb/seeker.py, identity]
+          securityContext: &usb
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 24Mi}
+            limits: {cpu: 250m, memory: 96Mi}
+          volumeMounts: &mounts
+            - name: data
+              mountPath: /data
+            - name: code
+              mountPath: /usb
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: usb
+          image: *image
+          command: [/usr/bin/python3, -I, -S, /usb/seeker.py, serve]
+          # Access only the allocated root-owned device node. No privileged
+          # container, capabilities, hostPath device tree or network listener.
+          securityContext: *usb
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+              devices.homelab.local/seeker: 1
+            limits:
+              cpu: 500m
+              memory: 160Mi
+              devices.homelab.local/seeker: 1
+          readinessProbe:
+            exec:
+              command: [/usr/bin/python3, -I, -S, /usb/seeker.py, ready]
+            periodSeconds: 15
+            timeoutSeconds: 12
+            failureThreshold: 2
+          volumeMounts: *mounts
+      volumes:
+        - name: code
+          configMap:
+            name: android-seeker
+        - name: data
+          persistentVolumeClaim:
+            claimName: android-seeker-home
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi

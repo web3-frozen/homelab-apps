@@ -13,6 +13,42 @@ Required Pod anti-affinity separates the phone from isolated CI runners in
 `actions-runner-system` on the same hostname. Only the active phone reserves
 that space. The KVM registrar on the other worker can coexist with runners.
 
+## Pair the dedicated Seeker
+
+The [USB pairing pod](../../workloads/android/usb.yaml) is a separate,
+isolated workload on `k3s-worker-5`. It has no Service and receives no
+emulator volume. While it is running, both existing control endpoints still
+operate the emulator. Never attach a daily-use handset or a phone that holds
+wallets or recovery material.
+
+1. Connect the spare to the dedicated PVE2 port. Enable **USB debugging** in
+   Developer options, keeping the screen lock. Leave USB tethering, wireless
+   debugging and OEM unlocking off. The pinned infrastructure deployment
+   checks the USB product and hotplugs it to VM 9125.
+2. Check the Android application in Argo CD. Only the USB container receives
+   the allocated character device. The terminated `seeker-identity` init
+   container reports the public ADB fingerprint. Compare all 16 octets with
+   the Android prompt, accepting only an exact match on the spare phone.
+   No device unlock code or key file belongs in chat, logs or Git.
+3. Wait for the pairing pod to be Ready. It checks the allocated device,
+   Android authorization, model and completed boot. This does not verify a
+   yuu login, Google Play or game availability. Keep the emulator active
+   until the phone can be used.
+
+The admission policies restrict the identity volume and device to the
+managed pairing workload and block interactive Kubernetes access (including
+exec, port forwarding and ephemeral containers) to the Seeker pods. The
+identity is generated in a staging directory and published only after both
+files match. Never regenerate an established identity to clear a readiness
+failure. Restore the original volume or re-pair with the owner on the handset.
+
+If the cable or USB mode changes, check the device assignment and pod
+readiness before acting. Recreate the pairing pod if the kernel device
+number changed. Keep `android-seeker-home` for the established ADB identity.
+To undo pairing, stop the USB workload and revoke its debugging authorization
+on the phone before releasing the Proxmox mapping. Leave the emulator PVCs
+in place.
+
 ## First use
 
 Check MCP `status` before signing in. The release image can boot with USB

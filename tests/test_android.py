@@ -45,8 +45,10 @@ def test_rendered_phone_only_on_pve2():
         pytest.skip("Install kubectl to render Kustomize")
     raw = subprocess.check_output(["kubectl", "kustomize", str(ROOT)], text=True)
     objects = list(yaml.safe_load_all(raw))
-    kinds = {obj["kind"]: obj for obj in objects}
-    assert not ({"Ingress", "RoleBinding", "Secret"} & kinds.keys())
+    kinds = {
+        obj["kind"]: obj for obj in objects if "seeker" not in obj["metadata"]["name"]
+    }
+    assert not ({"Ingress", "RoleBinding", "Secret"} & {o["kind"] for o in objects})
     for obj in objects:
         if obj["kind"] in {
             "Namespace",
@@ -139,7 +141,7 @@ def test_rendered_phone_only_on_pve2():
         obj["metadata"]["name"]
         for obj in objects
         if obj["kind"] == "PersistentVolumeClaim"
-    } == {"android-home", "android-home-api36"}
+    } == {"android-home", "android-home-api36", "android-seeker-home"}
     assert all(
         "Delete=false"
         in obj["metadata"]["annotations"]["argocd.argoproj.io/sync-options"]
@@ -183,7 +185,11 @@ def test_rendered_phone_only_on_pve2():
     )
     configs = {o["metadata"]["name"] for o in objects if o["kind"] == "ConfigMap"}
     assert configs == {
-        v["configMap"]["name"] for v in phone["volumes"] if "configMap" in v
+        v["configMap"]["name"]
+        for obj in objects
+        if obj["kind"] == "Deployment"
+        for v in obj["spec"]["template"]["spec"]["volumes"]
+        if "configMap" in v
     }
     services = {
         o["metadata"]["name"]: o["spec"] for o in objects if o["kind"] == "Service"
