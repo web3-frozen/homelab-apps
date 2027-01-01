@@ -254,11 +254,26 @@ class Phone:
     def screen(self) -> Screen:
         return parse_screen(read("ui"), self.app)
 
-    def wait(self, test: Callable[[Screen], bool]) -> Screen:
+    def wait(
+        self, test: Callable[[Screen], bool], *, launching: bool = False
+    ) -> Screen:
         # Poll only reads. Each individual RPC has its own bridge timeout.
         deadline = time.monotonic() + self.timeout
         while True:
             try:
+                # An acknowledged launch can leave the launcher in front. Poll
+                # diagnostics first so we never inspect it as if it were yuu.
+                if launching:
+                    health = diagnostics("health")
+                    if health["yuu_anr_dialog"] is True:
+                        raise Failure("not_responding")
+                    if health["display_asleep"] is not False:
+                        raise Failure("check_display")
+                    if (
+                        health["yuu_foreground"] is not True
+                        or health["yuu_anr_dialog"] is not False
+                    ):
+                        raise Failure("transition")
                 screen = self.screen()
                 if test(screen):
                     return screen
@@ -295,15 +310,22 @@ class Phone:
         rid: str | None,
         *,
         dry_run: bool = False,
+        expect: str | None = None,
     ) -> Node:
         target = before.target(text, rid)
+        if expect and before.has(expect):
+            raise Failure("already_visible")
         if not dry_run:
             # Narrow the UI race without assuming an old index still means the same thing.
             fresh = self.screen()
             if fresh.target(text, rid) != target or playtime(before) != playtime(fresh):
                 raise Failure("changed_target")
+            if expect and fresh.has(expect):
+                raise Failure("already_visible")
             left, top, right, bottom = target.bounds
             self.send("tap", (left + right) // 2, (top + bottom) // 2)
+            if expect:
+                self.wait(lambda s: s.has(expect))
         return target
 
     def open_yuu(self) -> Screen:
@@ -315,6 +337,7 @@ class Phone:
             if uptime is None or load is None or (uptime < 300 and load > 2):
                 raise Failure("boot_busy")
             self.send("yuu")
+            return self.wait(lambda s: bool(s.nodes), launching=True)
         return self.wait(lambda s: bool(s.nodes))
 
     def games(self, active: bool) -> dict[str, Any]:
@@ -344,7 +367,7 @@ class Phone:
         if empty_tab(screen) == tab:
             return {"tab": tab, "state": "empty"}
         # No verified game-card schema yet. Never infer eligibility from a missing banner.
-        return {"tab": tab, "state": "inspect"}
+        return {"requested_tab": tab, "tab_verified": False, "state": "inspect"}
 
 
 def yuu_home(screen: Screen) -> bool:
@@ -379,6 +402,6 @@ def content(screen: Screen) -> bool:
         and n.enabled
         and (n.text or n.desc)
         and not n.rid.startswith("simple-tab-")
-        and n.text not in ("關閉", "Playtime")
+        and not {"關閉", "Close", "Playtime"}.intersection((n.text, n.desc))
         for n in screen.nodes
     )

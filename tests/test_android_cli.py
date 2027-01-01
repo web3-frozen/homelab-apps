@@ -142,14 +142,50 @@ def test_invalid_acknowledgment_is_an_unknown_outcome(phone, capsys):
     assert send.call_args_list.count(call("tap", 448, 985)) == 1
 
 
-def test_catalog_from_launcher_waits_for_webview_without_relaunch(phone, capsys):
+def test_catalog_from_launcher_waits_for_webview_without_relaunch(
+    phone, capsys, monkeypatch
+):
     state, send = phone
-    state["health"] = {**HEALTH, "yuu_foreground": False}
+    monkeypatch.setattr("android_ui.time.sleep", lambda _: None)
+    launcher = {**HEALTH, "yuu_foreground": False}
+    state["health"] = iter([launcher, launcher, HEALTH]).__next__
     state["yuu"] = {"requested": "yuu", "foreground": "unknown"}
     state["ui"] = iter([[node("Splash")], HOME, HOME, TABS[:1], EMPTY]).__next__
     assert run(capsys, "yuu", "games")["state"] == "empty"
+    assert send.call_args_list[:6] == [
+        call("status"),
+        call("health"),
+        call("yuu"),
+        call("health"),
+        call("health"),
+        call("ui"),
+    ]
     assert send.call_args_list.count(call("yuu")) == 1
     assert send.call_args_list.count(call("tap", 448, 985)) == 1
+
+
+@pytest.mark.parametrize(
+    ("after", "error"),
+    [
+        ({**HEALTH, "yuu_foreground": False}, "timeout"),
+        ({**HEALTH, "yuu_anr_dialog": True}, "not_responding"),
+        (bridge.ToolError("Private mode. Operator in control."), "private"),
+    ],
+)
+def test_unconfirmed_foreground_after_launch_never_reads_another_app(
+    phone, capsys, after, error
+):
+    state, send = phone
+    state["health"] = iter([{**HEALTH, "yuu_foreground": False}, after]).__next__
+    state["yuu"] = {"requested": "yuu", "foreground": "unknown"}
+    result = run(capsys, "--timeout", "0", "yuu", "open", success=False)
+    assert result == {"ok": False, "error": error, "effect": "acknowledged"}
+    assert send.call_args_list == [
+        call("status"),
+        call("health"),
+        call("yuu"),
+        call("health"),
+    ]
 
 
 def test_switch_to_active_and_leave_empty_tab_alone(phone, capsys):
@@ -167,7 +203,12 @@ def test_switch_to_active_and_leave_empty_tab_alone(phone, capsys):
 def test_cards_are_never_selected_or_inferred_from_just_the_tabs(phone, capsys):
     state, send = phone
     state["ui"] = iter([ACTIVE, ACTIVE, TABS + [node("New card")]]).__next__
-    assert run(capsys, "yuu", "games")["state"] == "inspect"
+    assert run(capsys, "yuu", "games") == {
+        "ok": True,
+        "state": "inspect",
+        "requested_tab": "catalog",
+        "tab_verified": False,
+    }
     assert [c for c in send.call_args_list if c.args[0] == "tap"] == [
         call("tap", 120, 1210)
     ]
@@ -180,6 +221,19 @@ def test_cards_are_never_selected_or_inferred_from_just_the_tabs(phone, capsys):
     assert run(capsys, "yuu", "games", success=False)["error"] == "unverified_playtime"
     state["ui"] = [node("Some other view")]
     assert run(capsys, "yuu", "games", success=False)["error"] == "need_yuu_home"
+
+
+def test_close_description_is_not_loaded_content(phone, capsys, monkeypatch):
+    state, send = phone
+    monkeypatch.setattr("android_ui.time.sleep", lambda _: None)
+    loading = TABS + [node("") | {"content-desc": "關閉"}]
+    state["ui"] = iter([ACTIVE, ACTIVE, loading, EMPTY]).__next__
+    assert run(capsys, "yuu", "games") == {
+        "ok": True,
+        "tab": "catalog",
+        "state": "empty",
+    }
+    assert send.call_args_list.count(call("tap", 120, 1210)) == 1
 
 
 @pytest.mark.parametrize(
@@ -294,6 +348,16 @@ def test_postcondition_timeout_reports_acknowledged_tap(phone, capsys):
     )
     assert result == {"ok": False, "error": "timeout", "effect": "acknowledged"}
     assert send.call_args_list.count(call("tap", 448, 985)) == 1
+
+
+@pytest.mark.parametrize("already", [True, False])
+def test_tap_refuses_preexisting_postcondition(phone, capsys, already):
+    state, send = phone
+    both = HOME + [node("Next")]
+    state["ui"] = iter([both if already else HOME, both]).__next__
+    result = run(capsys, "tap", "--text", "yuu 玩樂", "--expect", "Next", success=False)
+    assert result == {"ok": False, "error": "already_visible"}
+    assert all(c.args[0] != "tap" for c in send.call_args_list)
 
 
 @pytest.mark.parametrize(

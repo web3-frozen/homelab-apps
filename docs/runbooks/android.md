@@ -300,7 +300,8 @@ cli-anything-android --json yuu games --active
 
 The last three commands may open yuu or switch views. The games commands
 recognize the Traditional Chinese home tile and Playtime tabs. They report
-`empty` only on a recognized empty view. `inspect` needs a closer look.
+`empty` only on a recognized empty view. `inspect` returns the requested
+tab and `tab_verified=false` when the selected tab cannot be confirmed.
 Neither establishes why a game is unavailable. Checking a tab never installs,
 launches or plays a game. Leave sign-in and Play confirmation to the operator.
 
@@ -315,8 +316,9 @@ cli-anything-android --json tap --text '進行中' --id simple-tab-1 --dry-run
 ```
 
 Remove `--dry-run` only for an intended tap. The selector must resolve to one
-enabled, actionable target on two reads. `--expect` verifies text visibility
-after a tap. Choose text unique to the next view. Each wait has a polling
+enabled, actionable target on two reads. `--expect` refuses to tap if the
+expected label is already visible, then checks for its appearance after
+the tap. Choose text unique to the next view. Each wait has a polling
 budget of 0–60 seconds. A final bridge call can finish later. Exit codes
 are 0 for a result, 1 for a refused or unverified operation and 2 for usage.
 Check the result fields even on success, including `private` and `state`.

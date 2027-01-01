@@ -127,7 +127,7 @@ def wait(phone: Phone, text: str | None, rid: str | None) -> Any:
 @cli.command()
 @click.option("--text", help="Exact visible text or accessibility description.")
 @click.option("--id", "rid", help="Exact resource ID.")
-@click.option("--expect", help="Wait for exact text after tapping once.")
+@click.option("--expect", help="Require exact text to appear after tapping once.")
 @click.option(
     "--dry-run", is_flag=True, help="Resolve and show the target without touching it."
 )
@@ -140,11 +140,9 @@ def tap(
     if expect is not None:
         selector(expect, None)
     phone.ready()
-    target = phone.tap(phone.screen(), text, rid, dry_run=dry_run)
+    target = phone.tap(phone.screen(), text, rid, dry_run=dry_run, expect=expect)
     if dry_run:
         return {"dry_run": True, "target": target.summary(phone.app)}
-    if expect is not None:
-        phone.wait(lambda s: s.has(expect))
     return {"tapped": True, "verified": expect is not None}
 
 
