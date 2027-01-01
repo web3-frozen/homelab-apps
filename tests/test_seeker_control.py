@@ -1349,14 +1349,33 @@ def test_verified_playtime_layer_omits_unknown_control_metadata(device):
     assert not inputs(phone)
 
 
+@pytest.mark.parametrize("switch_tabs", [False, True])
 def test_verified_playtime_layer_allows_only_a_rechecked_display_signal(
-    device, monkeypatch
+    device, monkeypatch, switch_tabs
 ):
     phone, replies = play_page(device)
     launch = active_device(phone, replies, monkeypatch)
     replies["dumpsys", "window", "windows"] = play_layer(
         0, PLAY_ACTIVITY, b"beef", kind="APPLICATION"
     ) + play_layer(1, PLAY_ACTIVITY, b"face")
+    if switch_tabs:
+        ui = ("-tt", "uiautomator", "dump", "/dev/tty")
+        tabs = replies[ui]
+
+        def page(first, second):
+            return tabs.replace(
+                b"</hierarchy>",
+                (element(first) + element(second) + "</hierarchy>").encode(),
+            )
+
+        replies[ui] = page("noCampaignsImage", "目前沒有符合您玩的遊戲")
+
+        def switch_on_ready(size):
+            assert size == 1
+            replies[ui] = page("準備好賺取了嗎？", "打開目錄")
+            return b"R"
+
+        launch.return_value.stdout.read.side_effect = switch_on_ready
     assert phone.dispatch(["keep-awake"]) == {"ok": True}
     launch.return_value.communicate.assert_called_once_with(input=b"\x01", timeout=5)
     assert sum("uiautomator" in c.args for c in phone.adb.call_args_list) == 2

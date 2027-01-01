@@ -96,8 +96,10 @@ or an application window over the same Playtime activity instance. The
 controller requires both public tab controls and rechecks the window and
 activity identities. A layered page only returns allowlisted labels. The
 only permitted touches are the two tab buttons. Back, Home and swipes are
-blocked. A bounded display signal still requires two verified views and
-an unlocked phone. This does not extend screen capture or the private viewer.
+blocked. A bounded display signal still requires two verified views of the
+same unlocked public activity. Switching between the two Playtime tabs
+within that activity can keep the screen awake. The signal cannot select
+a tab. This does not extend screen capture or the private viewer.
 On this activity,
 `window_play_covered` and `window_play_background` report only the position
 of an unverified layer. Both block the read and input. Neither identifies
@@ -467,6 +469,10 @@ The last three commands may open yuu or switch views. The games commands
 recognize the Traditional Chinese home tile and Playtime tabs. They report
 `empty` only on a recognized empty view. `inspect` returns the requested
 tab and `tab_verified=false` when the selected tab cannot be confirmed.
+On the Seeker, this includes a visible Playtime tab strip with all other
+content filtered out or still loading. Check the current view before
+acting again. A visible empty message for the opposite tab still causes
+the command to wait for the requested view.
 Neither establishes why a game is unavailable. Checking a tab never installs,
 launches or plays a game. Leave sign-in and Play confirmation to the operator.
 

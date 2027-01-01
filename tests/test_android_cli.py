@@ -708,6 +708,55 @@ def test_seeker_yuu_navigation_uses_native_midpoints(phone, capsys):
 
 
 @pytest.mark.parametrize(
+    "before,options,tab,x",
+    [
+        (SEEKER_ACTIVE, [], "catalog", 200),
+        (SEEKER_EMPTY, ["--active"], "active", 600),
+    ],
+)
+def test_seeker_filtered_tabs_only_require_inspection(
+    phone, capsys, before, options, tab, x
+):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["ui"] = iter([before, before, SEEKER_TABS[:3]]).__next__
+    assert run(capsys, "--timeout", "0", "yuu", "games", *options) == {
+        "ok": True,
+        "state": "inspect",
+        "requested_tab": tab,
+        "tab_verified": False,
+    }
+    assert [c for c in send.call_args_list if c.args[0] == "tap"] == [
+        call("tap", x, 2524)
+    ]
+
+
+@pytest.mark.parametrize(
+    "after,error",
+    [
+        (SEEKER_ACTIVE, "timeout"),
+        (SEEKER_TABS[:2], "timeout"),
+        (SEEKER_ACTIVE + SEEKER_EMPTY[4:], "unverified_playtime"),
+        (SEEKER_TABS + [node("item")] * 146, "unverified_playtime"),
+    ],
+)
+def test_seeker_unverified_or_stale_tab_never_acknowledges_selection(
+    phone, capsys, after, error
+):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["ui"] = iter([SEEKER_ACTIVE, SEEKER_ACTIVE, after]).__next__
+    assert run(capsys, "--timeout", "0", "yuu", "games", success=False) == {
+        "ok": False,
+        "error": error,
+        "effect": "acknowledged",
+    }
+    assert [c for c in send.call_args_list if c.args[0] == "tap"] == [
+        call("tap", 200, 2524)
+    ]
+
+
+@pytest.mark.parametrize(
     ("viewport", "bounds"),
     [
         (None, "[0,0][720,1280]"),
