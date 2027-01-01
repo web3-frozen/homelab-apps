@@ -49,7 +49,25 @@ To undo pairing, stop the USB workload and revoke its debugging authorization
 on the phone before releasing the Proxmox mapping. Leave the emulator PVCs
 in place.
 
-## First use
+### Seeker controller
+
+The pairing pod has no controller. When the Android Deployment is configured
+with `ANDROID_BACKEND=seeker`, check `cli-anything-android --json status` for a
+native viewport of 1200 by 2670, a completed boot and both required apps. The
+server addresses only a single USB transport. A disconnected phone never
+falls back to the emulator. Keep the spare in portrait orientation, unlock
+it locally and return to Home before using the private viewer. Use the
+handset itself for Play installation, sign-in or an Android system prompt.
+
+Use `cli-anything-android --json yuu games` to navigate to the catalogue.
+The agent receives only filtered yuu navigation labels and bounds. Taps
+require an exact match to the currently visible Play tile or either tab.
+The viewer scales its private frames to 400 by 890 and maps touches back
+to the native display. It can launch yuu and its Play listing from Home.
+Finishing a private session requires a fresh confirmation and a verified
+return to the phone's configured launcher. A locked phone stays private.
+
+## Emulator first use
 
 Check MCP `status` before signing in. The release image can boot with USB
 debugging off. When `setup_required=true`, only `status`, `screenshot`, `tap`

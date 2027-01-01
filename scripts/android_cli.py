@@ -14,7 +14,16 @@ if __name__ == "__main__":
     # -I ignores PYTHONPATH and the working directory. Load the reviewed siblings.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from android_ui import PACKAGE, PRIVATE, YUU, Failure, Phone, diagnostics
+from android_ui import (
+    HEIGHT,
+    PACKAGE,
+    PRIVATE,
+    WIDTH,
+    YUU,
+    Failure,
+    Phone,
+    diagnostics,
+)
 
 
 @click.group(
@@ -155,8 +164,15 @@ def swipe(phone: Phone, direction: str) -> Any:
     screen = phone.screen()
     if not screen.nodes or screen.truncated:
         raise Failure("check_screen")
+    width, height = screen.viewport
     x1, y1, x2, y2 = (
         (360, 990, 360, 350) if direction in ("up", "down") else (590, 640, 130, 640)
+    )
+    x1, y1, x2, y2 = (
+        round(x1 * width / WIDTH),
+        round(y1 * height / HEIGHT),
+        round(x2 * width / WIDTH),
+        round(y2 * height / HEIGHT),
     )
     if direction in ("down", "right"):
         x1, y1, x2, y2 = x2, y2, x1, y1

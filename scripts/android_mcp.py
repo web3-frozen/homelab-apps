@@ -34,6 +34,9 @@ mcp = FastMCP(
         "USB debugging in Settings on the new phone. Wait for play_store=true. "
         "After a reboot, check health and let high guest load settle before opening yuu. "
         "If yuu_anr_dialog=true, leave the dialog to the private operator. "
+        "A 1200 by 2670 viewport is the dedicated Seeker. For that phone, use yuu "
+        "navigation elements or cli-anything-android. Never attempt to unlock it, "
+        "access another app, take a screenshot, install an APK or enter text. "
         "Use the private operator session for login or OTP. "
         "Never enter or capture credentials. Check the app and UI before tapping."
     ),
@@ -296,7 +299,7 @@ def screenshot() -> Image:
 
 @mcp.tool()
 def tap(x: int, y: int) -> dict[str, bool]:
-    """Tap a visible point in the 720 by 1280 portrait display."""
+    """Tap a visible point in the current phone's native portrait display."""
     return command("tap", x, y)
 
 

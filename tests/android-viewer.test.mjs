@@ -9,6 +9,9 @@ const source = await readFile(new URL("../workloads/android/viewer.js", import.m
 const confirmation = "x".repeat(32);
 
 async function display(t, config = {}) {
+  const physical = Boolean(config.physical);
+  const frameWidth = physical ? 400 : 540;
+  const frameHeight = physical ? 890 : 960;
   const events = {};
   const actions = [];
   const polls = [];
@@ -18,24 +21,31 @@ async function display(t, config = {}) {
     dataset: { action },
   }));
   function getElementById(name) {
+    if (physical && (name === "install" || name === "package")) return null;
     return controls[name] ??= { hidden: false };
   }
   function addEventListener(name, callback) {
     events[name] = callback;
   }
-  const document = { getElementById, hidden: false, addEventListener, querySelectorAll: () => buttons };
+  const document = {
+    getElementById, hidden: false, addEventListener, querySelectorAll: () => buttons,
+    ...(physical ? { body: { dataset: { backend: "seeker" } } } : {}),
+  };
   getElementById("finish").hidden = false;
   for (const id of ["screen", "confirm", "controls", "retry"]) getElementById(id).hidden = true;
   const rendered = Promise.withResolvers();
   const paints = [];
   let paintBuffer;
-  const sample = (value) => deflateSync(new Uint8Array(540 * 960 * 3).fill(value)).toString("base64");
+  const sample = (value) => deflateSync(new Uint8Array(frameWidth * frameHeight * 3).fill(value)).toString("base64");
   const first = sample(91);
   let cleared = false;
   const canvas = getElementById("phone");
   Object.assign(canvas, {
-    width: 540, height: 960, addEventListener,
-    getBoundingClientRect: () => ({ top: 10, left: 10, width: 360, height: 640 }),
+    width: frameWidth, height: frameHeight, addEventListener,
+    dataset: config.canvasDataset ?? (physical ? { touchWidth: "1200", touchHeight: "2670" } : undefined),
+    getBoundingClientRect: () => config.box ?? (physical
+      ? { top: 10, left: 10, width: 200, height: 445 }
+      : { top: 10, left: 10, width: 360, height: 640 }),
     setPointerCapture() {},
     getContext: () => config.noCanvas ? null : ({
       createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
@@ -681,4 +691,25 @@ test("end clears live pixels immediately even when another action and close are 
   assert.match(controls.reason.textContent, /未能確認/);
   assert.doesNotMatch(controls.status.textContent, /已連接/);
   assert.deepEqual(actions, [["connect"], ["yuu"], ["close"]]);
+});
+
+test("seeker renders 400x890 and maps portrait touches to 1200x2670 without sideload UI", { timeout: 5000 }, async (t) => {
+  const { controls, events, actions, clock, document } = await display(t, { physical: true });
+  assert.equal(document.getElementById("install"), null);
+  assert.equal(document.getElementById("package"), null);
+  assert.equal(controls.install, undefined);
+  assert.equal(controls.package, undefined);
+  assert.match(controls.status.textContent, /未偵測到 yuu/);
+  assert.doesNotMatch(controls.status.textContent, /Aptoide|APK|安裝/);
+  const point = { pointerId: 9, isPrimary: true, button: 0, clientX: 60, clientY: 105 };
+  events.pointerdown(point);
+  events.pointerup(point);
+  await setImmediate();
+  assert.deepEqual(actions.at(-1), ["tap", 300, 570]);
+  events.pointerdown(point);
+  clock.now = () => 4001;
+  events.pointerup({ ...point, clientX: 999, clientY: -50 });
+  await setImmediate();
+  assert.deepEqual(actions.at(-1), ["swipe", 300, 570, 1199, 0, 3000]);
+  assert.deepEqual(actions.filter(([name]) => name === "yuu-apk" || name === "yuu-status"), []);
 });

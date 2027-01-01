@@ -11,8 +11,9 @@ import android_mcp as bridge
 YUU = "com.yuurewards.app"
 PACKAGE = re.compile(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", re.ASCII)
 SERVICE_ID = YUU + ":id/serviceNameTextView"
-# The current bridge rejects any input outside this portrait viewport.
+# Default portrait viewport for servers that do not report a native screen.
 WIDTH, HEIGHT = 720, 1280
+VIEWPORTS = frozenset(((WIDTH, HEIGHT), (1200, 2670)))
 BOUNDS = re.compile(r"\[(\d{1,4}),(\d{1,4})\]\[(\d{1,4}),(\d{1,4})\]", re.ASCII)
 PRIVATE = re.compile(
     r"password|passcode|sign[ _-]?in|log[ _-]?in|verification code|one.time|"
@@ -91,6 +92,7 @@ class Node:
 class Screen:
     nodes: list[Node]
     truncated: bool
+    viewport: tuple[int, int] = (WIDTH, HEIGHT)
 
     def has(self, text: str | None, rid: str | None = None) -> bool:
         return any(n.matches(text, rid) for n in self.nodes)
@@ -108,12 +110,29 @@ class Screen:
             raise Failure("disabled")
         # yuu exposes the service tile's TextView, not its clickable container.
         tile = node.matches("yuu 玩樂", SERVICE_ID) and self.has("主頁")
-        if node.bounds == (0, 0, WIDTH, HEIGHT) or not (node.clickable or tile):
+        if node.bounds == (0, 0, *self.viewport) or not (node.clickable or tile):
             raise Failure("not_actionable")
         return node
 
 
-def parse_screen(raw: Any, app: str) -> Screen:
+def parse_viewport(value: Any) -> tuple[int, int]:
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or type(value[0]) is not int
+        or type(value[1]) is not int
+        or (value[0], value[1]) not in VIEWPORTS
+    ):
+        raise Failure("invalid_reply")
+    return value[0], value[1]
+
+
+def parse_screen(
+    raw: Any, app: str, viewport: tuple[int, int] = (WIDTH, HEIGHT)
+) -> Screen:
+    if viewport not in VIEWPORTS:
+        raise Failure("unsupported_viewport")
+    width, height = viewport
     if not isinstance(raw, list) or len(raw) > 150:
         raise Failure("invalid_ui")
     visible = []
@@ -135,7 +154,7 @@ def parse_screen(raw: Any, app: str) -> Screen:
         left, top, right, bottom = map(int, match.groups())
         if not (left < right and top < bottom):
             continue  # Android also includes clipped and off-screen nodes.
-        if right > WIDTH or bottom > HEIGHT:
+        if right > width or bottom > height:
             raise Failure("unsupported_viewport")
         visible.append(
             Node(
@@ -147,7 +166,7 @@ def parse_screen(raw: Any, app: str) -> Screen:
                 row.get("clickable") == "true",
             )
         )
-    return Screen(visible, len(raw) == 150)
+    return Screen(visible, len(raw) == 150, viewport)
 
 
 def read(action: str) -> Any:
@@ -159,6 +178,12 @@ def read(action: str) -> Any:
             raise Failure("private") from None
         if message.startswith(("Sign-in window.", "Password field visible.")):
             raise Failure("private_screen") from None
+        if message == "Unlock the Seeker locally and keep it in portrait orientation.":
+            raise Failure("check_unlock_and_portrait") from None
+        if message == "Use the dedicated Seeker with yuu or the home screen visible.":
+            raise Failure("check_foreground") from None
+        if message == "Unverified Seeker model or display size.":
+            raise Failure("unsupported_device") from None
         if message in (
             "Cannot verify the foreground window.",
             "Could not read the UI hierarchy.",
@@ -185,6 +210,8 @@ def diagnostics(action: str) -> dict[str, Any]:
         flags = ("private", "setup_required", "booted", "play_store", "yuu")
         if data.get("private") is not False:
             raise Failure("invalid_reply")
+        if "viewport" in data:
+            extra["viewport"] = list(parse_viewport(data["viewport"]))
         if "android_version" in data:
             version = data["android_version"]
             if not isinstance(version, str) or not re.fullmatch(
@@ -223,8 +250,10 @@ class Phone:
         self.app = app
         self.timeout = timeout
         self.effect: str | None = None
+        self.viewport: tuple[int, int] | None = None
 
     def ready(self, *, wake: bool = False, launch: bool = False) -> dict[str, Any]:
+        self.viewport = None
         status = diagnostics("status")
         if status.get("private") is not False:
             raise Failure("private")
@@ -236,6 +265,11 @@ class Phone:
             raise Failure("not_ready")
         if self.app == YUU and status.get("yuu") is not True:
             raise Failure("not_installed")
+        self.viewport = (
+            parse_viewport(status["viewport"])
+            if "viewport" in status
+            else (WIDTH, HEIGHT)
+        )
         health = diagnostics("health")
         if health.get("yuu_anr_dialog") is True:
             raise Failure("not_responding")
@@ -253,7 +287,9 @@ class Phone:
         return health
 
     def screen(self) -> Screen:
-        return parse_screen(read("ui"), self.app)
+        if self.viewport is None:
+            raise Failure("not_ready")
+        return parse_screen(read("ui"), self.app, self.viewport)
 
     def wait(
         self, test: Callable[[Screen], bool], *, launching: bool = False

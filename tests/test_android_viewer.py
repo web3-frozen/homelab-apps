@@ -1372,3 +1372,254 @@ def test_https_identity_boundary_frame_stream_and_revocation(
     assert https("/video", "POST", b"[]", owner)[0] == 403
     log = capsys.readouterr()
     assert not log.out and not log.err
+
+
+def physical_mode(view, monkeypatch):
+    monkeypatch.setattr(view.phone, "PHYSICAL", True)
+    guard = Mock(return_value="com.yuurewards.app/.Main")
+    home = Mock(side_effect=lambda package: package == "test.launcher")
+    monkeypatch.setattr(view.phone, "require_operator_screen", guard)
+    monkeypatch.setattr(view.phone, "physical_home", home)
+    return guard, home
+
+
+def physical_raw(view, tmp_path):
+    row = bytearray()
+    for x in range(view.PHYSICAL_WIDTH):
+        row.extend((x % 256, 1, 2, 255))
+    tail = bytes((9, 11, 22, 255)) * view.PHYSICAL_WIDTH
+    source = bytearray(
+        struct.pack("<4I", view.PHYSICAL_WIDTH, view.PHYSICAL_HEIGHT, 1, 1)
+    )
+    source.extend(row)
+    source.extend(tail * (view.PHYSICAL_HEIGHT - 1))
+    path = tmp_path / "physical.rgb"
+    path.write_bytes(source)
+    return source, path
+
+
+def test_physical_geometry_requires_portrait_rgba_and_downsamples(view, tmp_path):
+    source, _ = physical_raw(view, tmp_path)
+    frame = view.display_physical_rgb(source)
+    assert (
+        len(frame)
+        == view.PHYSICAL_FRAME
+        == view.PHYSICAL_STREAM_WIDTH * view.PHYSICAL_STREAM_HEIGHT * 3
+    )
+    assert frame[:3] == bytes((0, 1, 2))
+    assert frame[3:6] == bytes((3, 1, 2))  # Every third source pixel, skipping x=1/2.
+    assert frame[400 * 3 - 3 : 400 * 3] == bytes((173, 1, 2))
+    assert frame[400 * 3 : 400 * 3 + 3] == bytes((9, 11, 22))  # Source row 3.
+    assert frame[-3:] == bytes((9, 11, 22))
+    rotated = bytearray(source)
+    rotated[:16] = struct.pack("<4I", view.PHYSICAL_HEIGHT, view.PHYSICAL_WIDTH, 1, 1)
+    wrong_format = bytearray(source)
+    wrong_format[8:12] = struct.pack("<I", 2)
+    for bad in (source[:-1], source + b"x", rotated, wrong_format):
+        with pytest.raises(view.Denied):
+            view.display_physical_rgb(bad)
+
+
+def test_physical_video_uses_only_guarded_bounded_screencap(view, monkeypatch):
+    guard, _ = physical_mode(view, monkeypatch)
+    owner = grant(view, monkeypatch)
+    guard.reset_mock()
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.respond = Mock()
+    viewer.snapshots = Mock()
+    viewer.send_event = Mock(return_value=True)
+    viewer.capture = Mock(side_effect=AssertionError("screenrecord must not start"))
+    viewer.video(owner)
+    guard.assert_called_once_with()
+    viewer.capture.assert_not_called()
+    viewer.respond.assert_called_once_with(200, kind="text/event-stream")
+    viewer.send_event.assert_called_once_with(owner, b": connected\n\n")
+    assert viewer.snapshots.call_args.args[0] == owner
+    assert viewer.snapshots.call_args.args[1] > time.monotonic()
+
+    guard.side_effect = view.phone.Refused("locked")
+    blocked = view.Viewer.__new__(view.Viewer)
+    blocked.respond = Mock()
+    blocked.snapshots = Mock()
+    blocked.send_event = Mock()
+    blocked.capture = Mock()
+    with pytest.raises(view.phone.Refused):
+        blocked.video(owner)
+    blocked.respond.assert_not_called()
+    blocked.snapshots.assert_not_called()
+    blocked.capture.assert_not_called()
+
+    guard.side_effect = None
+    with pytest.raises(view.Denied):
+        blocked.video("invalid")
+    assert view.phone.dispatch(["status"]) == {"private": True}
+
+
+def test_physical_capture_uses_adb_prefix_and_operator_guard(view, monkeypatch):
+    guard, _ = physical_mode(view, monkeypatch)
+    owner = grant(view, monkeypatch)
+    guard.reset_mock()
+    prefix = ["/synthetic/adb", "-d"]
+    adb_prefix = Mock(return_value=prefix)
+    monkeypatch.setattr(view.phone, "adb_prefix", adb_prefix)
+    proc = Mock(stdout=None)
+    popen = Mock(return_value=proc)
+    monkeypatch.setattr(view.subprocess, "Popen", popen)
+    viewer = view.Viewer.__new__(view.Viewer)
+    with viewer.capture(owner, "screencap") as running:
+        assert running is proc
+    assert popen.call_args.args[0] == [*prefix, "shell", "-T", "screencap"]
+    guard.assert_called_once_with()
+    proc.terminate.assert_called_once_with()
+    assert proc.stdout is None
+
+
+def test_physical_snapshots_stream_scaled_frames_and_recheck_frames(
+    view, tmp_path, monkeypatch
+):
+    guard, _ = physical_mode(view, monkeypatch)
+    owner = grant(view, monkeypatch)
+    guard.reset_mock()
+    _, path = physical_raw(view, tmp_path)
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.connection = Mock()
+    viewer.connection.gettimeout.return_value = 8
+    viewer.wfile = Mock()
+    now = 0.0
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: now
+
+    def sleep(seconds):
+        nonlocal now
+        now = 5.0
+
+    clock.sleep.side_effect = sleep
+    monkeypatch.setattr(view, "time", clock)
+    calls = []
+
+    @contextmanager
+    def capture(cookie, action):
+        assert cookie == owner and action == "screencap"
+        calls.append(action)
+        with path.open("rb") as stream:
+            proc = Mock(stdout=stream)
+            proc.wait.return_value = 0
+            yield proc
+
+    monkeypatch.setattr(viewer, "capture", capture)
+    viewer.snapshots(owner, 5.0)
+    assert calls == ["screencap"]
+    events = [call.args[0] for call in viewer.wfile.write.call_args_list]
+    frames = [
+        zlib.decompress(base64.b64decode(e[5:]))
+        for e in events
+        if e.startswith(b"data:")
+    ]
+    assert len(frames) == 1 and len(frames[0]) == view.PHYSICAL_FRAME
+    assert frames[0][:6] == bytes((0, 1, 2, 3, 1, 2))
+    assert events[-1] == b": capture-expired\n\n"
+    assert guard.call_count >= 1
+
+    guard.side_effect = view.phone.Refused("locked")
+    blocked = Mock()
+    blocked.connection.gettimeout.return_value = 8
+    blocked.wfile = Mock()
+    with pytest.raises(view.phone.Refused):
+        view.Viewer.send_event(blocked, owner, b"data:frame")
+    blocked.wfile.write.assert_not_called()
+    guard.side_effect = None
+    guard.return_value = False
+    with pytest.raises(view.phone.Refused):
+        view.Viewer.send_event(blocked, owner, b"data:frame")
+    blocked.wfile.write.assert_not_called()
+    assert viewer.connection.settimeout.call_args_list[-2:] == [
+        call(view.WRITE_TIMEOUT),
+        call(8),
+    ]
+
+
+def test_physical_actions_route_guard_home_and_no_device_settings(view, monkeypatch):
+    guard, physical_home = physical_mode(view, monkeypatch)
+    nonce, data = begin(view)
+    monkeypatch.setattr(view, "authorize", Mock())
+    owner = view.session.authenticate(nonce, data)
+    phone = view.phone
+    phone.adb.reset_mock()
+    gesture = Mock(return_value={"ok": True})
+    monkeypatch.setattr(phone, "gesture", gesture)
+    assert view.session.action(owner, TAB, ["connect"]) == {"yuu": False}
+    assert phone.adb.call_args_list == [
+        call("shell", "pm", "list", "packages", phone.YUU)
+    ]
+    gesture.assert_not_called()
+    install = Mock(return_value={"yuu": True})
+    monkeypatch.setattr(phone, "install_yuu_apk", install)
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, ["yuu-apk"])
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, ["yuu-status"])
+    install.assert_not_called()
+
+    guard.return_value = "test.launcher/.Home"
+    for action in (
+        ["wake"],
+        ["enter"],
+        ["delete"],
+        ["tap", 10, 11],
+        ["swipe", 10, 500, 20, 200, 300],
+    ):
+        with pytest.raises(view.Denied):
+            view.session.action(owner, TAB, action)
+    gesture.assert_not_called()
+    guard.return_value = "com.yuurewards.app/.Main"
+    assert view.session.action(owner, TAB, ["home"]) == {"ok": True}
+    gesture.assert_called_once_with("home", [])
+    physical_home.assert_not_called()
+
+    gesture.reset_mock()
+    command = prepare_handoff(view, owner)
+    guard.side_effect = [
+        "com.yuurewards.app/.Main",
+        "com.android.launcher3/.Launcher",
+        "test.launcher/.Home",
+    ]
+    monkeypatch.setattr(view.time, "sleep", Mock())
+    assert view.session.action(owner, TAB, command) == {"private": False}
+    assert physical_home.call_args_list == [
+        call("com.android.launcher3"),
+        call("test.launcher"),
+    ]
+    gesture.assert_called_once_with("home", [])
+    assert not (phone.STATE / "private").exists()
+    assert not (phone.WEB / "active").exists()
+
+
+def test_physical_page_static_config_and_no_sideload_ui(view, https, monkeypatch):
+    physical_mode(view, monkeypatch)
+    nonce, data = begin(view)
+    monkeypatch.setattr(view, "authorize", Mock())
+    owner = view.session.authenticate(nonce, data)
+    cookie = f"{view.COOKIE}={owner}"
+    status, headers, body = https("/", cookie=cookie)
+    assert status == 200
+    html = body.decode()
+    assert 'width="400" height="890"' in html
+    assert 'data-touch-width="1200" data-touch-height="2670"' in html
+    assert '<body class="physical" data-backend="seeker">' in html
+    assert "aspect-ratio: 400 / 890" in html
+    assert "SEEKER" in html and "Android 16" not in html
+    assert 'id="install"' not in html and "yuu-apk" not in html
+    assert "Aptoide" not in html and "APK" not in html
+    assert '<script src="/viewer.js" defer></script>' in html
+    assert html.count("<script") == 1 and "javascript:" not in html
+    csp = headers["Content-Security-Policy"]
+    assert "script-src 'self'" in csp and "unsafe-eval" not in csp
+    assert https("/?width=999", cookie=cookie)[0] == 403
+    assert https("/viewer.js", cookie=cookie)[0] == 200
+    monkeypatch.setattr(view.phone, "PHYSICAL", False)
+    emulator = view.render_page().decode()
+    assert 'width="540" height="960"' in emulator
+    assert 'data-touch-width="720" data-touch-height="1280"' in emulator
+    assert 'data-backend="emulator"' in emulator
+    assert "ANDROID 16" in emulator and 'id="install"' in emulator
+    assert "{{" not in emulator and "{{" not in html

@@ -1,0 +1,239 @@
+"""Offline Seeker guards. Synthetic ADB replies only."""
+
+import json
+from pathlib import Path
+from unittest.mock import Mock, call
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1] / "workloads/android"
+APP = "com.yuurewards.app"
+DISPLAY = b"  init=1200x2670 440dpi cur=1200x2670 app=1200x2670\n"
+FOCUS = b"  mCurrentFocus=Window{beef u0 com.yuurewards.app/.Main}\n"
+POLICY = b"  KeyguardServiceDelegate\n    showing=false\n    inputRestricted=false\n"
+SIZE = b"Physical size: 1200x2670\n"
+HOME = "example.launcher"
+
+
+def element(label, rid="", *, package=APP, extra="", bounds="[100,100][300,200]"):
+    return (
+        f'<node package="{package}" text="{label}" resource-id="{rid}" '
+        f'clickable="true" enabled="true" bounds="{bounds}" {extra}/>'
+    )
+
+
+def xml(*elements):
+    return ('<hierarchy rotation="0">' + "".join(elements) + "</hierarchy>").encode()
+
+
+@pytest.fixture
+def device(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    import control
+
+    monkeypatch.setattr(control, "PHYSICAL", True)
+    for name in ("STATE", "WEB", "SETUP"):
+        path = tmp_path / name
+        if name != "SETUP":
+            path.mkdir()
+        monkeypatch.setattr(control, name, path)
+    emulator = Mock(side_effect=AssertionError("unexpected setup"))
+    monkeypatch.setattr(control, "initial_setup", emulator)
+    replies = {
+        ("getprop", "ro.product.model"): b"Seeker\n",
+        ("getprop", "ro.build.version.release"): b"15\n",
+        ("getprop", "sys.boot_completed"): b"1\n",
+        ("wm", "size"): SIZE,
+        ("dumpsys", "window", "policy"): POLICY,
+        ("dumpsys", "window", "displays"): DISPLAY + FOCUS,
+        ("pm", "list", "packages", APP): ("package:" + APP + "\n").encode(),
+        ("pm", "list", "packages", control.STORE): (
+            "package:" + control.STORE + "\n"
+        ).encode(),
+        ("-tt", "uiautomator", "dump", "/dev/tty"): xml(
+            element("主頁"),
+            element("yuu 玩樂", control.PLAY_TILE),
+            element("unrelated-user-value", "unrelated-id", bounds="[4,370][800,1000]"),
+        ),
+    }
+
+    def run(*cmd, **kwargs):
+        assert cmd[0] == "shell"
+        if cmd[1] == "input":
+            return b""
+        if cmd[1:4] == ("cmd", "package", "resolve-activity"):
+            if cmd[-1] == "android.intent.category.HOME":
+                assert cmd[5:7] == ("--user", "0")
+                return f"info\n{HOME}/.Launcher\n".encode()
+            assert cmd[-2:] == ("-p", APP)
+            return f"{APP}/.Main\n".encode()
+        if cmd[1:3] == ("am", "start"):
+            assert cmd[-2:] == ("-n", APP + "/.Main")
+            return b"Status: ok\n"
+        return replies[cmd[1:]]
+
+    monkeypatch.setattr(control, "adb", Mock(side_effect=run))
+    return control, replies
+
+
+def inputs(phone):
+    return [c for c in phone.adb.call_args_list if c.args[:2] == ("shell", "input")]
+
+
+def test_usb_only_status_never_reuses_emulator_or_setup(device):
+    phone, replies = device
+    assert phone.adb_prefix() == [phone.ADB, "-H", "127.0.0.1", "-P", "5037", "-d"]
+    status = phone.dispatch(["status"])
+    assert status["viewport"] == [1200, 2670]
+    assert status["play_store"] and status["yuu"] and status["booted"]
+    assert status["android_version"] == "15" and not status["setup_required"]
+    assert not inputs(phone)
+    replies["getprop", "ro.product.model"] = b"another"
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["status"])
+    phone.adb.reset_mock()
+    (phone.STATE / "private").touch()
+    assert phone.dispatch(["status"]) == {"private": True}
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["ui"])
+    phone.adb.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "key,reply",
+    [
+        (("wm", "size"), SIZE + b"Override size: 720x1280\n"),
+        (("getprop", "ro.product.model"), b"Other\n"),
+        (
+            ("dumpsys", "window", "policy"),
+            POLICY.replace(b"showing=false", b"showing=true"),
+        ),
+        (
+            ("dumpsys", "window", "policy"),
+            POLICY.replace(b"inputRestricted=false", b"inputRestricted=true"),
+        ),
+        (("dumpsys", "window", "policy"), POLICY + POLICY),
+        (("dumpsys", "window", "policy"), b""),
+        (("dumpsys", "window", "displays"), DISPLAY + FOCUS + FOCUS),
+        (("dumpsys", "window", "displays"), DISPLAY + FOCUS.replace(b"u0 ", b"u10 ")),
+        (
+            ("dumpsys", "window", "displays"),
+            DISPLAY.replace(b"cur=1200x2670", b"cur=2670x1200") + FOCUS,
+        ),
+        (
+            ("dumpsys", "window", "displays"),
+            DISPLAY + FOCUS.replace(APP.encode(), b"other.private"),
+        ),
+    ],
+)
+def test_unverified_screen_blocks_both_paths(device, key, reply):
+    phone, replies = device
+    replies[key] = reply
+    for cmd in (
+        ["yuu"],
+        ["tap", 200, 150],
+        ["ui"],
+        ["back"],
+        ["home"],
+        ["swipe", 100, 500, 200, 600, 300],
+    ):
+        with pytest.raises(phone.Refused):
+            phone.dispatch(cmd)
+    with pytest.raises(phone.Refused):
+        phone.require_operator_screen()
+    assert not inputs(phone)
+    assert not any(
+        "uiautomator" in c.args or "start" in c.args for c in phone.adb.call_args_list
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["screen"],
+        ["store"],
+        ["yuu-apk"],
+        ["install"],
+        ["text", "abc"],
+        ["delete"],
+        ["enter"],
+        ["tap", 1200, 0],
+        ["tap", 0, 2670],
+        ["tap", 200, 151],
+        ["swipe", 400, 300, 400, 300, 0],
+        ["swipe", 400, 300, 402, 303, 500],
+        ["swipe", 500, 200, 200, 2670, 300],
+        ["swipe", 600, 500, 620, 450, 3001],
+    ],
+)
+def test_no_arbitrary_actions_or_offscreen_input(device, command):
+    phone, _ = device
+    with pytest.raises(phone.Refused):
+        phone.dispatch(command)
+    assert not inputs(phone)
+    assert not (phone.STATE / "private").exists()
+
+
+def test_launch_is_explicit_and_never_discloses_other_apps(device):
+    phone, replies = device
+    replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+        APP.encode(), HOME.encode()
+    )
+    assert phone.physical_home(HOME)
+    assert not phone.physical_home("com.android.launcher3")
+    assert phone.dispatch(["yuu"]) == {"requested": "yuu", "foreground": "unknown"}
+    assert len([c for c in phone.adb.call_args_list if "start" in c.args]) == 1
+    assert not inputs(phone)
+
+
+def test_scoped_navigation_redacts_unknown_values_and_uses_native_coordinates(device):
+    phone, replies = device
+    assert phone.dispatch(["yuu"]) == {"requested": "yuu", "foreground": APP}
+    rows = phone.dispatch(["ui"])
+    assert "unrelated" not in json.dumps(rows)
+    assert rows[1]["text"] == "yuu 玩樂" and rows[1]["resource-id"] == phone.PLAY_TILE
+    assert phone.dispatch(["tap", 200, 150]) == {"ok": True}
+    replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
+        element("Playtime"),
+        element("應用程式", "simple-tab-0", bounds="[2,2500][400,2660]"),
+        element("進行中", "simple-tab-1", bounds="[400,2500][800,2660]"),
+        element("目前沒有符合您玩的遊戲。未公開內容"),
+        element("noCampaignsImage"),
+    )
+    assert phone.dispatch(["tap", 600, 2580]) == {"ok": True}
+    assert phone.dispatch(["ui"])[3]["text"] == "目前沒有符合您玩的遊戲"
+    assert phone.dispatch(["swipe", 600, 2065, 600, 730, 500]) == {"ok": True}
+    assert inputs(phone) == [
+        call("shell", "input", "tap", "200", "150"),
+        call("shell", "input", "tap", "600", "2580"),
+        call("shell", "input", "swipe", "600", "2065", "600", "730", "500"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        element("驗證碼"),
+        element("value", extra='password="true"'),
+        element("login"),
+        element("anything", package="other.app"),
+    ],
+)
+def test_sensitive_or_mixed_hierarchy_never_reaches_agent(device, extra):
+    phone, replies = device
+    replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
+        element("主頁"), element("yuu 玩樂", phone.PLAY_TILE), extra
+    )
+    for cmd in (["tap", 200, 150], ["ui"], ["back"]):
+        with pytest.raises(phone.Refused):
+            phone.dispatch(cmd)
+    assert not inputs(phone)
+
+
+def test_changed_focus_while_reading_never_injects_input(device, monkeypatch):
+    phone, _ = device
+    check = Mock(side_effect=[APP + "/.Main", APP + "/.Another"])
+    monkeypatch.setattr(phone, "require_yuu_window", check)
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["tap", 200, 150])
+    assert not inputs(phone)

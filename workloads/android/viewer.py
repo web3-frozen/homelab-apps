@@ -57,6 +57,11 @@ STREAM_BYTES_PER_SECOND = 4_000_000
 WRITE_TIMEOUT = 0.75
 FIRST_FRAME_TIMEOUT = 2.0
 RAW_SIZE = 16 + 720 * 1280 * 4
+PHYSICAL_WIDTH, PHYSICAL_HEIGHT = 1200, 2670
+PHYSICAL_STREAM_WIDTH, PHYSICAL_STREAM_HEIGHT = 400, 890
+PHYSICAL_FRAME = PHYSICAL_STREAM_WIDTH * PHYSICAL_STREAM_HEIGHT * 3
+PHYSICAL_RAW_SIZE = 16 + PHYSICAL_WIDTH * PHYSICAL_HEIGHT * 4
+PHYSICAL_BACKEND = "seeker"
 
 
 class Denied(Exception):
@@ -66,6 +71,22 @@ class Denied(Exception):
 def require(condition: object) -> None:
     if not condition:
         raise Denied
+
+
+def physical() -> bool:
+    return bool(phone.PHYSICAL)
+
+
+def require_operator_screen() -> None:
+    # The physical device guard is required under the same lock as capture and
+    # every frame write. Missing/false guards fail closed.
+    if physical() and not phone.require_operator_screen():
+        raise phone.Refused("Operator screen is not available.")
+
+
+def home() -> None:
+    require_operator_screen()
+    phone.gesture("home", [])
 
 
 def display_rgb(raw: bytearray) -> bytearray:
@@ -81,6 +102,24 @@ def display_rgb(raw: bytearray) -> bytearray:
         for column, pixel in enumerate((0, 2, 3)):
             for channel in range(3):
                 out[3 * column + channel :: 9] = line[4 * pixel + channel :: 16]
+    return result
+
+
+def display_physical_rgb(raw: bytearray) -> bytearray:
+    """Scale native portrait 1200 x 2670 RGBA8888 to a 400 x 890 RGB stream."""
+    require(
+        len(raw) == PHYSICAL_RAW_SIZE
+        and struct.unpack_from("<3I", raw) == (PHYSICAL_WIDTH, PHYSICAL_HEIGHT, 1)
+    )
+    result = bytearray(PHYSICAL_FRAME)
+    src, dst = memoryview(raw)[16:], memoryview(result)
+    # Take every third pixel in each dimension, dropping alpha.
+    for y in range(PHYSICAL_STREAM_HEIGHT):
+        source = 3 * y * PHYSICAL_WIDTH * 4
+        line = src[source : source + PHYSICAL_WIDTH * 4]
+        out = dst[y * PHYSICAL_STREAM_WIDTH * 3 : (y + 1) * PHYSICAL_STREAM_WIDTH * 3]
+        for channel in range(3):
+            out[channel::3] = line[channel::12]
     return result
 
 
@@ -383,13 +422,24 @@ class Session:
             return {"ready": ready}
         if args == ["connect"]:
             require(not self.streaming.locked())
-            phone.gesture("wake", [])
-            # This AVD has a hardware keyboard. Enable Android's soft keyboard
-            # so credentials never pass through an input-text or clipboard API.
-            phone.adb(
-                "shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"
-            )
-            installed = phone.installed(phone.YUU)
+            if physical():
+                # A physical phone is already unlocked by the operator. Never
+                # wake it, change its keyboard or any other device setting.
+                require_operator_screen()
+                installed = phone.installed(phone.YUU)
+            else:
+                phone.gesture("wake", [])
+                # This AVD has a hardware keyboard. Enable Android's soft keyboard
+                # so credentials never pass through an input-text or clipboard API.
+                phone.adb(
+                    "shell",
+                    "settings",
+                    "put",
+                    "secure",
+                    "show_ime_with_hard_keyboard",
+                    "1",
+                )
+                installed = phone.installed(phone.YUU)
             self.check(cookie)
             self.tab = tab
             self.draining_tab = ""
@@ -399,31 +449,53 @@ class Session:
         if args in (["store"], ["yuu"]):
             result = phone.launch(args[0])
             return {"ok": args == ["store"] or result["foreground"] == phone.YUU}
-        if args == ["yuu-apk"]:
-            return phone.install_yuu_apk()
-        if args == ["yuu-status"]:
+        if args in (["yuu-apk"], ["yuu-status"]):
+            require(not physical())
+            if args == ["yuu-apk"]:
+                return phone.install_yuu_apk()
             return phone.yuu_status()
+        if args[0] == "home" and physical():
+            require(args == ["home"])
+            home()
+            return {"ok": True}
+        if physical():
+            require(args[0] in ("tap", "swipe", "back"))
+            # Launch only through one of the two fixed actions above. Don't
+            # let input on the launcher open arbitrary apps or device settings.
+            package = phone.require_operator_screen().partition("/")[0]
+            require(package in (phone.YUU, phone.STORE))
         return phone.gesture(args[0], args[1:])
 
     def resume(self, cookie: str, expires: float) -> dict[str, bool]:
         # Never grant from an app or a sign-in screen. Home runs at most once.
         require(time.monotonic() < min(expires, self.expires, self.idle))
-        phone.gesture("home", [])
+        home()
         deadline = min(expires, self.expires, self.idle, time.monotonic() + 6)
         for attempt in range(12):
             time.sleep(0.25)
             require(time.monotonic() < deadline)
             try:
-                package = phone.foreground().partition("/")[0]
+                window = (
+                    phone.require_operator_screen()
+                    if physical()
+                    else phone.foreground()
+                )
+                package = window.partition("/")[0]
+                at_home = (
+                    phone.physical_home(package)
+                    if physical()
+                    else package
+                    in {
+                        "com.google.android.apps.nexuslauncher",
+                        "com.android.launcher3",
+                    }
+                )
             except phone.Refused:
                 # Focus can be absent while the launcher starts.
                 if attempt == 11:
                     raise
                 continue
-            if package in {
-                "com.google.android.apps.nexuslauncher",
-                "com.android.launcher3",
-            }:
+            if at_home:
                 self.check(cookie)
                 require(time.monotonic() < deadline)
                 self.finish(release_by=deadline)
@@ -432,6 +504,46 @@ class Session:
 
 
 session = Session()
+
+
+def render_page() -> bytes:
+    # Static geometry and copy are selected by the server from its own
+    # backend flag. Nothing in the request can choose dimensions or controls.
+    if physical():
+        values = {
+            "TITLE": "Seeker",
+            "MODEL": "SEEKER",
+            "BACKEND": PHYSICAL_BACKEND,
+            "BODY_CLASS": "physical",
+            "CANVAS_WIDTH": str(PHYSICAL_STREAM_WIDTH),
+            "CANVAS_HEIGHT": str(PHYSICAL_STREAM_HEIGHT),
+            "TOUCH_WIDTH": str(PHYSICAL_WIDTH),
+            "TOUCH_HEIGHT": str(PHYSICAL_HEIGHT),
+            "INTRO": "請先在 Seeker 解鎖，保持直向並返回主畫面。用下方按鈕開啟 yuu 或商店頁，只有這兩個應用程式可接收點按和滑動。",
+            "PACKAGE_CONTROLS": "",
+        }
+    else:
+        values = {
+            "TITLE": "Android 16",
+            "MODEL": "ANDROID 16",
+            "BACKEND": "emulator",
+            "BODY_CLASS": "",
+            "CANVAS_WIDTH": str(WIDTH),
+            "CANVAS_HEIGHT": str(HEIGHT),
+            "TOUCH_WIDTH": "720",
+            "TOUCH_HEIGHT": "1280",
+            "INTRO": "點按或滑動手機畫面。可直接安裝已核對發行商簽名的 yuu HK &amp; Macau，或使用 Google Play。",
+            "PACKAGE_CONTROLS": (
+                '        <div class="buttons" id="package" hidden>\n'
+                '          <button id="install" class="primary">安裝 yuu 4.40.1 APK</button>\n'
+                "        </div>"
+            ),
+        }
+    html = (ROOT / "viewer.html").read_text(encoding="utf-8")
+    for key, value in values.items():
+        html = html.replace("{{" + key + "}}", value)
+    require("{{" not in html)
+    return html.encode()
 
 
 def snapshot_delay(sent: float, size: int) -> float:
@@ -630,9 +742,7 @@ class Viewer(BaseHTTPRequestHandler):
                 return
             session.check(self.cookie())
             if self.path == "/":
-                self.respond(
-                    200, (ROOT / "viewer.html").read_bytes(), "text/html; charset=utf-8"
-                )
+                self.respond(200, render_page(), "text/html; charset=utf-8")
             else:
                 self.respond(
                     200,
@@ -650,6 +760,8 @@ class Viewer(BaseHTTPRequestHandler):
             require(session.tab)
             if until is not None and time.monotonic() >= until:
                 return False
+            if physical() and event.startswith(b"data:"):
+                require_operator_screen()
             timeout = self.connection.gettimeout()
             try:
                 self.connection.settimeout(WRITE_TIMEOUT)
@@ -665,15 +777,10 @@ class Viewer(BaseHTTPRequestHandler):
         with phone.locked():
             session.check(cookie)
             require(session.tab)
+            require_operator_screen()
             proc = subprocess.Popen(
                 [
-                    phone.ADB,
-                    "-H",
-                    "127.0.0.1",
-                    "-P",
-                    "5037",
-                    "-s",
-                    "emulator-5554",
+                    *phone.adb_prefix(),
                     # The pinned platform-tools and API 36 support shell v2.
                     # -T keeps binary stdout intact and propagates Android's
                     # process status, unlike exec-out on transport EOF.
@@ -703,6 +810,8 @@ class Viewer(BaseHTTPRequestHandler):
         delivered = False
         next_write = 0.0
         previous_latency = 0.05
+        physical_mode = physical()
+        raw_size = PHYSICAL_RAW_SIZE if physical_mode else RAW_SIZE
         while time.monotonic() < expires:
             start = time.monotonic()
             if delivered and expires - start < 0.5:
@@ -714,7 +823,7 @@ class Viewer(BaseHTTPRequestHandler):
                 fd = proc.stdout.fileno()
                 # Waiting for the device lock is not capture time. If an
                 # action delays a heartbeat, drain a ready pipe before timing
-                # out. RAW_SIZE also bounds the total bytes we can drain.
+                # out. raw_size also bounds the total bytes we can drain.
                 deadline = time.monotonic() + 30
                 heartbeat = time.monotonic() + 2
                 while True:
@@ -725,15 +834,18 @@ class Viewer(BaseHTTPRequestHandler):
                         self.send_event(cookie, b": live\n\n")
                         heartbeat = now + 2
                     if ready:
-                        chunk = os.read(fd, min(65536, RAW_SIZE + 1 - len(raw)))
+                        chunk = os.read(fd, min(65536, raw_size + 1 - len(raw)))
                         if not chunk:
                             break
                         raw.extend(chunk)
-                        require(len(raw) <= RAW_SIZE)
+                        require(len(raw) <= raw_size)
                 require(proc.wait(timeout=3) == 0)
             # Validate an in-flight final capture through completion. Do not
             # send its pixels if the stream ended while Android was working.
-            rgb = display_rgb(raw)
+            if physical_mode:
+                rgb = display_physical_rgb(raw)
+            else:
+                rgb = display_rgb(raw)
             if time.monotonic() >= expires:
                 break
             packet = base64.b64encode(zlib.compress(rgb, 1))
@@ -760,6 +872,18 @@ class Viewer(BaseHTTPRequestHandler):
         # The Android 16 RGB frame loop does not consult the screenrecord
         # encoder's --time-limit. Bound it in Android.
         expires = time.monotonic() + CAPTURE_SECONDS
+        if physical():
+            # A physical Seeker uses only bounded screencap snapshots. Never
+            # launch screenrecord or wake/unlock the device from this route.
+            with phone.locked():
+                session.check(cookie)
+                require(session.tab)
+                require_operator_screen()
+            self.started = True
+            self.respond(200, kind="text/event-stream")
+            self.send_event(cookie, b": connected\n\n")
+            self.snapshots(cookie, expires)
+            return
         with self.capture(cookie, CAPTURE_COMMAND) as proc:
             assert proc.stdout is not None
             self.started = True
