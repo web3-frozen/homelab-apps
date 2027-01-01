@@ -334,6 +334,8 @@ def test_close_description_is_not_loaded_content(phone, capsys, monkeypatch):
         ("ui", bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
         ("ui", bridge.ToolError("window_decoration"), "window_decoration"),
         ("ui", bridge.ToolError("window_taskbar_region"), "window_taskbar_region"),
+        ("ui", bridge.ToolError("window_play_covered"), "window_play_covered"),
+        ("ui", bridge.ToolError("window_play_background"), "window_play_background"),
         (
             "ui",
             bridge.ToolError("window_layer_above_other_keyboard_other_unverified"),

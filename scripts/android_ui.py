@@ -201,6 +201,8 @@ def read(action: str) -> Any:
             "window_system_bar",
             "window_system_overlay",
             "window_other_overlay",
+            "window_play_covered",
+            "window_play_background",
             "window_mixed_ui",
             "window_taskbar_bounds",
             "window_taskbar_flags",

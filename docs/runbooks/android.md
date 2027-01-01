@@ -88,6 +88,17 @@ the same `window_other_overlay` refusal, including on sign-in screens.
 The controller checks for obstructions before reading navigation labels
 and again before returning either the labels or a sign-in hint.
 
+On the Playtime activity named in the pinned yuu manifest, the agent can
+recognize a full-screen window over one matching yuu base window. Both
+must belong to the same user-0 app UID, display and task. WindowManager's
+activity records must identify either Playtime over the yuu main activity
+or an application window over the same Playtime activity. The controller
+requires the two public tab controls and rechecks both window identities.
+This does not extend screen capture or the private viewer. On this activity,
+`window_play_covered` and `window_play_background` report only the position
+of an unverified layer. Both block the read and input. Neither identifies
+the other layer or means the game catalogue is empty.
+
 Keep the device dedicated and do not switch apps during a session. The
 viewer checks the foreground window, its bounds, obstructions and its
 identity around each frame. Touches include the displayed window reference.
