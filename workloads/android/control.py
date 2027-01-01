@@ -177,7 +177,11 @@ def physical_home(window: str) -> bool:
     return home_component() == component_name(window)
 
 
-def check_taskbar(body: bytes, frame: tuple[int, int, int, int]) -> None:
+def check_taskbar(
+    body: bytes,
+    frame: tuple[int, int, int, int],
+    size: tuple[int, int] = SEEKER_SIZE,
+) -> None:
     """Android 16's system launcher can own the phone navigation bar."""
     # Only the current orientation's LayoutParams apply. Other rotations
     # include their own type and flag lines in a nested section.
@@ -188,7 +192,7 @@ def check_taskbar(body: bytes, frame: tuple[int, int, int, int]) -> None:
         # An application can choose the same title as the launcher.
         raise Refused("window_other_overlay")
     left, top, right, bottom = frame
-    if (left, right, bottom) != (0, *SEEKER_SIZE) or not 2450 <= top < bottom:
+    if (left, right, bottom) != (0, *size) or not bottom - 220 <= top < bottom:
         raise Refused("window_taskbar_bounds")
     if len(flags) != 1 or not re.search(rb"\bNOT_FOCUSABLE\b", flags[0]):
         raise Refused("window_taskbar_flags")
@@ -833,14 +837,18 @@ def phone_health() -> dict[str, Any]:
     }
 
 
-def hierarchy() -> ET.Element:
+def read_hierarchy() -> ET.Element:
     # A PTY keeps the hierarchy off guest storage. Only return bounded fields.
     data = adb("shell", "-tt", "uiautomator", "dump", "/dev/tty")
     start = data.find(b"<hierarchy")
     end = data.rfind(b"</hierarchy>")
     if start < 0 or end < start or len(data) > 2_000_000 or b"<!" in data:
         raise Refused("Could not read the UI hierarchy.")
-    root = ET.fromstring(data[start : end + len(b"</hierarchy>")])
+    return ET.fromstring(data[start : end + len(b"</hierarchy>")])
+
+
+def hierarchy() -> ET.Element:
+    root = read_hierarchy()
     # For the handset, reject a mixed tree before interpreting *any* field.
     if PHYSICAL and any(n.get("package") != YUU for n in root.iter("node")):
         raise Refused("window_mixed_ui")
@@ -1315,6 +1323,20 @@ def dispatch(request: Any) -> Any:
     if not isinstance(request, list) or not request or not isinstance(request[0], str):
         raise Refused("Invalid command.")
     action, *args = request
+    if PHYSICAL:
+        import seeker_play
+
+        # A previous frame cannot survive an operator session, launches, or
+        # unrelated navigation. Only this process holds the frame reference.
+        if action not in (
+            "game-status",
+            "game-tap",
+            "game-swipe",
+            "game-activity",
+            "status",
+            "health",
+        ):
+            seeker_play.forget()
     if request == ["operator-check"]:
         return operator_check()
     if request in (["operator"], ["pause"]):
@@ -1346,6 +1368,8 @@ def dispatch(request: Any) -> Any:
         )
         or release_pending()
     ):
+        if PHYSICAL:
+            seeker_play.forget()
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
@@ -1354,6 +1378,10 @@ def dispatch(request: Any) -> Any:
             raise Refused("Game check unavailable.")
         verify_seeker()
         return recent_game()
+    if action.startswith("game-"):
+        if not PHYSICAL:
+            raise Refused("Game control requires the dedicated Seeker.")
+        return seeker_play.dispatch(request)
     if not PHYSICAL and SETUP.is_socket():
         return initial_setup(request)
     if PHYSICAL and request == ["keep-awake"]:
@@ -1559,6 +1587,9 @@ def private_mode(action: str) -> None:
 
 
 if __name__ == "__main__":
+    # The game helper imports this module for the same device lock, time
+    # budget and verified USB transport. Do not initialize a second copy.
+    sys.modules["control"] = sys.modules[__name__]
     if len(sys.argv) == 2:
         private_mode(sys.argv[1])
     elif len(sys.argv) == 1:

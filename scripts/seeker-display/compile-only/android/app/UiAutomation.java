@@ -1,0 +1,57 @@
+package android.app;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.IAccessibilityServiceClient;
+import android.os.RemoteException;
+import android.os.Looper;
+import android.view.accessibility.*;
+import java.util.ArrayList;
+import java.util.List;
+public final class UiAutomation {
+    public static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
+    public static final int FLAG_NOT_ACCESSIBILITY_TOOL = 4;
+    public interface OnAccessibilityEventListener { void onAccessibilityEvent(AccessibilityEvent e); }
+    public static OnAccessibilityEventListener listener;
+    public static AccessibilityServiceInfo service;
+    public static List<AccessibilityWindowInfo> windows;
+    public static AccessibilityNodeInfo root;
+    public static boolean connected, rejectFlags, cache;
+    public static boolean timeout;
+    private final IUiAutomationConnection connection;
+    public static void reset(boolean landscape) {
+        assert !connected && listener == null;
+        service = new AccessibilityServiceInfo();
+        windows = new ArrayList<>();
+        AccessibilityWindowInfo main = new AccessibilityWindowInfo();
+        main.width = landscape ? 2670 : 1200;
+        main.height = landscape ? 1200 : 2670;
+        windows.add(main);
+        root = new AccessibilityNodeInfo();
+        rejectFlags = false;
+        timeout = false;
+        cache = true;
+    }
+    public UiAutomation(Looper l, IUiAutomationConnection c) {
+        assert l != null && c != null;
+        connection = c;
+    }
+    public void connectWithTimeout(int flags, long ms) throws Exception {
+        assert !connected && flags == 5 && ms == 1500;
+        connection.connect(new IAccessibilityServiceClient() {}, flags);
+        if (timeout) throw new java.util.concurrent.TimeoutException();
+        connected = true;
+    }
+    public void disconnect() throws RemoteException {
+        assert connected;
+        connection.disconnect();
+        connected = false;
+        listener = null;
+    }
+    public boolean clearCache() { assert connected; return cache; }
+    public void setOnAccessibilityEventListener(OnAccessibilityEventListener l) { listener = l; }
+    public AccessibilityServiceInfo getServiceInfo() { assert connected; return service; }
+    public List<AccessibilityWindowInfo> getWindows() { assert connected; return windows; }
+    public AccessibilityNodeInfo getRootInActiveWindow() {
+        assert connected && listener != null;
+        return root;
+    }
+}

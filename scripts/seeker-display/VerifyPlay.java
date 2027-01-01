@@ -1,0 +1,552 @@
+// In-memory Android SDK stand-ins. No physical device or private data.
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.IAccessibilityServiceClient;
+import android.app.ActivityManager;
+import android.app.ActivityTaskManager;
+import android.app.IActivityTaskManager;
+import android.app.UiAutomation;
+import android.app.trust.ITrustManager;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.*;
+import android.graphics.Bitmap;
+import android.hardware.HardwareBuffer;
+import android.hardware.input.IInputManager;
+import android.os.IBinder;
+import android.os.HandlerThread;
+import android.os.IPowerManager;
+import android.os.ServiceManager;
+import android.os.SystemClock;
+import android.view.InputEvent;
+import android.view.InputWindowHandle;
+import android.view.IWindowManager;
+import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.accessibility.IAccessibilityManager;
+import android.window.TaskSnapshot;
+import android.window.WindowInfosListener;
+import homelab.android.SeekerPlay;
+import java.io.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputManager,
+        IPowerManager, ITrustManager, IPackageManager, IWindowManager, IAccessibilityManager {
+    private static final String APP = "example.game", NAME = "org.engine.Player";
+    private static final ComponentName MAIN = new ComponentName(APP, NAME);
+    private static final ComponentName OTHER = new ComponentName("example.other", NAME);
+    private final ActivityTaskManager.RootTaskInfo top = new ActivityTaskManager.RootTaskInfo();
+    private final ApplicationInfo info = new ApplicationInfo();
+    private final InstallSourceInfo source = new InstallSourceInfo();
+    private final TaskSnapshot image = new TaskSnapshot();
+    private final List<MotionEvent> events = new ArrayList<>();
+    private boolean interactive = true, locked, keyguard, safe, shared;
+    private int rotation, captures, signals, reads;
+    private Runnable onDown = () -> {}, onScreen = () -> {}, onRelease = () -> {};
+    private int failKind = -1;
+    private int syncs, coverAt;
+    private long holdMs = 30000;
+    private long frameMs = 30000, registrationDelay;
+    private static byte[] controlSignature = new byte[32];
+    private IAccessibilityServiceClient observer;
+
+    public void registerUiTestAutomationService(IBinder owner, IAccessibilityServiceClient client,
+            AccessibilityServiceInfo info, int userId, int flags) {
+        assert owner != null && client != null && observer == null && userId == 0 && flags == 5;
+        assert info.flags == (64 | 2 | 16) && info.feedbackType == 16;
+        assert info.capabilities == 1 && !info.tool;
+        observer = client;
+        if (UiAutomation.service != null && !UiAutomation.rejectFlags) UiAutomation.service = info;
+        SystemClock.elapsed += registrationDelay;
+    }
+
+    public void unregisterUiTestAutomationService(IAccessibilityServiceClient client) {
+        assert client != null && client == observer;
+        observer = null;
+    }
+
+    public void syncInputTransactions(boolean animations) {
+        assert !animations && WindowInfosListener.current != null;
+        if (++syncs == coverAt) WindowInfosListener.changed();
+    }
+
+    public boolean isSafeModeEnabled() { return safe; }
+    public boolean isKeyguardLocked() { return keyguard; }
+    public boolean isDisplayInteractive(int id) { assert id == 0; return interactive; }
+    public boolean isDeviceLocked(int user, int id) { assert id == 0 && user == 0; return locked; }
+    public int getDefaultDisplayRotation() { return rotation; }
+    public ActivityTaskManager.RootTaskInfo getFocusedRootTaskInfo() {
+        assert interactive && !locked && !keyguard && !safe && ActivityManager.user == 0;
+        return top;
+    }
+    public void userActivity(int id, long t, int event, int flags) {
+        assert id == 0 && event == 0 && flags == 0 && !locked && interactive;
+        signals++;
+    }
+    public TaskSnapshot takeTaskSnapshot(int id, boolean update) {
+        assert id == 41 && !update && !locked && interactive;
+        captures++;
+        onScreen.run();
+        return image;
+    }
+    public boolean injectInputEventToTarget(InputEvent input, int mode, int uid) {
+        MotionEvent event = (MotionEvent) input;
+        assert WindowInfosListener.current != null;
+        assert uid == 10600 && mode == 2 && event.display == 0 && event.source == 0x1002;
+        assert !event.recycled;
+        events.add(event);
+        if (event.action == MotionEvent.ACTION_DOWN) onDown.run();
+        return event.action != failKind;
+    }
+    public ParceledListSlice<ResolveInfo> queryIntentActivities(Intent i, String t, long f, int u) {
+        throw new AssertionError("Must not enumerate applications");
+    }
+    public PackageInfo getPackageInfo(String name, long flags, int user) {
+        assert APP.equals(name) && flags == 0 && user == 0;
+        reads++;
+        PackageInfo pkg = new PackageInfo();
+        pkg.applicationInfo = info;
+        pkg.packageName = name;
+        return pkg;
+    }
+    public String[] getPackagesForUid(int uid) {
+        assert uid == 10600;
+        return shared ? new String[]{APP, "other.app"} : new String[]{APP};
+    }
+    public InstallSourceInfo getInstallSourceInfo(String name, int user) {
+        assert APP.equals(name) && user == 0;
+        return source;
+    }
+
+    private VerifyPlay(boolean landscape) {
+        UiAutomation.reset(landscape);
+        WindowInfosListener.foreground = new InputWindowHandle();
+        WindowInfosListener.screen = new WindowInfosListener.DisplayInfo();
+        WindowInfosListener.silent = false;
+        for (String service : List.of("trust", "power", "window", "package", "input", "accessibility")) {
+            ServiceManager.services.put(service, this);
+        }
+        ActivityTaskManager.service = this;
+        top.isRunning = top.isVisible = true;
+        top.taskId = 41;
+        top.mode = 1;
+        top.topActivity = top.baseActivity = image.activity = MAIN;
+        info.uid = 10600;
+        info.enabled = true;
+        info.category = ApplicationInfo.CATEGORY_GAME;
+        info.packageName = APP;
+        info.flags = ApplicationInfo.FLAG_INSTALLED;
+        source.installer = source.initiator = "com.android.vending";
+        source.source = PackageInstaller.PACKAGE_SOURCE_STORE;
+        rotation = image.rotation = landscape ? 1 : 0;
+        image.size.x = landscape ? 2670 : 1200;
+        image.size.y = landscape ? 1200 : 2670;
+        WindowInfosListener.screen.mLogicalSize.width = WindowInfosListener.foreground.frame.right = image.size.x;
+        WindowInfosListener.screen.mLogicalSize.height = WindowInfosListener.foreground.frame.bottom = image.size.y;
+    }
+
+    private void check(int action, String expected, int release, int coord, int ms) throws Exception {
+        ByteArrayOutputStream request = new ByteArrayOutputStream();
+        DataOutputStream d = new DataOutputStream(request);
+        d.writeByte(action);
+        int x = action == 2 || action == 3 ? coord : 0;
+        for (int n : new int[]{10600, 41, rotation == 1 ? 2670 : 1200,
+                rotation == 1 ? 1200 : 2670, x, x, action == 3 ? 101 : x, x, ms}) d.writeInt(n);
+        d.writeUTF(APP);
+        d.writeUTF(NAME);
+        d.writeByte(release);
+        if (action == 4) d.writeLong(System.currentTimeMillis() + holdMs);
+        if (action == 2 || action == 3) {
+            d.writeLong(SystemClock.elapsed + frameMs);
+            d.write(controlSignature);
+        }
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(result));
+            System.setIn(new ByteArrayInputStream(request.toByteArray()) {
+                public synchronized int read() {
+                    if (result.size() == 1 && available() == (action == 4 ? 9 :
+                            action == 2 || action == 3 ? 41 : 1)) {
+                        assert result.size() == 1 && result.toByteArray()[0] == 48 + rotation;
+                        onRelease.run();
+                    }
+                    return super.read();
+                }
+            });
+            SeekerPlay.main(new String[0]);
+        } finally {
+            System.setIn(originalInput);
+            System.setOut(originalOutput);
+            assert observer == null && !HandlerThread.running && WindowInfosListener.current == null;
+        }
+        if (expected.endsWith("PNG")) {
+            byte[] data = result.toByteArray();
+            assert data.length == 44 && data[0] == expected.charAt(0)
+                    && new String(data, 41, 3).equals("PNG");
+            assert java.nio.ByteBuffer.wrap(data, 1, 8).getLong() == SystemClock.elapsed + 30000;
+            controlSignature = Arrays.copyOfRange(data, 9, 41);
+        } else {
+            assert result.toString().equals(expected) : "Unexpected handset reply for " + action;
+        }
+        assert WindowInfosListener.current == null;
+        assert !UiAutomation.connected && !HandlerThread.running && UiAutomation.listener == null;
+        for (MotionEvent event : events) assert event.recycled;
+    }
+    private final InputStream originalInput = System.in;
+    private final PrintStream originalOutput = System.out;
+    private void check(int action, String expected) throws Exception {
+        check(action, expected, 1, 41, action == 3 ? 96 : 0);
+    }
+    private void noEffects() {
+        assert events.isEmpty() && captures == 0 && signals == 0;
+    }
+
+    public static void main(String[] args) throws Exception {
+        VerifyPlay device = new VerifyPlay(false);
+        device.check(0, "0K");
+        device.safe = true;
+        device.check(1, "");
+        device.safe = false;
+        device.keyguard = true;
+        device.check(2, "");
+        device.keyguard = false;
+        device.locked = true;
+        device.check(3, "");
+        device.locked = false;
+        device.interactive = false;
+        device.check(4, "");
+        device.interactive = true;
+        ActivityManager.user = 10;
+        device.check(2, "");
+        ActivityManager.user = 0;
+        device.top.isVisible = false;
+        device.check(1, "");
+        device.top.isVisible = true;
+        device.top.baseActivity = OTHER;
+        device.check(1, "");
+        device.top.baseActivity = MAIN;
+        device.top.mode = 6;
+        device.check(2, "");
+        device.top.mode = 1;
+        device.top.topActivity = OTHER;
+        device.check(1, "");
+        device.top.topActivity = MAIN;
+        device.top.taskId++;
+        device.check(2, "");
+        device.top.taskId--;
+        device.top.userId = 10;
+        device.check(3, "");
+        device.top.userId = 0;
+        device.top.displayId = 2;
+        device.check(1, "");
+        device.top.displayId = 0;
+        assert device.reads == 2;
+        device.info.uid++;
+        device.check(2, "N");
+        device.info.uid--;
+        device.shared = true;
+        device.check(3, "N");
+        device.shared = false;
+        device.info.category = -1;
+        device.check(1, "N");
+        device.info.category = 0;
+        device.info.enabled = false;
+        device.check(2, "N");
+        device.info.enabled = true;
+        for (int flag : new int[]{1, 2, 1 << 7, 1 << 8, 1 << 30}) {
+            device.info.flags |= flag;
+            device.check(1, "N");
+            device.info.flags &= ~flag;
+        }
+        device.source.installer = "not.play";
+        device.check(2, "N");
+        device.source.installer = "com.android.vending";
+        device.source.initiator = "not.play";
+        device.check(1, "N");
+        device.source.initiator = "com.android.vending";
+        device.source.source = 3;
+        device.check(1, "N");
+        device.source.source = PackageInstaller.PACKAGE_SOURCE_STORE;
+        device.check(9, "");
+        device.check(2, "0", 0, 100, 0);
+        device.check(2, "", 1, -2, 0);
+        device.check(2, "", 1, 1200, 0);
+        device.check(3, "", 1, 42, 1001);
+        device.check(3, "", 1, 42, 79);
+        device.check(3, "", 1, 101, 100);
+        device.noEffects();
+
+        for (int action = 1; action <= 4; action++) {
+            for (int cause = 0; cause < 6; cause++) {
+                VerifyPlay switched = new VerifyPlay(false);
+                switched.onRelease = switch (cause) {
+                    case 0 -> () -> switched.locked = true;
+                    case 1 -> () -> switched.rotation = 2;
+                    case 2 -> () -> switched.top.topActivity = OTHER;
+                    case 3 -> () -> switched.top.taskId++;
+                    case 4 -> () -> switched.info.enabled = false;
+                    default -> () -> SystemClock.elapsed += 13000;
+                };
+                switched.check(action, "0");
+                switched.noEffects();
+            }
+        }
+        for (boolean landscape : new boolean[]{false, true}) {
+            VerifyPlay play = new VerifyPlay(landscape);
+            String prefix = landscape ? "1" : "0";
+            play.check(1, prefix + "PNG");
+            assert play.captures == 1 && play.image.buffer.closed;
+            assert Bitmap.width == play.image.size.x / 2 && Bitmap.height == play.image.size.y / 2;
+            play.check(4, prefix + "K");
+            assert play.signals == 1 && play.events.isEmpty();
+            play.check(2, prefix + "K");
+            assert play.events.size() == 2 && play.events.get(0).action == 0
+                    && play.events.get(1).action == 1 && play.events.get(1).x == 41;
+            play.events.clear();
+            play.check(3, prefix + "K");
+            assert play.events.size() > 2 && play.events.get(1).action == 2;
+            MotionEvent up = play.events.get(play.events.size()-1);
+            assert up.action == 1 && up.time - up.down == 96 && up.x == 101;
+        }
+        new VerifyPlay(false).check(1, "0PNG");
+        for (int cause = 0; cause < 8; cause++) {
+            VerifyPlay play = new VerifyPlay(false);
+            switch (cause) {
+                case 0 -> play.image.real = false;
+                case 1 -> play.image.activity = OTHER;
+                case 2 -> play.image.rotation = 2;
+                case 3 -> play.image.size.x--;
+                case 4 -> play.onScreen = () -> play.keyguard = true;
+                case 5 -> play.image.buffer = null;
+                case 6 -> play.image.ime = true;
+                case 7 -> play.image.translucent = true;
+            }
+            play.check(1, "0");
+            assert play.image.buffer == null || play.image.buffer.closed;
+        }
+        VerifyPlay interrupted = new VerifyPlay(false);
+        interrupted.onDown = () -> interrupted.top.topActivity = OTHER;
+        interrupted.check(3, "0");
+        assert interrupted.events.size() == 2 && interrupted.events.get(1).action == 3;
+        VerifyPlay rejected = new VerifyPlay(false);
+        rejected.failKind = 2;
+        rejected.check(3, "0");
+        assert rejected.events.size() == 3 && rejected.events.get(2).action == 3;
+        VerifyPlay missing = new VerifyPlay(false);
+        WindowInfosListener.silent = true;
+        missing.check(1, "");
+        missing.check(2, "");
+        missing.noEffects();
+        VerifyPlay fragmented = new VerifyPlay(false);
+        WindowInfosListener.foreground.touchableRegion.rectangles = 4097;
+        fragmented.check(1, "");
+        fragmented.noEffects();
+        VerifyPlay transition = new VerifyPlay(false);
+        transition.onScreen = () -> {
+            WindowInfosListener.foreground.transform.translation++;
+            WindowInfosListener.report();
+        };
+        transition.check(1, "0");
+        assert transition.image.buffer.closed;
+        VerifyPlay mismatch = new VerifyPlay(false);
+        WindowInfosListener.foreground.ownerUid++;
+        mismatch.check(3, "");
+        mismatch.noEffects();
+        VerifyPlay timedOut = new VerifyPlay(false);
+        UiAutomation.timeout = true;
+        try {
+            timedOut.check(2, "");
+            throw new AssertionError("Expected failed connection");
+        } catch (java.util.concurrent.TimeoutException expected) {
+            timedOut.noEffects();
+        }
+        for (int action : new int[]{2, 3}) {
+            // Two different helper processes have distinct Binder objects.
+            // Compare all geometry across the gap without a live listener.
+            for (int cause = 0; cause < 9; cause++) {
+                VerifyPlay stale = new VerifyPlay(false);
+                InputWindowHandle handle = WindowInfosListener.foreground;
+                handle.touchableRegion.rectangles = 2;
+                stale.check(1, "0PNG");
+                assert WindowInfosListener.current == null;
+                switch (cause) {
+                    case 0 -> handle.touchableRegion.inset++;
+                    case 1 -> handle.transform.translation++;
+                    case 2 -> WindowInfosListener.screen.mTransform.translation++;
+                    case 3 -> handle.scaleFactor = 0.9f;
+                    case 4 -> handle.surfaceInset++;
+                    case 5 -> WindowInfosListener.screen.mLogicalSize.width--;
+                    case 6 -> handle.frame.right--;
+                    case 7 -> handle.touchableRegion.rectangles--;
+                    case 8 -> handle.layoutParamsFlags++;
+                }
+                stale.check(action, "0");
+                assert stale.events.isEmpty();
+            }
+            new VerifyPlay(false).check(1, "0PNG");
+            VerifyPlay unchanged = new VerifyPlay(false);
+            unchanged.onRelease = WindowInfosListener::report;
+            unchanged.onDown = WindowInfosListener::report;
+            unchanged.check(action, "0K");
+            VerifyPlay changedWindow = new VerifyPlay(false);
+            changedWindow.onDown = () -> {
+                WindowInfosListener.foreground.frame.right--;
+                WindowInfosListener.report();
+            };
+            changedWindow.check(action, "0");
+            assert changedWindow.events.size() == 2 && changedWindow.events.get(1).action == 3;
+            for (int cause = 0; cause < 5; cause++) {
+                VerifyPlay shifted = new VerifyPlay(false);
+                Runnable change = switch (cause) {
+                    case 0 -> () -> WindowInfosListener.foreground.touchableRegion.inset++;
+                    case 1 -> () -> WindowInfosListener.foreground.transform.translation++;
+                    case 2 -> () -> WindowInfosListener.screen.mTransform.translation++;
+                    case 3 -> () -> WindowInfosListener.foreground.scaleFactor = 0.9f;
+                    default -> () -> WindowInfosListener.foreground.surfaceInset++;
+                };
+                shifted.onDown = () -> { change.run(); WindowInfosListener.report(); };
+                shifted.check(action, "0");
+                assert shifted.events.size() == 2 && shifted.events.get(1).action == 3;
+            }
+            VerifyPlay changedMenu = new VerifyPlay(false);
+            changedMenu.onDown = () -> UiAutomation.root.text = "Exit";
+            changedMenu.check(action, "0");
+            assert changedMenu.events.get(changedMenu.events.size() - 1).action == MotionEvent.ACTION_CANCEL;
+            for (MotionEvent event : changedMenu.events) assert event.action != MotionEvent.ACTION_UP;
+            for (int cause = 0; cause < 6; cause++) {
+                VerifyPlay stale = new VerifyPlay(false);
+                AccessibilityNodeInfo root = UiAutomation.root;
+                root.range = new AccessibilityNodeInfo.RangeInfo();
+                root.actions.add(new AccessibilityNodeInfo.AccessibilityAction(16, "Play"));
+                stale.check(1, "0PNG");
+                assert !UiAutomation.connected;
+                switch (cause) {
+                    case 0 -> root.checked = 1;
+                    case 1 -> root.actions.get(0).id++;
+                    case 2 -> root.actions.get(0).label = "Exit";
+                    case 3 -> root.actions.clear();
+                    case 4 -> root.range.current++;
+                    case 5 -> root.state = "Next";
+                }
+                stale.check(action, "0");
+                assert stale.events.isEmpty();
+            }
+            // Return to the ordinary one-button frame for the remaining scenarios.
+            new VerifyPlay(false).check(1, "0PNG");
+            for (long frame : new long[]{0, -1, 100, 60000}) {
+                VerifyPlay expired = new VerifyPlay(false);
+                expired.frameMs = frame;
+                expired.registrationDelay = 100;
+                expired.check(action, "0");
+                expired.noEffects();
+            }
+            for (int cause = 0; cause < 14; cause++) {
+                VerifyPlay changed = new VerifyPlay(false);
+                switch (cause) {
+                    case 0 -> UiAutomation.windows.clear();
+                    case 1 -> UiAutomation.windows.get(0).active = false;
+                    case 2 -> UiAutomation.windows.get(0).width--;
+                    case 3 -> UiAutomation.root.text = "Exit";
+                    case 4 -> UiAutomation.root.enabled = false;
+                    case 5 -> UiAutomation.root.password = true;
+                    case 6 -> UiAutomation.root.sensitive = true;
+                    case 7 -> UiAutomation.root.pkg = "other.app";
+                    case 8 -> UiAutomation.root.id++;
+                    case 9 -> UiAutomation.root.child = new AccessibilityNodeInfo();
+                    case 10 -> UiAutomation.rejectFlags = true;
+                    case 11 -> UiAutomation.cache = false;
+                    case 12 -> UiAutomation.service = null;
+                    case 13 -> UiAutomation.root = null;
+                }
+                changed.check(action, "0");
+                changed.noEffects();
+            }
+            VerifyPlay notified = new VerifyPlay(false);
+            notified.onDown = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+            notified.check(action, "0");
+            assert notified.events.size() == 2 && notified.events.get(1).action == 3;
+            VerifyPlay silent = new VerifyPlay(false);
+            silent.onDown = () -> {
+                // Simulate a covering overlay without delivering an async callback.
+                AccessibilityWindowInfo extra = new AccessibilityWindowInfo();
+                extra.type = AccessibilityWindowInfo.TYPE_SYSTEM;
+                extra.active = false;
+                extra.width = 1200;
+                extra.height = 1200;
+                UiAutomation.windows.add(extra);
+            };
+            silent.check(action, "0");
+            assert silent.events.size() == 2 && silent.events.get(1).action == 3;
+            VerifyPlay edge = new VerifyPlay(false);
+            AccessibilityWindowInfo bar = new AccessibilityWindowInfo();
+            bar.type = AccessibilityWindowInfo.TYPE_SYSTEM;
+            bar.active = false;
+            bar.width = 1200;
+            bar.height = 120;
+            UiAutomation.windows.add(bar);
+            edge.check(action, "0");
+            edge.noEffects();
+            VerifyPlay denied = new VerifyPlay(false);
+            ActivityManager.permission = -1;
+            denied.check(action, "");
+            ActivityManager.permission = 0;
+            denied.noEffects();
+            VerifyPlay covered = new VerifyPlay(false);
+            covered.onRelease = WindowInfosListener::changed;
+            covered.check(action, "0");
+            covered.noEffects();
+            VerifyPlay during = new VerifyPlay(false);
+            during.onDown = WindowInfosListener::changed;
+            during.check(action, "0");
+            assert during.events.size() == 2 && during.events.get(1).action == 3;
+            VerifyPlay late = new VerifyPlay(false);
+            late.coverAt = 2;
+            late.check(action, "0");
+            assert late.events.get(late.events.size() - 1).action == MotionEvent.ACTION_CANCEL;
+            for (MotionEvent event : late.events) assert event.action != MotionEvent.ACTION_UP;
+        }
+        for (int field = 0; field < 9; field++) {
+            VerifyPlay hidden = new VerifyPlay(false);
+            AccessibilityNodeInfo root = UiAutomation.root;
+            root.item = new AccessibilityNodeInfo.CollectionItemInfo();
+            switch (field) {
+                case 0 -> root.pane = "Checkout";
+                case 1 -> root.state = "Purchase";
+                case 2 -> root.error = "Password";
+                case 3 -> root.container = "Wallet";
+                case 4 -> root.tooltip = "付款";
+                case 5 -> root.description = "登入";
+                case 6 -> root.item.column = "Verification";
+                case 7 -> root.item.row = "Billing";
+                case 8 -> root.actions.add(new AccessibilityNodeInfo.AccessibilityAction(16, "Sign in"));
+            }
+            for (int a : new int[]{1, 2, 3, 4}) hidden.check(a, "0");
+            hidden.noEffects();
+        }
+        for (String sensitive : new String[]{"password", "WEBVIEW", "Google Login", "Purchase",
+                "Checkout", "Wallet", "PayPal", "android.widget.EditText", "example@invalid.test",
+                "Sign in", "付款", "驗證碼", "授权", "x".repeat(2049)}) {
+            VerifyPlay blocked = new VerifyPlay(false);
+            UiAutomation.root.text = sensitive;
+            for (int a : new int[]{1, 2, 3, 4}) blocked.check(a, "0");
+            blocked.noEffects();
+            VerifyPlay lateSensitive = new VerifyPlay(false);
+            lateSensitive.onScreen = () -> UiAutomation.root.text = sensitive;
+            lateSensitive.check(1, "0");
+            assert lateSensitive.image.buffer.closed;
+        }
+        VerifyPlay changedCapture = new VerifyPlay(false);
+        changedCapture.onScreen = () -> UiAutomation.root.text = "Exit";
+        changedCapture.check(1, "0");
+        assert changedCapture.image.buffer.closed;
+        for (long hold : new long[]{-1, 0, 900000}) {
+            VerifyPlay delayed = new VerifyPlay(false);
+            delayed.holdMs = hold;
+            delayed.check(4, "0");
+            delayed.noEffects();
+        }
+    }
+}

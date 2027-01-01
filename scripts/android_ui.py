@@ -1,9 +1,15 @@
 """Short-lived, package-scoped operations over the existing authenticated bridge."""
 
+import base64
+import binascii
+import errno
+import os
 import re
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import android_mcp as bridge
@@ -15,6 +21,22 @@ SERVICE_ID = YUU + ":id/serviceNameTextView"
 WIDTH, HEIGHT = 720, 1280
 VIEWPORTS = frozenset(((WIDTH, HEIGHT), (1200, 2670)))
 BOUNDS = re.compile(r"\[(\d{1,4}),(\d{1,4})\]\[(\d{1,4}),(\d{1,4})\]", re.ASCII)
+GAME_STATES = frozenset(
+    (
+        "asleep",
+        "locked",
+        "not_game",
+        "obstructed",
+        "sensitive",
+        "unavailable",
+        "unsupported",
+    )
+)
+GAME_SIZES = frozenset(((600, 1335), (1335, 600)))
+GAME_FRAME = re.compile(r"[0-9a-f]{24}", re.ASCII)
+MAX_PNG_BYTES = 3_500_000
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 PRIVATE = re.compile(
     r"password|passcode|sign[ _-]?in|log[ _-]?in|verification code|one.time|"
     r"(?:^|[^a-z])(?:otp|pin)(?:$|[^a-z])|credential|密碼|驗證碼|验证码|登入|登录|一次性密",
@@ -169,15 +191,20 @@ def parse_screen(
     return Screen(visible, len(raw) == 150, viewport)
 
 
-def read(action: str) -> Any:
+def read(action: str, *args: str | int) -> Any:
     try:
-        value = bridge.command(action)
+        value = bridge.command(action, *args)
     except bridge.ToolError as err:
         message = str(err)
         if message.startswith("Private mode."):
             raise Failure("private") from None
         if message == "Game check unavailable.":
             raise Failure("game_check_unavailable") from None
+        if (
+            message
+            == "Game operation unavailable. Check the game and request a new frame."
+        ):
+            raise Failure("game_frame_unavailable") from None
         if message.startswith(("Sign-in window.", "Password field visible.")):
             raise Failure("private_screen") from None
         if message == "Unlock the Seeker locally and keep it in portrait orientation.":
@@ -224,6 +251,205 @@ def read(action: str) -> Any:
     except (KeyError, TypeError, ValueError):
         raise Failure("invalid_reply") from None
     return value
+
+
+def validate_frame(value: Any, error: str = "invalid_reply") -> str:
+    if not isinstance(value, str) or not GAME_FRAME.fullmatch(value):
+        raise Failure(error)
+    return value
+
+
+def validate_game_package(value: Any) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) > 160
+        or not PACKAGE.fullmatch(value)
+        or value == YUU
+        or value.startswith(("android.", "com.android.", "com.google.android."))
+    ):
+        raise Failure("invalid_reply")
+    return value
+
+
+def parse_game_status(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise Failure("invalid_reply")
+    state = raw.get("state")
+    if not isinstance(state, str):
+        raise Failure("invalid_reply")
+    if state in GAME_STATES:
+        if set(raw) != {"state"}:
+            raise Failure("invalid_reply")
+        return {"state": state}
+    if state != "ready" or set(raw) != {"state", "package", "width", "height"}:
+        raise Failure("invalid_reply")
+    package = validate_game_package(raw["package"])
+    width, height = raw["width"], raw["height"]
+    if (
+        type(width) is not int
+        or type(height) is not int
+        or (width, height) not in GAME_SIZES
+    ):
+        raise Failure("invalid_reply")
+    return {
+        "state": "ready",
+        "package": package,
+        "width": width,
+        "height": height,
+    }
+
+
+def valid_png(data: bytes, width: int, height: int) -> bool:
+    if len(data) < 45 or data[:8] != PNG_SIGNATURE:
+        return False
+    if data[8:12] != b"\x00\x00\x00\r" or data[12:16] != b"IHDR":
+        return False
+    png_width = int.from_bytes(data[16:20], "big")
+    png_height = int.from_bytes(data[20:24], "big")
+    if (png_width, png_height) != (width, height):
+        return False
+    return data[-12:] == PNG_IEND
+
+
+def parse_game_screen(
+    raw: Any, package: str, width: int, height: int
+) -> tuple[dict[str, Any], bytes]:
+    if not isinstance(raw, dict) or set(raw) != {
+        "package",
+        "width",
+        "height",
+        "frame",
+        "png",
+    }:
+        raise Failure("invalid_reply")
+    if (
+        not isinstance(raw["package"], str)
+        or raw["package"] != package
+        or type(raw["width"]) is not int
+        or raw["width"] != width
+        or type(raw["height"]) is not int
+        or raw["height"] != height
+    ):
+        raise Failure("invalid_reply")
+    frame = validate_frame(raw["frame"])
+    encoded = raw["png"]
+    if not isinstance(encoded, str) or not encoded:
+        raise Failure("invalid_reply")
+    if len(encoded) > 4 * ((MAX_PNG_BYTES + 2) // 3):
+        raise Failure("invalid_reply")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError, TypeError):
+        raise Failure("invalid_reply") from None
+    if len(data) > MAX_PNG_BYTES or not valid_png(data, width, height):
+        raise Failure("invalid_reply")
+    return (
+        {
+            "package": package,
+            "frame": frame,
+            "width": width,
+            "height": height,
+        },
+        data,
+    )
+
+
+def normalize_output(raw: str) -> tuple[Path, str]:
+    if (
+        not raw
+        or "\x00" in raw
+        or raw.endswith("/")
+        or (os.altsep and raw.endswith(os.altsep))
+    ):
+        raise Failure("invalid_output")
+    if os.path.basename(raw) in ("", ".", ".."):
+        raise Failure("invalid_output")
+    path = Path(os.path.abspath(raw))
+    if path.name in ("", ".", "..") or path == Path(path.anchor):
+        raise Failure("invalid_output")
+    return path, path.name
+
+
+def check_output_new(path: Path) -> None:
+    current = Path(path.anchor)
+    for part in path.parts[1:-1]:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except OSError:
+            raise Failure("invalid_output") from None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise Failure("invalid_output")
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise Failure("invalid_output") from None
+    raise Failure("output_exists")
+
+
+def _output_failure(err: OSError) -> Failure:
+    if err.errno == errno.EEXIST:
+        return Failure("output_exists")
+    return Failure("invalid_output")
+
+
+def _open_new_file(path: Path) -> tuple[int, int]:
+    try:
+        dir_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        raise Failure("invalid_output") from None
+    try:
+        for part in path.parts[1:-1]:
+            try:
+                child = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=dir_fd,
+                )
+            except OSError as err:
+                raise _output_failure(err) from None
+            os.close(dir_fd)
+            dir_fd = child
+        try:
+            file_fd = os.open(
+                path.name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=dir_fd,
+            )
+        except OSError as err:
+            raise _output_failure(err) from None
+        return dir_fd, file_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
+
+
+def write_new_file(path: Path, data: bytes) -> None:
+    dir_fd, file_fd = _open_new_file(path)
+    try:
+        view = memoryview(data)
+        while view:
+            try:
+                written = os.write(file_fd, view)
+            except OSError:
+                raise Failure("invalid_output") from None
+            if written <= 0:
+                raise Failure("invalid_output")
+            view = view[written:]
+    except Failure:
+        try:
+            entry = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+            if os.path.samestat(entry, os.fstat(file_fd)):
+                os.unlink(path.name, dir_fd=dir_fd)
+        except OSError:
+            raise Failure("check_partial_output") from None
+        raise
+    finally:
+        os.close(file_fd)
+        os.close(dir_fd)
 
 
 def diagnostics(action: str) -> dict[str, Any]:
@@ -412,7 +638,7 @@ class Phone:
             time.sleep(min(0.5, remaining))
         raise Failure("timeout")
 
-    def send(self, action: str, *args: int) -> None:
+    def send(self, action: str, *args: str | int) -> None:
         self.effect = "unknown"
         try:
             result = bridge.command(action, *args)
@@ -436,6 +662,39 @@ class Phone:
         elif result.get("ok") is not True or len(result) != 1:
             raise Failure("check_before_retry")
         self.effect = "acknowledged"
+
+    def game_status(self) -> dict[str, Any]:
+        return parse_game_status(read("game-status"))
+
+    def game_screenshot(self, output: str) -> dict[str, Any]:
+        path, filename = normalize_output(output)
+        check_output_new(path)
+        status = self.game_status()
+        if status["state"] != "ready":
+            raise Failure(status["state"])
+        package = status["package"]
+        width, height = status["width"], status["height"]
+        meta, data = parse_game_screen(
+            read("game-screen", package), package, width, height
+        )
+        write_new_file(path, data)
+        return {**meta, "filename": filename}
+
+    def game_keep_awake(self, seconds: int) -> dict[str, int]:
+        status = self.game_status()
+        if status["state"] != "ready":
+            raise Failure(status["state"])
+        package = status["package"]
+        deadline = time.monotonic() + seconds
+        until_ms = time.time_ns() // 1_000_000 + seconds * 1000
+        signals = 0
+        while (now := time.monotonic()) < deadline:
+            self.send("game-activity", package, until_ms)
+            signals += 1
+            delay = min(now + 15, deadline) - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+        return {"signals": signals}
 
     def tap(
         self,
