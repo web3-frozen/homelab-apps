@@ -5,6 +5,7 @@ import hashlib
 import io
 import struct
 import subprocess
+import time
 import zlib
 from pathlib import Path
 
@@ -18,6 +19,10 @@ UI = ("-tt", "uiautomator", "dump", "/dev/tty")
 WINDOWS = ("dumpsys", "window", "windows")
 FOCUS = ("dumpsys", "window", "displays")
 SYS = "com.android.systemui"
+
+
+def activity():
+    return ["game-activity", GAME, time.time_ns() // 1_000_000 + 30_000]
 
 
 def png(width=600, height=1335):
@@ -123,11 +128,19 @@ class USB:
                 assert self.returncode is not None
 
             def communicate(self, input, timeout):
-                assert input == b"\1" and 0 < timeout <= 5
+                assert 0 < timeout <= 5
                 data = self.stdin.getvalue()
                 assert data[: len(dex)] == dex
                 wire = data[len(dex) :]
                 values = struct.unpack_from(">B9i", wire)
+                if values[0] == 4:
+                    assert len(input) == 9 and input[:1] == b"\1"
+                    assert (
+                        struct.unpack_from(">q", input, 1)[0]
+                        > time.time_ns() // 1_000_000
+                    )
+                else:
+                    assert input == b"\1"
                 assert values[1:3] == (10600, 41)
                 assert wire[37:] == b"\0\x0cexample.game\0\x11example.game.Main"
                 transport.packets.append(values)
@@ -203,7 +216,7 @@ def test_one_snapshot_one_gesture(device, landscape):
     assert base64.b64decode(reply["png"]) == u.data
     assert len(reply["frame"]) == 24 and u.calls.count(UI) == 2
     assert u.packets == [(1, 10600, 41, width * 2, height * 2, 0, 0, 0, 0, 0)]
-    assert c.dispatch(["game-activity", GAME]) == {"ok": True}
+    assert c.dispatch(activity()) == {"ok": True}
     tap = ["game-tap", reply["frame"], 123, 456]
     assert c.dispatch(tap) == {"ok": True}
     assert u.packets[-1][5:] == (247, 913, 247, 913, 0)
@@ -252,9 +265,9 @@ def test_state_denials_are_bounded(device, state, key, value):
     c, g, u = device
     u.replies[key] = value
     assert c.dispatch(["game-status"]) == {"state": state}
-    for cmd in ("game-screen", "game-activity"):
+    for cmd in (["game-screen", GAME], activity()):
         with pytest.raises(c.Refused):
-            c.dispatch([cmd, GAME])
+            c.dispatch(cmd)
     assert not u.released and UI not in u.calls and g._frame is None
     if state in ("locked", "asleep"):
         assert FOCUS not in u.calls
@@ -400,7 +413,7 @@ def test_unverified_hierarchy_blocks_both_paths(device, value):
     for cmd in (
         ["game-tap", ref, 100, 100],
         ["game-screen", GAME],
-        ["game-activity", GAME],
+        activity(),
     ):
         with pytest.raises(c.Refused):
             c.dispatch(cmd)
@@ -416,6 +429,10 @@ def test_unverified_hierarchy_blocks_both_paths(device, value):
         ["game-screen", "example.game; exit 0"],
         ["game-screen", None],
         ["game-activity", GAME, 1],
+        ["game-activity", GAME],
+        ["game-activity", GAME, True],
+        ["game-activity", GAME, None],
+        ["game-activity", GAME, "1000000"],
         ["game-launch", GAME],
         ["game-tap", "bad", 2, 3],
         ["game-swipe", {}, 1, 2, 3, 4, 350],
@@ -429,6 +446,50 @@ def test_unsupported_inputs_do_not_dispatch(device, bad):
     with pytest.raises(c.Refused):
         c.dispatch(bad)
     assert not u.released and UI not in u.calls
+
+
+@pytest.mark.parametrize("delay", [-1, 0, 600001])
+def test_hold_deadline_checked_before_any_device_access(device, monkeypatch, delay):
+    c, g, u = device
+    monkeypatch.setattr(g.time, "time_ns", lambda: 1000_000_000)
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-activity", GAME, 1000 + delay])
+    assert not u.calls and not u.released
+
+
+def test_hold_deadline_checked_again_before_release(device, monkeypatch):
+    c, g, u = device
+    monkeypatch.setattr(g.time, "time_ns", lambda: 1000_000_000)
+    u.before = lambda: monkeypatch.setattr(g.time, "time_ns", lambda: 2000_000_000)
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-activity", GAME, 2000])
+    assert UI in u.calls and not u.released
+
+
+@pytest.mark.parametrize("when", ["during_capture", "before_tap", "before_swipe"])
+@pytest.mark.parametrize(
+    "changed", [b'text="Exit"', b'bounds="[2,2][30,50]"', b'enabled="false"']
+)
+def test_changed_menu_same_window_and_activity(device, when, changed):
+    c, g, u = device
+
+    def replace():
+        u.replies[UI] = tree().replace(b'text="Play"', changed)
+
+    if when == "during_capture":
+        u.after = replace
+        with pytest.raises(c.Refused):
+            capture(c)
+    else:
+        ref = capture(c)["frame"]
+        replace()
+        with pytest.raises(c.Refused):
+            c.dispatch(
+                ["game-tap", ref, 100, 100]
+                if when == "before_tap"
+                else ["game-swipe", ref, 101, 144, 300, 240, 230]
+            )
+    assert g._frame is None and u.released == [1]
 
 
 @pytest.mark.parametrize(

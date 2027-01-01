@@ -466,6 +466,7 @@ def test_game_side_effects_never_retry_on_lost_or_bad_reply(
         from android_ui import time as ui_time
 
         monkeypatch.setattr(ui_time, "sleep", lambda _: None)
+        monkeypatch.setattr(ui_time, "time_ns", lambda: 1_000_000_000)
     state[action] = reply
     result = run(capsys, *args, success=False)
     assert result == {
@@ -480,7 +481,7 @@ def test_game_side_effects_never_retry_on_lost_or_bad_reply(
             action,
             PACKAGE if action == "game-activity" else FRAME,
             *(
-                []
+                [601000]
                 if action == "game-activity"
                 else ((10, 20) if action == "game-tap" else (1, 2, 3, 4, 350))
             ),
@@ -503,6 +504,7 @@ def test_game_keep_awake_signals_every_fifteen_seconds_without_cli_lock(
     from android_ui import time as ui_time
 
     monkeypatch.setattr(ui_time, "monotonic", lambda: tick[0])
+    monkeypatch.setattr(ui_time, "time_ns", lambda: int((tick[0] + 1) * 1_000_000_000))
     monkeypatch.setattr(ui_time, "sleep", advance)
     with Path(cli.__file__).open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -512,9 +514,9 @@ def test_game_keep_awake_signals_every_fifteen_seconds_without_cli_lock(
     assert delays == [15, 15, 1]
     assert send.call_args_list == [
         call("game-status"),
-        call("game-activity", PACKAGE),
-        call("game-activity", PACKAGE),
-        call("game-activity", PACKAGE),
+        call("game-activity", PACKAGE, 32000),
+        call("game-activity", PACKAGE, 32000),
+        call("game-activity", PACKAGE, 32000),
     ]
 
 

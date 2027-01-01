@@ -17,6 +17,7 @@ import android.view.InputEvent;
 import android.view.IWindowManager;
 import android.view.MotionEvent;
 import android.window.TaskSnapshot;
+import android.window.WindowInfosListener;
 import homelab.android.SeekerPlay;
 import java.io.*;
 import java.util.ArrayList;
@@ -36,6 +37,13 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private int rotation, captures, signals, reads;
     private Runnable onDown = () -> {}, onScreen = () -> {}, onRelease = () -> {};
     private int failKind = -1;
+    private int syncs, coverAt;
+    private long holdMs = 30000;
+
+    public void syncInputTransactions(boolean animations) {
+        assert !animations && WindowInfosListener.current != null;
+        if (++syncs == coverAt) WindowInfosListener.changed();
+    }
 
     public boolean isSafeModeEnabled() { return safe; }
     public boolean isKeyguardLocked() { return keyguard; }
@@ -58,6 +66,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     }
     public boolean injectInputEventToTarget(InputEvent input, int mode, int uid) {
         MotionEvent event = (MotionEvent) input;
+        assert WindowInfosListener.current != null;
         assert uid == 10600 && mode == 2 && event.display == 0 && event.source == 0x1002;
         assert !event.recycled;
         events.add(event);
@@ -115,12 +124,13 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         d.writeUTF(APP);
         d.writeUTF(NAME);
         d.writeByte(release);
+        if (action == 4) d.writeLong(System.currentTimeMillis() + holdMs);
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         try {
             System.setOut(new PrintStream(result));
             System.setIn(new ByteArrayInputStream(request.toByteArray()) {
                 public synchronized int read() {
-                    if (available() == 1) {
+                    if (available() == (action == 4 ? 9 : 1)) {
                         assert result.size() == 1 && result.toByteArray()[0] == 48 + rotation;
                         onRelease.run();
                     }
@@ -133,6 +143,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             System.setOut(originalOutput);
         }
         assert result.toString().equals(expected) : "Unexpected handset reply for " + action;
+        assert WindowInfosListener.current == null;
         for (MotionEvent event : events) assert event.recycled;
     }
     private final InputStream originalInput = System.in;
@@ -251,7 +262,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             MotionEvent up = play.events.get(play.events.size()-1);
             assert up.action == 1 && up.time - up.down == 96 && up.x == 101;
         }
-        for (int cause = 0; cause < 6; cause++) {
+        for (int cause = 0; cause < 8; cause++) {
             VerifyPlay play = new VerifyPlay(false);
             switch (cause) {
                 case 0 -> play.image.real = false;
@@ -260,6 +271,8 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 case 3 -> play.image.size.x--;
                 case 4 -> play.onScreen = () -> play.keyguard = true;
                 case 5 -> play.image.buffer = null;
+                case 6 -> play.image.ime = true;
+                case 7 -> play.image.translucent = true;
             }
             play.check(1, "0");
             assert play.image.buffer == null || play.image.buffer.closed;
@@ -272,5 +285,31 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         rejected.failKind = 2;
         rejected.check(3, "0");
         assert rejected.events.size() == 3 && rejected.events.get(2).action == 3;
+        for (int action : new int[]{2, 3}) {
+            VerifyPlay denied = new VerifyPlay(false);
+            ActivityManager.permission = -1;
+            denied.check(action, "");
+            ActivityManager.permission = 0;
+            denied.noEffects();
+            VerifyPlay covered = new VerifyPlay(false);
+            covered.onRelease = WindowInfosListener::changed;
+            covered.check(action, "0");
+            covered.noEffects();
+            VerifyPlay during = new VerifyPlay(false);
+            during.onDown = WindowInfosListener::changed;
+            during.check(action, "0");
+            assert during.events.size() == 2 && during.events.get(1).action == 3;
+            VerifyPlay late = new VerifyPlay(false);
+            late.coverAt = 2;
+            late.check(action, "0");
+            assert late.events.get(late.events.size() - 1).action == MotionEvent.ACTION_CANCEL;
+            for (MotionEvent event : late.events) assert event.action != MotionEvent.ACTION_UP;
+        }
+        for (long hold : new long[]{-1, 0, 900000}) {
+            VerifyPlay delayed = new VerifyPlay(false);
+            delayed.holdMs = hold;
+            delayed.check(4, "0");
+            delayed.noEffects();
+        }
     }
 }

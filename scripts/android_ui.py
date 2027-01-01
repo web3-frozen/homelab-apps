@@ -686,9 +686,10 @@ class Phone:
             raise Failure(status["state"])
         package = status["package"]
         deadline = time.monotonic() + seconds
+        until_ms = time.time_ns() // 1_000_000 + seconds * 1000
         signals = 0
         while (now := time.monotonic()) < deadline:
-            self.send("game-activity", package)
+            self.send("game-activity", package, until_ms)
             signals += 1
             delay = min(now + 15, deadline) - time.monotonic()
             if delay > 0:

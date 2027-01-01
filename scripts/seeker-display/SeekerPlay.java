@@ -21,12 +21,14 @@ import android.os.IPowerManager;
 import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.view.IWindowManager;
+import android.view.InputWindowHandle;
 import android.view.MotionEvent;
 import android.window.TaskSnapshot;
+import android.window.WindowInfosListener;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 
-public final class SeekerPlay {
+public final class SeekerPlay extends WindowInfosListener {
     private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4;
     private static final String STORE = "com.android.vending";
     private static final int EXCLUDED = ApplicationInfo.FLAG_SYSTEM
@@ -41,6 +43,15 @@ public final class SeekerPlay {
     private final int action, uid, task, width, height, x, y, endX, endY, duration;
     private final String app, activity;
     private int rotation;
+    private volatile boolean windowsChanged;
+
+    @Override
+    public void onWindowInfosChanged(InputWindowHandle[] handles, DisplayInfo[] displays) {
+        // A non-focusable overlay need not change the task or the input target.
+        // Latch every change, even if the overlay subsequently disappears. We
+        // never need to inspect or export the contents of another window.
+        windowsChanged = true;
+    }
 
     private SeekerPlay(DataInputStream in) throws Exception {
         action = in.readUnsignedByte();
@@ -122,7 +133,8 @@ public final class SeekerPlay {
         ByteArrayOutputStream png = new ByteArrayOutputStream();
         try (HardwareBuffer buffer = image.getHardwareBuffer()) {
             Point size = image.getTaskSize();
-            if (buffer == null || !image.isRealSnapshot() || !matches(image.getTopActivityComponent())
+            if (buffer == null || !image.isRealSnapshot() || image.hasImeSurface()
+                    || image.isTranslucent() || !matches(image.getTopActivityComponent())
                     || image.getRotation() != rotation || size == null || size.x != width
                     || size.y != height || !focused()) return;
             Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, image.getColorSpace());
@@ -140,6 +152,7 @@ public final class SeekerPlay {
         MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), kind, px, py,
                 pressure, 1f, 0, 1f, 1f, 0, 0, 0x1002 /* touchscreen */, 0 /* display */);
         try {
+            if (kind != MotionEvent.ACTION_CANCEL && windowsChanged) return false;
             // Android rejects a different input target even if focus races the last check.
             return input.injectInputEventToTarget(event, 2 /* WAIT_FOR_FINISHED */, uid);
         } finally {
@@ -149,7 +162,8 @@ public final class SeekerPlay {
 
     private boolean gesture() throws Exception {
         IInputManager input = IInputManager.Stub.asInterface(ServiceManager.getService("input"));
-        if (!focused()) return false;
+        windows.syncInputTransactions(false);
+        if (!focused() || windowsChanged) return false;
         long down = SystemClock.uptimeMillis();
         boolean completed = false;
         try {
@@ -159,12 +173,16 @@ public final class SeekerPlay {
                 if (elapsed < 0 || elapsed > duration + 500) return false;
                 if (elapsed >= duration) break;
                 SystemClock.sleep(Math.min(16, duration - elapsed));
-                if (!focused()) return false;
+                if (!focused() || windowsChanged) return false;
                 float fraction = (float) (SystemClock.uptimeMillis() - down) / duration;
                 if (fraction < 1 && !motion(input, down, MotionEvent.ACTION_MOVE,
                         x + fraction * (endX - x), y + fraction * (endY - y))) return false;
             }
-            if (!focused()) return false;
+            // Wait for pending input-window transactions before committing UP.
+            windows.syncInputTransactions(false);
+            if (!focused() || windowsChanged || SystemClock.uptimeMillis() - down > duration + 500) {
+                return false;
+            }
             completed = motion(input, down, MotionEvent.ACTION_UP, endX, endY);
             return completed;
         } finally {
@@ -182,6 +200,22 @@ public final class SeekerPlay {
             System.out.write('N');
             return;
         }
+        boolean touch = action == TAP || action == SWIPE;
+        if (touch) {
+            if (ActivityManager.checkUidPermission("android.permission.ACCESS_SURFACE_FLINGER",
+                    2000 /* shell */) != 0) return;
+            // Subscribe before the controller's last visibility check. A new
+            // app_process may have no cached initial window data.
+            register();
+        }
+        try {
+            release(in);
+        } finally {
+            if (touch) unregister();
+        }
+    }
+
+    private void release(DataInputStream in) throws Exception {
         // Only the controller can release the action after rechecking the native
         // window and (for pixels, gestures and display signals) the public UI.
         System.out.write('0' + rotation);
@@ -191,7 +225,12 @@ public final class SeekerPlay {
             screen();
             return;
         }
-        if (action == ACTIVITY) power.userActivity(0, SystemClock.uptimeMillis(), 0, 0);
+        if (action == ACTIVITY) {
+            long until = in.readLong();
+            long now = System.currentTimeMillis();
+            if (until <= now || until > now + 600000) return;
+            power.userActivity(0, SystemClock.uptimeMillis(), 0, 0);
+        }
         if ((action == TAP || action == SWIPE) && !gesture()) return;
         System.out.write('K');
     }

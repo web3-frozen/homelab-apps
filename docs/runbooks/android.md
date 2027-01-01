@@ -145,6 +145,11 @@ Delete the private image after inspection and keep it out of Git, logs and chat.
 Each screenshot replaces the previous reference. A reference expires after
 30 seconds and a gesture consumes it even on failure. The controller checks
 the window, activity, task, rotation, app UID, display bounds and session again.
+It compares Android's exposed controls, labels and positions before and
+after capture and before input. A changing menu or timer can invalidate
+the reference. An input-window change during a gesture cancels it, even
+when the game still has focus. A cancelled gesture may have delivered
+part of its movement.
 After a lost response inspect a fresh frame, even when the previous gesture
 looked harmless. An acknowledgement does not prove a game result or a reward.
 There is no autoplay, reward collection or input retry.
@@ -152,7 +157,9 @@ There is no autoplay, reward collection or input retry.
 During active work `cli-anything-android --json game keep-awake --seconds 180`
 can run in another terminal. It sends a native activity signal about every
 15 seconds for 1–600 seconds. Every signal checks the original package and
-must pass the same display and UI checks. Ctrl+C stops future signals.
+must pass the same display and UI checks. The controller and handset both
+check the original deadline. Queue delays or clock skew can reject a signal.
+Ctrl+C stops future signals.
 This does not change lock settings or unlock the device.
 
 The controller's [game guard](../../workloads/android/seeker_play.py) and
@@ -162,7 +169,8 @@ initiated by Google Play, with an exclusive UID and Android's game category
 or game flag. Games with missing Play metadata, nonstandard windows,
 unsupported firmware, a sensitive form, a WebView, or an overlay may be
 unavailable. The helper requests a fresh task snapshot without updating
-Recents. There is no full-display fallback. Input is targeted to the verified
+Recents. It rejects translucent snapshots and those containing a keyboard
+surface. There is no full-display fallback. Input is targeted to the verified
 UID. Generic screen capture, arbitrary applications, text, install and
 operator permissions are unchanged.
 

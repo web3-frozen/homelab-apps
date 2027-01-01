@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "e2663d22246cbf3fc36915d06dd42339973163bd9bf3bd9ab6e9c2fd7625d21a"
+DIGEST = "eaae4d65291905550daa2884b25e399c3059573add1f631b31056109bf6cf0ea"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -62,6 +62,7 @@ class Frame(NamedTuple):
     rotation: int
     until: float
     epoch: int
+    controls: bytes
 
 
 # Only the binding lives here. No pixels, UI dumps or package inventory.
@@ -227,7 +228,7 @@ def window() -> Window:
     )
 
 
-def public_ui(target: Window, rotation: int) -> None:
+def public_ui(target: Window, rotation: int) -> bytes:
     # Only after the handset has attested to this particular Play game. Do
     # not persist, echo or return a hierarchy, even on XML/transport errors.
     tree = device.read_hierarchy()
@@ -236,6 +237,7 @@ def public_ui(target: Window, rotation: int) -> None:
         and tree.get("rotation") == str(rotation)
         and len(tree) > 0
     )
+    controls = hashlib.sha256()
     for node in tree.iter():
         if node is tree:
             continue
@@ -249,6 +251,10 @@ def public_ui(target: Window, rotation: int) -> None:
             if field == "resource-id":
                 value = value.removeprefix(target.app + ":id/")
             require(len(value) <= 2048 and not PRIVATE.search(value), "sensitive")
+        # A menu can change without replacing its activity. Bind all exposed
+        # controls, order, nesting, labels and geometry, retaining no UI text.
+        controls.update(repr((len(node), sorted(node.items()))).encode())
+    return controls.digest()
 
 
 def parameters(target: Window, action: str, coords: list[int]) -> bytes:
@@ -286,9 +292,18 @@ def parameters(target: Window, action: str, coords: list[int]) -> bytes:
     )
 
 
+def check_hold(until_ms: int) -> None:
+    now_ms = time.time_ns() // 1_000_000
+    require(type(until_ms) is int and now_ms < until_ms <= now_ms + 600_000)
+
+
 def run(
-    target: Window, action: str, coords: list[int], frame: Frame | None
-) -> tuple[int, bytes]:
+    target: Window,
+    action: str,
+    coords: list[int],
+    frame: Frame | None,
+    hold: int | None,
+) -> tuple[int, bytes, bytes]:
     payload = DEX.read_bytes()
     require(hashlib.sha256(payload).hexdigest() == DIGEST, "unavailable")
     # No caller-supplied argument (not even the app name) is part of the shell command.
@@ -318,19 +333,25 @@ def run(
             require((rotation % 2 == 0) == (target.width == 1200))
             if frame:
                 require(rotation == frame.rotation)
-            if action != "game-status":
-                public_ui(target, rotation)
+            controls = public_ui(target, rotation) if action != "game-status" else b""
             require(window() == target)
             if frame:
                 require(
                     time.monotonic() < frame.until
                     and frame.epoch == device.STATE.stat().st_mtime_ns
+                    and frame.controls == controls
                 )
+            release = b"\x01"
+            if hold is not None:
+                # The request may have queued behind a capture or waited on
+                # Android. The handset checks the same deadline before acting.
+                check_hold(hold)
+                release += struct.pack(">q", hold)
             output, _ = proc.communicate(
-                input=b"\x01", timeout=device.display_timeout(5)
+                input=release, timeout=device.display_timeout(5)
             )
             require(proc.returncode == 0, "unavailable")
-            return rotation, output
+            return rotation, output, controls
         finally:
             if proc.poll() is None:
                 # Close without the release byte. The shell's EXIT trap removes
@@ -356,6 +377,7 @@ def check_png(data: bytes, width: int, height: int) -> None:
 def operation(action: str, args: list[Any]) -> dict[str, Any]:
     global _frame
     frame = None
+    hold = None
     coords: list[int] = []
     if action in ("game-tap", "game-swipe"):
         # Consume before checking the USB transport, including on failure.
@@ -371,11 +393,14 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         coords = args[1:]
     elif action in ("game-screen", "game-activity"):
         require(
-            len(args) == 1
+            len(args) == (2 if action == "game-activity" else 1)
             and isinstance(args[0], str)
             and len(args[0]) <= 160
             and bool(PACKAGE.fullmatch(args[0]))
         )
+        if action == "game-activity":
+            hold = args[1]
+            check_hold(hold)
     else:
         require(action == "game-status" and not args)
     device.verify_seeker()
@@ -393,7 +418,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         require(frame.window == target)
     if action in ("game-screen", "game-activity"):
         require(args[0] == target.app)
-    rotation, data = run(target, action, coords, frame)
+    rotation, data, controls = run(target, action, coords, frame, hold)
     if _frame and (_frame.window != target or _frame.rotation != rotation):
         forget()
     if action != "game-screen":
@@ -407,7 +432,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     if action == "game-status":
         return {"state": "ready", **result}
     check_png(data, width, height)
-    public_ui(target, rotation)
+    require(public_ui(target, rotation) == controls)
     require(window() == target)
     ref = secrets.token_hex(12)
     _frame = Frame(
@@ -416,6 +441,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         rotation,
         time.monotonic() + FRAME_SECONDS,
         device.STATE.stat().st_mtime_ns,
+        controls,
     )
     return {**result, "frame": ref, "png": base64.b64encode(data).decode("ascii")}
 
