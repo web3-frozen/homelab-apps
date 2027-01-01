@@ -21,6 +21,7 @@ from android_ui import (
     PRIVATE,
     WIDTH,
     YUU,
+    CaptureRefused,
     Failure,
     Phone,
     diagnostics,
@@ -407,6 +408,8 @@ def main(argv: list[str], *, in_repl: bool = False) -> int:
         )
     except Failure as err:
         body, code = {"ok": False, "error": str(err)}, 1
+        if isinstance(err, CaptureRefused):
+            body["check"] = err.check
     if code and phone.effect:
         body["effect"] = phone.effect
     compact = "--json" in argv

@@ -178,6 +178,23 @@ bars. Send **one** intended gesture using the returned reference, for example
 Swipes take 80–1000 ms. Never use `--app` or generic taps for a game.
 Delete the private image after inspection and keep it out of Git, logs and chat.
 
+If `game screenshot` returns `game_frame_unavailable`, the same failed
+request may include a fixed `check` code. A missing code leaves the cause
+unknown. The CLI writes no PNG on a refusal. Do not retry a gesture or use
+another capture route.
+
+- `input_*` concerns Android's input geometry or its availability.
+- `observer_*` and `window_*` concern the temporary UI observer and its
+  view of the active windows. A change during capture invalidates the image.
+- `controls_*` means the game controls could not be verified or changed.
+  Stop on `controls_policy` as the screen may contain sensitive content.
+- `snapshot_*` concerns the task image, its identity, or encoding. Stop on
+  `snapshot_policy` as Android did not provide a suitable game-only snapshot.
+
+The code discloses no UI labels, package names, image bytes, exception
+messages or frame references. It requires no additional command or input.
+The separate `game diagnose` command still checks identity only.
+
 Each screenshot replaces the previous reference. A reference expires after
 30 seconds and a gesture consumes it even on failure. The controller checks
 the window, activity, task, rotation, app UID, display bounds and session again.

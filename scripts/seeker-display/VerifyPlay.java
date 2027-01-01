@@ -46,8 +46,9 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private boolean interactive = true, locked, keyguard, safe, shared;
     private int rotation, captures, signals, reads;
     private Runnable onDown = () -> {}, onScreen = () -> {}, onRelease = () -> {};
+    private Runnable onDetach = () -> {};
     private int failKind = -1;
-    private int syncs, coverAt;
+    private int syncs, coverAt, checksUntilFocusLoss;
     private long holdMs = 30000;
     private long frameMs = 30000, registrationDelay;
     private static byte[] controlSignature = new byte[32];
@@ -65,6 +66,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
 
     public void unregisterUiTestAutomationService(IAccessibilityServiceClient client) {
         assert client != null && client == observer;
+        onDetach.run();
         observer = null;
     }
 
@@ -80,6 +82,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     public int getDefaultDisplayRotation() { return rotation; }
     public ActivityTaskManager.RootTaskInfo getFocusedRootTaskInfo() {
         assert interactive && !locked && !keyguard && !safe && ActivityManager.user == 0;
+        if (checksUntilFocusLoss > 0 && --checksUntilFocusLoss == 0) return null;
         return top;
     }
     public void userActivity(int id, long t, int event, int flags) {
@@ -324,7 +327,10 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 case 6 -> play.image.ime = true;
                 case 7 -> play.image.translucent = true;
             }
-            play.check(1, "0");
+            play.check(1, switch (cause) {
+                case 0, 5, 6, 7 -> "0!snapshot_policy";
+                default -> "0!snapshot_identity";
+            });
             assert play.image.buffer == null || play.image.buffer.closed;
         }
         VerifyPlay interrupted = new VerifyPlay(false);
@@ -337,20 +343,63 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert rejected.events.size() == 3 && rejected.events.get(2).action == 3;
         VerifyPlay missing = new VerifyPlay(false);
         WindowInfosListener.silent = true;
-        missing.check(1, "");
+        missing.check(1, "!input_timeout");
         missing.check(2, "");
         missing.noEffects();
         VerifyPlay fragmented = new VerifyPlay(false);
         WindowInfosListener.foreground.touchableRegion.rectangles = 4097;
-        fragmented.check(1, "");
+        fragmented.check(1, "!input_geometry");
         fragmented.noEffects();
         VerifyPlay transition = new VerifyPlay(false);
         transition.onScreen = () -> {
             WindowInfosListener.foreground.transform.translation++;
             WindowInfosListener.report();
         };
-        transition.check(1, "0");
+        transition.check(1, "0!input_changed");
         assert transition.image.buffer.closed;
+        VerifyPlay observerChange = new VerifyPlay(false);
+        observerChange.onScreen = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+        observerChange.check(1, "0!observer_changed");
+        assert observerChange.image.buffer.closed;
+        for (boolean uiEvent : new boolean[]{true, false}) {
+            Runnable notify = uiEvent
+                    ? () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent())
+                    : WindowInfosListener::changed;
+            VerifyPlay privateControl = new VerifyPlay(false);
+            UiAutomation.root.password = true;
+            privateControl.onDetach = notify;
+            privateControl.check(1, "0!controls_policy");
+            privateControl.noEffects();
+            VerifyPlay protectedImage = new VerifyPlay(false);
+            protectedImage.image.ime = true;
+            protectedImage.onDetach = notify;
+            protectedImage.check(1, "0!snapshot_policy");
+            assert protectedImage.image.buffer.closed;
+        }
+        VerifyPlay deniedRead = new VerifyPlay(false);
+        ActivityManager.permission = -1;
+        deniedRead.check(1, "!input_permission");
+        ActivityManager.permission = 0;
+        deniedRead.noEffects();
+        for (String check : List.of("observer_flags", "window_cache", "window_empty",
+                "window_game", "window_bounds", "window_system", "controls_root", "controls_owner",
+                "controls_policy")) {
+            VerifyPlay refused = new VerifyPlay(false);
+            switch (check) {
+                case "observer_flags" -> UiAutomation.rejectFlags = true;
+                case "window_cache" -> UiAutomation.cache = false;
+                case "window_empty" -> UiAutomation.windows.clear();
+                case "window_game" -> UiAutomation.windows.get(0).active = false;
+                case "window_bounds" -> UiAutomation.windows.get(0).width--;
+                case "window_system" -> UiAutomation.windows.get(0).type = AccessibilityWindowInfo.TYPE_SYSTEM;
+                case "controls_root" -> UiAutomation.root = null;
+                case "controls_owner" -> UiAutomation.root.pkg = "other.app";
+                case "controls_policy" -> UiAutomation.root.password = true;
+                default -> throw new AssertionError(check);
+            }
+            refused.check(1, "0!" + check);
+            refused.noEffects();
+        }
         VerifyPlay mismatch = new VerifyPlay(false);
         WindowInfosListener.foreground.ownerUid++;
         mismatch.check(3, "");
@@ -523,7 +572,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 case 7 -> root.item.row = "Billing";
                 case 8 -> root.actions.add(new AccessibilityNodeInfo.AccessibilityAction(16, "Sign in"));
             }
-            for (int a : new int[]{1, 2, 3, 4}) hidden.check(a, "0");
+            for (int a : new int[]{1, 2, 3, 4}) hidden.check(a, a == 1 ? "0!controls_policy" : "0");
             hidden.noEffects();
         }
         for (String sensitive : new String[]{"password", "WEBVIEW", "Google Login", "Purchase",
@@ -531,17 +580,23 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 "Sign in", "付款", "驗證碼", "授权", "x".repeat(2049)}) {
             VerifyPlay blocked = new VerifyPlay(false);
             UiAutomation.root.text = sensitive;
-            for (int a : new int[]{1, 2, 3, 4}) blocked.check(a, "0");
+            for (int a : new int[]{1, 2, 3, 4}) blocked.check(a, a == 1 ? "0!controls_policy" : "0");
             blocked.noEffects();
             VerifyPlay lateSensitive = new VerifyPlay(false);
             lateSensitive.onScreen = () -> UiAutomation.root.text = sensitive;
-            lateSensitive.check(1, "0");
+            lateSensitive.check(1, "0!controls_policy");
             assert lateSensitive.image.buffer.closed;
         }
         VerifyPlay changedCapture = new VerifyPlay(false);
         changedCapture.onScreen = () -> UiAutomation.root.text = "Exit";
-        changedCapture.check(1, "0");
+        changedCapture.check(1, "0!controls_changed");
         assert changedCapture.image.buffer.closed;
+        VerifyPlay changedFocus = new VerifyPlay(false);
+        // Keep focus through snapshot validation and the second controls
+        // read, then lose it at the very last check before writing the PNG.
+        changedFocus.onScreen = () -> changedFocus.checksUntilFocusLoss = 3;
+        changedFocus.check(1, "0!window_changed");
+        assert changedFocus.image.buffer.closed;
         for (long hold : new long[]{-1, 0, 900000}) {
             VerifyPlay delayed = new VerifyPlay(false);
             delayed.holdMs = hold;

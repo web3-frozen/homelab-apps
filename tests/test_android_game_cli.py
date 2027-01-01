@@ -106,6 +106,47 @@ def run(capsys, *args, success=True):
     return result
 
 
+def test_capture_refusals_are_fixed_and_leave_no_file(
+    phone, capsys, tmp_path, monkeypatch
+):
+    state, send = phone
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[1] / "workloads/android")
+    )
+    import seeker_play
+
+    assert android_ui.CAPTURE_CHECKS == seeker_play.CAPTURE_CHECKS
+    path = tmp_path / "frame.png"
+    for check in android_ui.CAPTURE_CHECKS:
+        state["game-screen"] = bridge.ToolError("Game capture failed. " + check)
+        assert run(
+            capsys, "game", "screenshot", "--output", str(path), success=False
+        ) == {
+            "ok": False,
+            "error": "game_frame_unavailable",
+            "check": check,
+        }
+        assert not path.exists()
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-screen", PACKAGE),
+    ] * len(android_ui.CAPTURE_CHECKS)
+    for code in (
+        "controls_policy extra",
+        "ready",
+        "foreign.package",
+        "input_timeout\n",
+    ):
+        state["game-screen"] = bridge.ToolError("Game capture failed. " + code)
+        assert run(
+            capsys, "game", "screenshot", "--output", str(path), success=False
+        ) == {
+            "ok": False,
+            "error": "bridge_unavailable",
+        }
+        assert not path.exists()
+
+
 def test_diagnose_returns_a_code_only_and_rejects_app_override(
     phone, capsys, monkeypatch
 ):

@@ -20,13 +20,45 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "25ddd7a06381809930600c2def2c8f806b3dc61f52c93b9997af372a81673b2f"
+DIGEST = "8c580e515796675ea4893dc8f7a91b32640b71738285424ad40dcbdacc4036a7"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
 FRAME_SECONDS = 30
 MAX_PNG = 3_500_000
 ACTIONS = ("game-status", "game-screen", "game-tap", "game-swipe", "game-activity")
+CAPTURE_CHECKS = frozenset(
+    {
+        "input_permission",
+        "input_register",
+        "input_timeout",
+        "input_geometry",
+        "input_changed",
+        "observer_start",
+        "observer_connect",
+        "observer_flags",
+        "observer_windows",
+        "observer_changed",
+        "window_cache",
+        "window_empty",
+        "window_game",
+        "window_bounds",
+        "window_system",
+        "window_changed",
+        "controls_root",
+        "controls_child",
+        "controls_owner",
+        "controls_policy",
+        "controls_changed",
+        "snapshot_request",
+        "snapshot_policy",
+        "snapshot_identity",
+        "snapshot_bitmap",
+        "snapshot_encode",
+    }
+)
+_CAPTURE_MARKERS = {b"!" + code.encode("ascii"): code for code in CAPTURE_CHECKS}
+_MARKER_LIMIT = max(map(len, _CAPTURE_MARKERS))
 PACKAGE = re.compile(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", re.ASCII)
 PRIVATE = re.compile(
     r"auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
@@ -447,6 +479,24 @@ def run(
             first = proc.stdout.read(1)
             if first == b"N":
                 raise Blocked("not_game")
+            if action == "game-screen" and first == b"!":
+                # Never release the helper or read an image on this path.
+                # Require the entire fixed marker followed by EOF.
+                proc.stdin.close()
+                marker = first
+                deadline = time.monotonic() + device.display_timeout(2)
+                while len(marker) <= _MARKER_LIMIT:
+                    remaining = deadline - time.monotonic()
+                    if (
+                        remaining <= 0
+                        or not select.select([proc.stdout], [], [], remaining)[0]
+                    ):
+                        break
+                    part = proc.stdout.read(_MARKER_LIMIT + 1 - len(marker))
+                    if not part:
+                        raise Blocked("unavailable", _CAPTURE_MARKERS.get(marker, ""))
+                    marker += part
+                raise Blocked("unavailable")
             require(
                 first in (b"0", b"1", b"2", b"3"), "unavailable", check="handset_start"
             )
@@ -473,6 +523,8 @@ def run(
             output, _ = proc.communicate(
                 input=release, timeout=device.display_timeout(5)
             )
+            if action == "game-screen" and output.startswith(b"!"):
+                raise Blocked("unavailable", _CAPTURE_MARKERS.get(output, ""))
             require(proc.returncode == 0, "unavailable", check="handset_finish")
             return rotation, output
         finally:
@@ -669,6 +721,8 @@ def dispatch(request: list[Any]) -> dict[str, Any]:
         return {"check": code if code in CHECKS else "unavailable"}
     if request == ["game-status"]:
         return {"state": state}
+    if action == "game-screen" and check in CAPTURE_CHECKS:
+        raise device.Refused("Game capture failed. " + check)
     raise device.Refused(
         "Game operation unavailable. Check the game and request a new frame."
     )
