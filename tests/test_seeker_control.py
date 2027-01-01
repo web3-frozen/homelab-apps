@@ -377,7 +377,7 @@ def test_third_party_default_home_cannot_supply_a_taskbar(device):
     phone, replies = device
     replies["dumpsys", "window", "windows"] = taskbar() + window(1)
     replies["cmd", "package", "list", "packages", "--user", "0", "-s", "-U", HOME] = b""
-    with pytest.raises(phone.Refused, match="window_taskbar_owner"):
+    with pytest.raises(phone.Refused, match="window_other_overlay"):
         phone.require_operator_screen()
     assert not inputs(phone)
 
@@ -444,7 +444,9 @@ def test_diagnostics_never_describe_layers_on_other_apps_or_sign_in(
     ) + window(1, target.split("/")[0], target)
     with pytest.raises(phone.Refused) as refused:
         phone.dispatch([request_name])
-    assert str(refused.value) == phone.OFF_SCREEN
+    assert str(refused.value) == (
+        "window_other_overlay" if target.startswith(APP + "/") else phone.OFF_SCREEN
+    )
     assert not any(
         "uiautomator" in c.args or "start" in c.args for c in phone.adb.call_args_list
     )
@@ -496,6 +498,8 @@ def test_non_chrome_obstructions_have_one_generic_error(device, layer):
 @pytest.mark.parametrize(
     "kind",
     [
+        "NAVIGATION_BAR_PANEL",
+        "DISPLAY_OVERLAY",
         "PRIVATE_DETAIL",
         "INPUT_METHOD",
         "INPUT_METHOD_DIALOG",
@@ -574,7 +578,7 @@ def test_inert_screen_decoration_cannot_intercept_input(device, title, kind):
         ),
         (
             decor().replace(b"com.android.systemui", b"unrelated.app"),
-            "window_layer_above_other_panel_full_passive",
+            "window_other_overlay",
         ),
         (decor(kind="APPLICATION_OVERLAY"), "window_decoration"),
         (
@@ -610,6 +614,43 @@ def test_similar_overlays_are_still_blocked_for_viewer_and_agent(device, layer, 
         assert str(refused.value) == reason
     assert not inputs(phone)
     assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_obstruction_during_dump_takes_priority_over_hierarchy_hint(device, protected):
+    phone, replies = device
+    original = phone.adb.side_effect
+
+    def arriving(*args, **kwargs):
+        if "uiautomator" in args:
+            replies["dumpsys", "window", "windows"] = window(
+                package="other.app"
+            ) + window(1)
+            if protected:
+                return xml(element("", extra='password="true"'))
+        return original(*args, **kwargs)
+
+    phone.adb.side_effect = arriving
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["ui"])
+    assert str(refused.value) == "window_other_overlay"
+    assert not inputs(phone)
+
+
+def test_missing_status_bar_visibility_is_a_structural_error(device):
+    phone, replies = device
+    status = window(
+        package="com.android.systemui",
+        title="StatusBar",
+        kind="STATUS_BAR",
+        frame="[0,0][1200,100]",
+    )
+    replies["dumpsys", "window", "windows"] = status.replace(
+        b"isVisible=true", b"missing"
+    ) + window(1)
+    with pytest.raises(phone.Refused, match="window_visibility"):
+        phone.dispatch(["ui"])
+    assert not inputs(phone)
 
 
 def test_non_navigation_page_cannot_receive_keys_or_swipes(device):

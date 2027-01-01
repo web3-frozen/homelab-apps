@@ -83,11 +83,10 @@ Android 16 can also put navigation in a launcher-owned Taskbar. The controller
 checks the configured system launcher and its UID for user 0, the navigation
 type and non-focusable flag, and the bottom strip including any custom touch
 region. That strip is excluded from all touches. A `window_taskbar_*` failure
-blocks the view. Only navigation bars, navigation panels, status bars and
-display overlays have `window_layer_*` diagnostics. App windows, keyboards
-and other unknown layers all return `window_other_overlay`. The controller
-does not read through an obstruction to decide whether yuu is asking for
-sign-in within its main activity.
+blocks the view. Unverified owners, keyboards and other app layers give
+the same `window_other_overlay` refusal, including on sign-in screens.
+The controller checks for obstructions before reading navigation labels
+and again before returning either the labels or a sign-in hint.
 
 Keep the device dedicated and do not switch apps during a session. The
 viewer checks the foreground window, its bounds, obstructions and its

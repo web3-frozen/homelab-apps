@@ -203,17 +203,9 @@ def read(action: str) -> Any:
             "window_other_overlay",
             "window_mixed_ui",
             "window_taskbar_bounds",
-            "window_taskbar_type",
             "window_taskbar_flags",
             "window_taskbar_region",
-            "window_taskbar_launcher",
-            "window_taskbar_owner",
-        } or re.fullmatch(
-            r"window_layer_(?:above|behind)_(?:yuu|other)_"
-            r"(?:nav|panel|status|display)_"
-            r"(?:top|bottom|full|other)_(?:passive|unverified)",
-            message,
-        ):
+        }:
             raise Failure(message) from None
         if message == "Unverified Seeker model or display size.":
             raise Failure("unsupported_device") from None

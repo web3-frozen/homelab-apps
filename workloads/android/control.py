@@ -200,7 +200,7 @@ def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
     # and its user-0 system package UID before excluding the strip.
     launcher, _ = home_component()
     if package != launcher.encode() or int(uid) >= 100000:
-        raise Refused("window_taskbar_launcher")
+        raise Refused("window_other_overlay")
     packages = adb(
         "shell",
         "cmd",
@@ -215,7 +215,7 @@ def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
         timeout=3,
     )
     if b"package:" + package + b" uid:" + uid not in packages.splitlines():
-        raise Refused("window_taskbar_owner")
+        raise Refused("window_other_overlay")
 
 
 def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
@@ -242,38 +242,6 @@ def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
     if not re.search(rb"\bIS_ROUNDED_CORNERS_OVERLAY\b", private[0]):
         raise Refused("window_decoration_shape")
     return True
-
-
-def blocked_layer(
-    body: bytes, behind: bool, package: bytes, top: int, bottom: int
-) -> Refused:
-    """Only distinguish system display chrome. Do not identify app or input layers."""
-    attrs = body.partition(b"paramsForRotation:")[0]
-    kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", attrs)
-    kind = {
-        b"NAVIGATION_BAR": "nav",
-        b"NAVIGATION_BAR_PANEL": "panel",
-        b"STATUS_BAR": "status",
-        b"DISPLAY_OVERLAY": "display",
-    }.get(kinds[0] if len(kinds) == 1 else b"")
-    # A sign-in form can live inside the same activity as the home page.
-    # Never inspect an obscured hierarchy to distinguish the two.
-    if kind is None:
-        return Refused("window_other_overlay")
-    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", attrs)
-    passive = len(flags) == 1 and re.search(rb"\bNOT_TOUCHABLE\b", flags[0])
-    if 2450 <= top < bottom <= SEEKER_SIZE[1]:
-        area = "bottom"
-    elif 0 <= top < bottom <= 180:
-        area = "top"
-    elif top <= 0 and bottom >= SEEKER_SIZE[1]:
-        area = "full"
-    else:
-        area = "other"
-    position = "behind" if behind else "above"
-    owner = "yuu" if package == YUU.encode() else "other"
-    contact = "passive" if passive else "unverified"
-    return Refused(f"window_layer_{position}_{owner}_{kind}_{area}_{contact}")
 
 
 def visible_surface(
@@ -312,6 +280,8 @@ def visible_surface(
             raise Refused("window_frame")
         if re.findall(rb"(?m)^[ \t]*mDisplayId=(\d+)\b", body) != [b"0"]:
             raise Refused("window_display")
+        if any(value not in ([b"true"], [b"false"]) for value in (on_screen, visible)):
+            raise Refused("window_visibility")
         if on_screen != [b"true"] or visible != [b"true"]:
             raise Refused(
                 "window_visibility" if name == focus else "window_other_overlay"
@@ -336,11 +306,11 @@ def visible_surface(
             # visible behind the launcher but cannot receive a gesture.
             continue
         elif re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 Taskbar\}", name):
-            check_taskbar(body, (left, top, right, bottom))
             if verified is None:
                 return package, uid
             if taskbar_seen or verified != (package, uid):
-                raise Refused("window_taskbar_owner")
+                raise Refused("window_other_overlay")
+            check_taskbar(body, (left, top, right, bottom))
             taskbar_seen = True
             bottom_edge = min(bottom_edge, top)
             continue
@@ -366,11 +336,11 @@ def visible_surface(
                 raise Refused("window_other_overlay")
             continue
         else:
-            raise blocked_layer(body, found, package, top, bottom)
+            raise Refused("window_other_overlay")
         top_edge = max(top_edge, top)
         bottom_edge = min(bottom_edge, bottom)
     if verified is not None and not taskbar_seen:
-        raise Refused("window_taskbar_owner")
+        raise Refused("window_other_overlay")
     if not found:
         raise Refused("window_identity")
     if any(not top_edge <= y < bottom_edge for y in touch[1:4:2]):
@@ -436,10 +406,10 @@ def unlocked_window(
                 raise Refused(OFF_SCREEN)
             visible_surface(identity, touch, candidate)
     except Refused as exc:
-        # Even fixed layer categories are private on other apps and sign-in
-        # activities. A focus transition also invalidates the diagnostic.
+        # Unverified overlays are indistinguishable regardless of the yuu
+        # activity behind them. Only report structural errors on stable yuu.
         if str(exc).startswith("window_") and (
-            package != YUU or sign_in or unlocked_focus() != surface
+            package != YUU or unlocked_focus() != surface
         ):
             raise Refused(OFF_SCREEN) from None
         raise
@@ -782,7 +752,17 @@ def play_label(value: str) -> str:
 
 def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
     window = require_yuu_window()
-    tree = hierarchy()
+    try:
+        controls = navigation_controls(hierarchy())
+    finally:
+        # A newly obscured or replaced window invalidates errors from the
+        # hierarchy too. Never reveal a sign-in hint through an obstruction.
+        if require_yuu_window() != window:
+            raise Refused("Cannot verify the foreground window.")
+    return window, controls
+
+
+def navigation_controls(tree: ET.Element) -> list[dict[str, str]]:
     if tree.get("rotation") != "0":
         raise Refused(LOCKED)
     controls: list[dict[str, str]] = []
@@ -822,9 +802,7 @@ def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
                 "enabled": "true" if node.get("enabled") == "true" else "false",
             }
         )
-    if require_yuu_window() != window:
-        raise Refused("Cannot verify the foreground window.")
-    return window, controls
+    return controls
 
 
 def labelled(item: dict[str, str], text: str) -> bool:
