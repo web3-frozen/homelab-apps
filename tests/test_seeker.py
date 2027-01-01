@@ -35,10 +35,12 @@ def test_separate_stable_identity_and_public_display_only(handset, capsys):
     key = handset.HOME / ".android/adbkey"
 
     def fake(action, filename):
-        assert filename == str(key)
+        path = Path(filename)
+        assert path.name == "adbkey"
         if action == "keygen":
-            key.write_bytes(b"fixture")
-            key.with_suffix(".pub").write_bytes(text + b" old-comment")
+            assert path.parent != key.parent and not key.exists()
+            path.write_bytes(b"fixture")
+            path.with_suffix(".pub").write_bytes(text + b" old-comment")
             return b""
         assert action == "pubkey"
         return text + b" new-comment"
@@ -49,7 +51,7 @@ def test_separate_stable_identity_and_public_display_only(handset, capsys):
             handset.identity()
             == hashlib.md5(dummy, usedforsecurity=False).digest().hex(":").upper()
         )
-    assert handset.invoke.call_args_list.count(call("keygen", str(key))) == 1
+    assert sum(c.args[0] == "keygen" for c in handset.invoke.call_args_list) == 1
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     assert stat.S_IMODE(key.parent.stat().st_mode) == 0o700
     key.with_suffix(".pub").write_text("wrong")
@@ -58,7 +60,7 @@ def test_separate_stable_identity_and_public_display_only(handset, capsys):
     key.unlink()
     with pytest.raises(FileNotFoundError):
         handset.identity()
-    assert handset.invoke.call_args_list.count(call("keygen", str(key))) == 1
+    assert sum(c.args[0] == "keygen" for c in handset.invoke.call_args_list) == 1
     assert capsys.readouterr() == ("", "")
 
 
@@ -152,7 +154,9 @@ def test_usb_allocation_and_pairing_are_isolated():
     }
     policy = objects["ValidatingAdmissionPolicy", "reserve-android-seeker"]
     assert policy["failurePolicy"] == "Fail"
-    expr = policy["validations"][0]["expression"]
+    expr = policy["validations"][0]["expression"] + " ".join(
+        v["expression"] for v in policy["variables"]
+    )
     assert all(
         v in expr
         for v in (
@@ -161,7 +165,10 @@ def test_usb_allocation_and_pairing_are_isolated():
             "requests",
             "limits",
             "request.namespace == 'android'",
-            "c.name == 'usb'",
+            "containers[0].name == 'usb'",
+            "system:serviceaccount:kube-system:replicaset-controller",
+            "android-seeker-home",
+            "variables.usesPhone && variables.hasIdentity",
             "k3s-worker-5",
         )
     )
@@ -169,6 +176,36 @@ def test_usb_allocation_and_pairing_are_isolated():
         "policyName": "reserve-android-seeker",
         "validationActions": ["Deny"],
     }
+    for name in ("android-seeker-sessions", "android-seeker-workloads"):
+        assert objects["ValidatingAdmissionPolicyBinding", name] == {
+            "policyName": name,
+            "validationActions": ["Deny"],
+        }
+        assert objects["ValidatingAdmissionPolicy", name]["failurePolicy"] == "Fail"
+    sessions = objects["ValidatingAdmissionPolicy", "android-seeker-sessions"]
+    [connect] = sessions["matchConstraints"]["resourceRules"]
+    assert set(connect["operations"]) == {"CONNECT", "UPDATE"}
+    assert set(connect["resources"]) == {
+        "pods/exec",
+        "pods/attach",
+        "pods/portforward",
+        "pods/proxy",
+        "pods/ephemeralcontainers",
+    }
+    assert (
+        sessions["validations"][0]["expression"]
+        == "request.namespace != 'android' || !request.name.startsWith('android-seeker-')"
+    )
+    workloads = objects["ValidatingAdmissionPolicy", "android-seeker-workloads"]
+    assert "android-seeker-home" in workloads["matchConditions"][0]["expression"]
+    assert all(
+        value in workloads["validations"][0]["expression"]
+        for value in (
+            "system:serviceaccount:argocd:argocd-application-controller",
+            "system:serviceaccount:kube-system:deployment-controller",
+            "android-seeker-pair",
+        )
+    )
     plugin = objects["DaemonSet", "android-seeker-usb"]["template"]["spec"]
     assert [v["hostPath"]["path"] for v in plugin["volumes"]] == [
         "/var/lib/kubelet/device-plugins"
@@ -218,3 +255,16 @@ def test_usb_allocation_and_pairing_are_isolated():
         "podSelector": {},
         "policyTypes": ["Ingress", "Egress"],
     }
+
+
+def test_keygen_interruption_does_not_publish_a_partial_identity(handset):
+    def interrupted(action, path):
+        assert action == "keygen"
+        Path(path).write_bytes(b"fixture")
+        raise subprocess.TimeoutExpired("synthetic", 5)
+
+    handset.invoke.side_effect = interrupted
+    with pytest.raises(subprocess.TimeoutExpired):
+        handset.identity()
+    assert not (handset.HOME / ".android").exists()
+    assert not list(handset.HOME.iterdir())

@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ADB = "/opt/android/platform-tools/adb"
@@ -45,18 +46,35 @@ def invoke(*args: str) -> bytes:
     ).stdout.strip()
 
 
+def private_folder(path: Path) -> None:
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid())
+    path.chmod(0o700)
+
+
 def identity() -> str:
-    """Create once on a separate volume. Only return Android's pairing display."""
+    """Publish a validated pair together, never replace an existing identity."""
+    private_folder(HOME)
     folder = HOME / ".android"
-    for path in (HOME, folder):
-        path.mkdir(mode=0o700, exist_ok=True)
-        info = path.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid())
-        path.chmod(0o700)
+    if os.path.lexists(folder):
+        private_folder(folder)
+        if any(folder.iterdir()):
+            return fingerprint(folder)
+    # A terminated first attempt must never leave half a key pair in use.
+    # This init container is the only writer on the dedicated RWO volume.
+    with tempfile.TemporaryDirectory(dir=HOME, prefix=".pair-") as temp:
+        stage = Path(temp) / "new"
+        private_folder(stage)
+        invoke("keygen", str(stage / "adbkey"))
+        result = fingerprint(stage)
+        stage.rename(folder)
+        return result
+
+
+def fingerprint(folder: Path) -> str:
     key = folder / "adbkey"
     public = folder / "adbkey.pub"
-    if not os.path.lexists(key) and not os.path.lexists(public):
-        invoke("keygen", str(key))
     for file in (key, public):
         info = file.lstat()
         require(

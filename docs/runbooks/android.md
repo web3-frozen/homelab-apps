@@ -35,6 +35,13 @@ wallets or recovery material.
    yuu login, Google Play or game availability. Keep the emulator active
    until the phone can be used.
 
+The admission policies restrict the identity volume and device to the
+managed pairing workload and block interactive Kubernetes access (including
+exec, port forwarding and ephemeral containers) to the Seeker pods. The
+identity is generated in a staging directory and published only after both
+files match. Never regenerate an established identity to clear a readiness
+failure. Restore the original volume or re-pair with the owner on the handset.
+
 If the cable or USB mode changes, check the device assignment and pod
 readiness before acting. Recreate the pairing pod if the kernel device
 number changed. Keep `android-seeker-home` for the established ADB identity.
