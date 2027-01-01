@@ -124,6 +124,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private VerifyPlay(boolean landscape) {
         UiAutomation.reset(landscape);
         WindowInfosListener.foreground = new InputWindowHandle();
+        WindowInfosListener.screen = new WindowInfosListener.DisplayInfo();
         WindowInfosListener.silent = false;
         for (String service : List.of("trust", "power", "window", "package", "input", "accessibility")) {
             ServiceManager.services.put(service, this);
@@ -359,11 +360,44 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             };
             changedWindow.check(action, "0");
             assert changedWindow.events.size() == 2 && changedWindow.events.get(1).action == 3;
+            for (int cause = 0; cause < 5; cause++) {
+                VerifyPlay shifted = new VerifyPlay(false);
+                Runnable change = switch (cause) {
+                    case 0 -> () -> WindowInfosListener.foreground.touchableRegion.inset++;
+                    case 1 -> () -> WindowInfosListener.foreground.transform.translation++;
+                    case 2 -> () -> WindowInfosListener.screen.mTransform.translation++;
+                    case 3 -> () -> WindowInfosListener.foreground.scaleFactor = 0.9f;
+                    default -> () -> WindowInfosListener.foreground.surfaceInset++;
+                };
+                shifted.onDown = () -> { change.run(); WindowInfosListener.report(); };
+                shifted.check(action, "0");
+                assert shifted.events.size() == 2 && shifted.events.get(1).action == 3;
+            }
             VerifyPlay changedMenu = new VerifyPlay(false);
             changedMenu.onDown = () -> UiAutomation.root.text = "Exit";
             changedMenu.check(action, "0");
             assert changedMenu.events.get(changedMenu.events.size() - 1).action == MotionEvent.ACTION_CANCEL;
             for (MotionEvent event : changedMenu.events) assert event.action != MotionEvent.ACTION_UP;
+            for (int cause = 0; cause < 6; cause++) {
+                VerifyPlay stale = new VerifyPlay(false);
+                AccessibilityNodeInfo root = UiAutomation.root;
+                root.range = new AccessibilityNodeInfo.RangeInfo();
+                root.actions.add(new AccessibilityNodeInfo.AccessibilityAction(16, "Play"));
+                stale.check(1, "0PNG");
+                assert !UiAutomation.connected;
+                switch (cause) {
+                    case 0 -> root.checked = 1;
+                    case 1 -> root.actions.get(0).id++;
+                    case 2 -> root.actions.get(0).label = "Exit";
+                    case 3 -> root.actions.clear();
+                    case 4 -> root.range.current++;
+                    case 5 -> root.state = "Next";
+                }
+                stale.check(action, "0");
+                assert stale.events.isEmpty();
+            }
+            // Return to the ordinary one-button frame for the remaining scenarios.
+            new VerifyPlay(false).check(1, "0PNG");
             for (long frame : new long[]{0, -1, 100, 60000}) {
                 VerifyPlay expired = new VerifyPlay(false);
                 expired.frameMs = frame;
@@ -435,6 +469,24 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             late.check(action, "0");
             assert late.events.get(late.events.size() - 1).action == MotionEvent.ACTION_CANCEL;
             for (MotionEvent event : late.events) assert event.action != MotionEvent.ACTION_UP;
+        }
+        for (int field = 0; field < 9; field++) {
+            VerifyPlay hidden = new VerifyPlay(false);
+            AccessibilityNodeInfo root = UiAutomation.root;
+            root.item = new AccessibilityNodeInfo.CollectionItemInfo();
+            switch (field) {
+                case 0 -> root.pane = "Checkout";
+                case 1 -> root.state = "Purchase";
+                case 2 -> root.error = "Password";
+                case 3 -> root.container = "Wallet";
+                case 4 -> root.tooltip = "付款";
+                case 5 -> root.description = "登入";
+                case 6 -> root.item.column = "Verification";
+                case 7 -> root.item.row = "Billing";
+                case 8 -> root.actions.add(new AccessibilityNodeInfo.AccessibilityAction(16, "Sign in"));
+            }
+            for (int a : new int[]{1, 2, 3, 4}) hidden.check(a, "0");
+            hidden.noEffects();
         }
         for (String sensitive : new String[]{"password", "WEBVIEW", "Google Login", "Purchase",
                 "Checkout", "Wallet", "PayPal", "android.widget.EditText", "example@invalid.test",

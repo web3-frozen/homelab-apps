@@ -16,8 +16,10 @@ import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.graphics.Bitmap;
+import android.graphics.Matrix;
 import android.graphics.Point;
 import android.graphics.Rect;
+import android.graphics.Region;
 import android.hardware.HardwareBuffer;
 import android.hardware.input.IInputManager;
 import android.os.HandlerThread;
@@ -40,6 +42,7 @@ import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -90,9 +93,17 @@ public final class SeekerPlay extends WindowInfosListener
         boolean found = false, verified = false;
         ArrayList<Object> report = new ArrayList<>();
         try {
-            if (handles == null || handles.length > 1024) return;
+            if (handles == null || handles.length > 1024 || displays == null) return;
+            for (DisplayInfo display : displays) {
+                if (display.mDisplayId != 0) continue;
+                if (!report.isEmpty() || display.mTransform == null || display.mLogicalSize == null) return;
+                report.add(display.mLogicalSize);
+                report.add(new Matrix(display.mTransform));
+            }
+            if (report.isEmpty()) return;
             for (InputWindowHandle h : handles) {
                 if (h.displayId != 0 || (h.inputConfig & InputConfig.NOT_VISIBLE) != 0) continue;
+                if (h.transform == null || h.touchableRegion == null || h.frame == null) return;
                 if (h.ownerUid == uid && h.token != null && !h.frame.isEmpty()
                         && (h.inputConfig & (InputConfig.NOT_FOCUSABLE | InputConfig.NOT_TOUCHABLE)) == 0) {
                     if (found) {
@@ -107,6 +118,11 @@ public final class SeekerPlay extends WindowInfosListener
                 report.add(h.layoutParamsType);
                 report.add(h.layoutParamsFlags);
                 report.add(h.frame.flattenToString());
+                // Snapshot the hit-test geometry as well as the enclosing rect.
+                report.add(new Region(h.touchableRegion));
+                report.add(new Matrix(h.transform));
+                report.add(h.scaleFactor);
+                report.add(h.surfaceInset);
             }
             if (!found || (baseline != null && !baseline.equals(report))) windowsChanged = true;
             if (found && baseline == null) baseline = report;
@@ -221,10 +237,23 @@ public final class SeekerPlay extends WindowInfosListener
         return !windowsChanged;
     }
 
+    private static boolean field(MessageDigest digest, CharSequence text) {
+        if (text == null) {
+            digest.update((byte) 0xff);
+            return true;
+        }
+        if (text.length() > 2048 || PRIVATE.matcher(text).find()) return false;
+        byte[] value = text.toString().getBytes(StandardCharsets.UTF_8);
+        digest.update((byte) (value.length >> 8));
+        digest.update((byte) value.length);
+        digest.update(value);
+        return true;
+    }
+
     private boolean controls(AccessibilityNodeInfo node, MessageDigest digest, int depth) {
         if (node == null || node.getWindowId() != gameWindow || node.getPackageName() == null
                 || !app.contentEquals(node.getPackageName()) || node.isPassword()
-                || node.isEditable() || node.isAccessibilityDataSensitive()
+                || node.isEditable() || node.isTextEntryKey() || node.isAccessibilityDataSensitive()
                 || ++nodeCount > 1024 || depth > 64 || windowsChanged) return false;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
@@ -234,21 +263,29 @@ public final class SeekerPlay extends WindowInfosListener
         if (viewId != null && viewId.startsWith(app + ":id/")) {
             viewId = viewId.substring(app.length() + 4);
         }
-        for (CharSequence field : new CharSequence[]{node.getClassName(), viewId,
+        AccessibilityNodeInfo.CollectionItemInfo item = node.getCollectionItemInfo();
+        AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
+        for (CharSequence text : new CharSequence[]{node.getClassName(), viewId, node.getUniqueId(),
                 node.getText(), node.getContentDescription(), node.getHintText(),
+                node.getPaneTitle(), node.getStateDescription(), node.getError(),
+                node.getContainerTitle(), node.getTooltipText(), node.getSupplementalDescription(),
+                item == null ? null : item.getColumnTitle(), item == null ? null : item.getRowTitle(),
+                range == null ? null : Float.toString(range.getCurrent()),
                 bounds.flattenToString(), Integer.toString(children)}) {
-            if (field == null) {
-                digest.update((byte) 0xff);
-            } else {
-                if (field.length() > 2048 || PRIVATE.matcher(field).find()) return false;
-                byte[] value = field.toString().getBytes(StandardCharsets.UTF_8);
-                digest.update((byte) (value.length >> 8));
-                digest.update((byte) value.length);
-                digest.update(value);
-            }
+            if (!field(digest, text)) return false;
         }
+        List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+        if (actions == null || actions.size() > 128) return false;
+        digest.update((byte) actions.size());
+        for (AccessibilityNodeInfo.AccessibilityAction action : actions) {
+            if (action == null || !field(digest, Integer.toString(action.getId()))
+                    || !field(digest, action.getLabel())) return false;
+        }
+        digest.update((byte) node.getChecked());
         digest.update((byte) ((node.isEnabled() ? 1 : 0) | (node.isClickable() ? 2 : 0)
-                | (node.isSelected() ? 4 : 0) | (node.isVisibleToUser() ? 8 : 0)));
+                | (node.isSelected() ? 4 : 0) | (node.isVisibleToUser() ? 8 : 0)
+                | (node.isCheckable() ? 16 : 0) | (node.isLongClickable() ? 32 : 0)
+                | (node.isScrollable() ? 64 : 0) | (node.isContentInvalid() ? 128 : 0)));
         for (int i = 0; i < children; i++) {
             if (!controls(node.getChild(i), digest, depth + 1)) return false;
         }

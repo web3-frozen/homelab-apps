@@ -1,8 +1,15 @@
 package android.window;
 import android.util.Pair;
+import android.util.Size;
+import android.graphics.Matrix;
 import android.view.InputWindowHandle;
 public abstract class WindowInfosListener {
-    public static final class DisplayInfo {}
+    public static final class DisplayInfo {
+        public int mDisplayId;
+        public Size mLogicalSize = new Size();
+        public Matrix mTransform = new Matrix();
+    }
+    public static DisplayInfo screen = new DisplayInfo();
     public static WindowInfosListener current;
     public static InputWindowHandle foreground = new InputWindowHandle();
     public static boolean silent;
@@ -14,7 +21,7 @@ public abstract class WindowInfosListener {
         return new Pair<>();
     }
     public static void report() {
-        current.onWindowInfosChanged(new InputWindowHandle[]{foreground}, new DisplayInfo[0]);
+        current.onWindowInfosChanged(new InputWindowHandle[]{foreground}, new DisplayInfo[]{screen});
     }
     public void unregister() {
         assert current == this;
