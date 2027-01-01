@@ -23,6 +23,8 @@ configMapGenerator:
       - client.crt
       - SeekerDisplay.dex
       - SeekerGame.dex
+      - seeker_play.py
+      - SeekerPlay.dex
   - name: android-viewer
     namespace: android
     files:

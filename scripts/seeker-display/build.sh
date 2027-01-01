@@ -11,14 +11,14 @@ if [[ $# != 0 && ( $# != 1 || ${1:-} != --write ) ]]; then
     exit 2
 fi
 javac --release 17 -g:none -proc:none -d "$out" -sourcepath compile-only \
-    SeekerDisplay.java VerifyDisplay.java SeekerGame.java VerifyGame.java
-for helper in Display Game; do
+    SeekerDisplay.java VerifyDisplay.java SeekerGame.java VerifyGame.java SeekerPlay.java VerifyPlay.java
+for helper in Display Game Play; do
     java -ea -cp "$out" "Verify$helper"
     mkdir "$out/$helper"
     java -cp "$R8_JAR" com.android.tools.r8.D8 --release --min-api 36 --output "$out/$helper" \
         "$out/homelab/android/Seeker$helper.class"
 done
-for helper in Display Game; do
+for helper in Display Game Play; do
     dex="../../workloads/android/Seeker$helper.dex"
     if [[ $# == 0 ]]; then
         cmp "$out/$helper/classes.dex" "$dex"

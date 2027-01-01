@@ -24,7 +24,15 @@ from android_ui import (
     Failure,
     Phone,
     diagnostics,
+    validate_frame,
 )
+
+
+def require_lock(lock: Any) -> None:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Failure("cli_busy") from None
 
 
 @click.group(
@@ -51,6 +59,11 @@ def cli(ctx: click.Context, compact: bool, app: str, timeout: int) -> Any:
     ctx.obj, in_repl = ctx.obj
     if in_repl and ctx.invoked_subcommand == "repl":
         raise Failure("nested_repl")
+    if (
+        ctx.invoked_subcommand == "game"
+        and ctx.get_parameter_source("app") is not click.core.ParameterSource.DEFAULT
+    ):
+        raise Failure("wrong_app")
     if len(app) > 128 or not PACKAGE.fullmatch(app):
         raise Failure("invalid_app")
     if app in ("com.android.vending", "com.google.android.gms", "com.android.systemui"):
@@ -62,10 +75,7 @@ def cli(ctx: click.Context, compact: bool, app: str, timeout: int) -> Any:
     if ctx.invoked_subcommand in ("yuu", "tap", "swipe", "key"):
         # Serialize compound gestures from this install without persisting UI state.
         lock = ctx.with_resource(Path(__file__).open("rb"))  # noqa: SIM115 - Click owns the context
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Failure("cli_busy") from None
+        require_lock(lock)
     if ctx.invoked_subcommand is None:
         if compact:
             return {"commands": sorted(cli.commands)}
@@ -220,6 +230,88 @@ def keep_awake(phone: Phone, seconds: int) -> Any:
         if delay > 0:
             time.sleep(delay)
     return {"signals": signals}
+
+
+@cli.group()
+def game() -> None:
+    """Operate one verified foreground game frame without general app access."""
+
+
+@game.command("status")
+@click.pass_obj
+def game_status(phone: Phone) -> Any:
+    """Check whether the foreground game is ready for one-frame input."""
+    return phone.game_status()
+
+
+@game.command("screenshot")
+@click.option("--output", required=True, help="New file path for the PNG frame.")
+@click.pass_obj
+def game_screenshot(phone: Phone, output: str) -> Any:
+    """Save one verified game frame to a new 0600 PNG file."""
+    return phone.game_screenshot(output)
+
+
+@game.command("tap")
+@click.option(
+    "--frame", required=True, help="24-hex frame reference from a screenshot."
+)
+@click.argument("x", type=click.IntRange(min=0))
+@click.argument("y", type=click.IntRange(min=0))
+@click.pass_obj
+def game_tap(phone: Phone, frame: str, x: int, y: int) -> Any:
+    """Tap once inside the verified game frame. Never retry."""
+    frame = validate_frame(frame, "invalid_frame")
+    with Path(__file__).open("rb") as lock:
+        require_lock(lock)
+        phone.send("game-tap", frame, x, y)
+    return {}
+
+
+@game.command("swipe")
+@click.option(
+    "--frame", required=True, help="24-hex frame reference from a screenshot."
+)
+@click.argument("x1", type=click.IntRange(min=0))
+@click.argument("y1", type=click.IntRange(min=0))
+@click.argument("x2", type=click.IntRange(min=0))
+@click.argument("y2", type=click.IntRange(min=0))
+@click.option(
+    "--duration-ms",
+    type=click.IntRange(80, 1000),
+    default=350,
+    show_default=True,
+    help="Swipe duration in milliseconds.",
+)
+@click.pass_obj
+def game_swipe(
+    phone: Phone,
+    frame: str,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    duration_ms: int,
+) -> Any:
+    """Swipe once inside the verified game frame. Never retry."""
+    frame = validate_frame(frame, "invalid_frame")
+    with Path(__file__).open("rb") as lock:
+        require_lock(lock)
+        phone.send("game-swipe", frame, x1, y1, x2, y2, duration_ms)
+    return {}
+
+
+@game.command("keep-awake")
+@click.option(
+    "--seconds",
+    type=click.IntRange(1, 600),
+    required=True,
+    help="Session length, at most ten minutes.",
+)
+@click.pass_obj
+def game_keep_awake(phone: Phone, seconds: int) -> Any:
+    """Send one display activity signal every 15 seconds without a CLI lock."""
+    return phone.game_keep_awake(seconds)
 
 
 @cli.group()
