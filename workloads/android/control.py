@@ -246,26 +246,19 @@ def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
 def blocked_layer(
     body: bytes, behind: bool, package: bytes, top: int, bottom: int
 ) -> Refused:
-    """Report only fixed categories. Never return a window name, UID or bounds."""
+    """Only distinguish system display chrome. Do not identify app or input layers."""
     attrs = body.partition(b"paramsForRotation:")[0]
     kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", attrs)
     kind = {
         b"NAVIGATION_BAR": "nav",
         b"NAVIGATION_BAR_PANEL": "panel",
         b"STATUS_BAR": "status",
-        b"BASE_APPLICATION": "activity",
-        b"APPLICATION": "activity",
-        b"APPLICATION_PANEL": "popup",
-        b"APPLICATION_SUB_PANEL": "popup",
-        b"APPLICATION_ATTACHED_DIALOG": "dialog",
-        b"APPLICATION_OVERLAY": "overlay",
-        b"ACCESSIBILITY_OVERLAY": "accessibility",
-        b"INPUT_METHOD": "keyboard",
-        b"INPUT_METHOD_DIALOG": "keyboard",
-        b"WALLPAPER": "wallpaper",
-        b"TOAST": "toast",
         b"DISPLAY_OVERLAY": "display",
-    }.get(kinds[0] if len(kinds) == 1 else b"", "other")
+    }.get(kinds[0] if len(kinds) == 1 else b"")
+    # A sign-in form can live inside the same activity as the home page.
+    # Never inspect an obscured hierarchy to distinguish the two.
+    if kind is None:
+        return Refused("window_other_overlay")
     flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", attrs)
     passive = len(flags) == 1 and re.search(rb"\bNOT_TOUCHABLE\b", flags[0])
     if 2450 <= top < bottom <= SEEKER_SIZE[1]:

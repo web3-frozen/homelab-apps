@@ -210,8 +210,7 @@ def read(action: str) -> Any:
             "window_taskbar_owner",
         } or re.fullmatch(
             r"window_layer_(?:above|behind)_(?:yuu|other)_"
-            r"(?:nav|panel|status|activity|popup|dialog|overlay|accessibility|"
-            r"keyboard|wallpaper|toast|display|other)_"
+            r"(?:nav|panel|status|display)_"
             r"(?:top|bottom|full|other)_(?:passive|unverified)",
             message,
         ):

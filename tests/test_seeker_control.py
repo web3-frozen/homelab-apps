@@ -452,19 +452,36 @@ def test_diagnostics_never_describe_layers_on_other_apps_or_sign_in(
 
 
 @pytest.mark.parametrize("behind", [True, False])
-def test_unknown_layers_are_never_reported_by_name_or_opened(device, behind):
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "PRIVATE_DETAIL",
+        "INPUT_METHOD",
+        "INPUT_METHOD_DIALOG",
+        "APPLICATION_OVERLAY",
+        "ACCESSIBILITY_OVERLAY",
+        "BASE_APPLICATION",
+        "APPLICATION_ATTACHED_DIALOG",
+        "TOAST",
+    ],
+)
+@pytest.mark.parametrize("action", ["ui", "yuu", "back"])
+def test_unknown_layers_never_reveal_in_activity_sign_in(device, behind, kind, action):
     phone, replies = device
-    layer = window(
-        int(behind), "sensitive.package", "private title", kind="PRIVATE_DETAIL"
+    replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
+        element("登入"), element("", extra='password="true"')
     )
+    layer = window(int(behind), "sensitive.package", "private title", kind=kind)
     replies["dumpsys", "window", "windows"] = (
         window(0) + layer if behind else layer + window(1)
     )
     with pytest.raises(phone.Refused) as refused:
-        phone.dispatch(["ui"])
-    position = "behind" if behind else "above"
-    assert str(refused.value) == f"window_layer_{position}_other_other_full_unverified"
-    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+        phone.dispatch([action])
+    assert str(refused.value) == "window_other_overlay"
+    assert not any(
+        "uiautomator" in c.args or "start" in c.args for c in phone.adb.call_args_list
+    )
+    assert not inputs(phone)
 
 
 def decor(title="ScreenDecorHwcOverlay", kind="NAVIGATION_BAR_PANEL"):

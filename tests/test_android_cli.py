@@ -336,6 +336,11 @@ def test_close_description_is_not_loaded_content(phone, capsys, monkeypatch):
         ("ui", bridge.ToolError("window_taskbar_owner"), "window_taskbar_owner"),
         (
             "ui",
+            bridge.ToolError("window_layer_above_other_keyboard_other_unverified"),
+            "bridge_unavailable",
+        ),
+        (
+            "ui",
             bridge.ToolError("window_layer_above_other_panel_full_passive"),
             "window_layer_above_other_panel_full_passive",
         ),
