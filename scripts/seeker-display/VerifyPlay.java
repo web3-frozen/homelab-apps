@@ -51,6 +51,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private Runnable onDetach = () -> {};
     private int failKind = -1;
     private int syncs, coverAt, checksUntilFocusLoss;
+    private int checksUntilQueuedChange;
     private long holdMs = 30000;
     private long frameMs = 30000, registrationDelay;
     private static byte[] controlSignature = new byte[32];
@@ -85,6 +86,9 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     public ActivityTaskManager.RootTaskInfo getFocusedRootTaskInfo() {
         assert interactive && !locked && !keyguard && !safe && ActivityManager.user == 0;
         if (checksUntilFocusLoss > 0 && --checksUntilFocusLoss == 0) return null;
+        if (checksUntilQueuedChange > 0 && --checksUntilQueuedChange == 0) {
+            Handler.pending = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+        }
         return top;
     }
     public void userActivity(int id, long t, int event, int flags) {
@@ -412,11 +416,30 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         };
         beforeOutput.check(1, "0!observer_changed");
         assert beforeOutput.image.buffer.closed && Handler.pending == null;
+        VerifyPlay lastCheck = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> {
+            // Post-root focus and the two final checks before PNG output.
+            if (UiAutomation.rootReads == 2) lastCheck.checksUntilQueuedChange = 3;
+        };
+        lastCheck.check(1, "0!observer_changed");
+        assert lastCheck.checksUntilQueuedChange == 0 && Handler.pending == null;
+        assert lastCheck.image.buffer.closed;
         for (int action : new int[]{2, 3, 4}) {
             VerifyPlay pending = new VerifyPlay(false);
             UiAutomation.onRoot = () -> Handler.pending = change;
             pending.check(action, "0");
             pending.noEffects();
+            VerifyPlay finalFocus = new VerifyPlay(false);
+            if (action == 4) {
+                UiAutomation.onRoot = () -> finalFocus.checksUntilQueuedChange = 2;
+            } else {
+                UiAutomation.onQuery = () -> {
+                    if (UiAutomation.queries == 3) finalFocus.checksUntilQueuedChange = 2;
+                };
+            }
+            finalFocus.check(action, "0");
+            assert finalFocus.checksUntilQueuedChange == 0 && Handler.pending == null;
+            finalFocus.noEffects();
             if (action == 4) continue;
             VerifyPlay atPress = new VerifyPlay(false);
             UiAutomation.onQuery = () -> {
@@ -445,6 +468,11 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             empty.check(1, lock ? "0!window_changed" : "0!snapshot_request");
             assert empty.captures == 1;
         }
+        VerifyPlay lockOnDrain = new VerifyPlay(false);
+        lockOnDrain.nullSnapshot = true;
+        lockOnDrain.onScreen = () -> Handler.pending = () -> lockOnDrain.locked = true;
+        lockOnDrain.check(1, "0!window_changed");
+        assert lockOnDrain.captures == 1 && lockOnDrain.locked;
     }
 
     private static void testTaskIsolation() throws Exception {

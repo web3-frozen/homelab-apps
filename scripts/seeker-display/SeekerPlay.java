@@ -115,6 +115,13 @@ public final class SeekerPlay extends WindowInfosListener
         return unchanged();
     }
 
+    // The focus query itself can block while UiAutomation queues a change.
+    // Finish with a marker on the callback looper, with no further Binder
+    // query between that marker and the protected operation.
+    private boolean observedFocus() throws Exception {
+        return drainCallbacks(0) && focused() && drainCallbacks(0);
+    }
+
     @Override
     public synchronized void onAccessibilityEvent(AccessibilityEvent event) {
         // Android can publish the initial app window while we await its
@@ -364,7 +371,7 @@ public final class SeekerPlay extends WindowInfosListener
             if (selected >= 0) {
                 // The window ID can arrive ahead of its matching ADD event.
                 // The same observer guards this wait and the binding itself.
-                if (!drainCallbacks(75) || !focused()) return false;
+                if (!drainCallbacks(75) || !focused() || !drainCallbacks(0)) return false;
                 return bindInitialWindow(selected);
             }
             long remaining = deadline - SystemClock.elapsedRealtime();
@@ -453,11 +460,11 @@ public final class SeekerPlay extends WindowInfosListener
         // Binder calls can be slow. Revalidate after the window query,
         // before consuming any root nodes, and again before capture.
         captureCheck = "window_changed";
-        if (!drainCallbacks(0) || !focused() || !unchanged()) return null;
+        if (!observedFocus()) return null;
         captureCheck = "controls_root";
         AccessibilityNodeInfo root = ui.getRootInActiveWindow();
         captureCheck = "window_changed";
-        if (!drainCallbacks(0) || !focused() || !unchanged()) return null;
+        if (!observedFocus()) return null;
         captureCheck = "controls_root";
         if (!controls(root, digest, 0) || !unchanged()) return null;
         captureCheck = "controls_changed";
@@ -484,13 +491,15 @@ public final class SeekerPlay extends WindowInfosListener
     private void screen(byte[] controls) throws Exception {
         // Fresh, task-only capture. Do not update the recents cache or touch disk.
         captureCheck = "window_changed";
-        if (!drainCallbacks(0) || !focused() || !unchanged()) return;
+        if (!observedFocus()) return;
         long until = SystemClock.elapsedRealtime() + 30000;
         captureCheck = "snapshot_request";
         TaskSnapshot image = tasks.takeTaskSnapshot(task, false);
         if (image == null) {
             captureCheck = "window_changed";
-            if (focused() && drainCallbacks(0)) captureCheck = "snapshot_request";
+            if (focused() && drainCallbacks(0) && focused() && unchanged()) {
+                captureCheck = "snapshot_request";
+            }
             return;
         }
         ByteArrayOutputStream png = new ByteArrayOutputStream();
@@ -504,7 +513,7 @@ public final class SeekerPlay extends WindowInfosListener
                     || image.getRotation() != rotation || size == null || size.x != width
                     || size.y != height) return;
             captureCheck = "window_changed";
-            if (!drainCallbacks(0) || !focused() || !unchanged()) return;
+            if (!observedFocus()) return;
             captureCheck = "snapshot_format";
             // RGB-only task buffers can have lost the original alpha even
             // when Android marks them opaque. Require RGBA at the source.
@@ -530,7 +539,7 @@ public final class SeekerPlay extends WindowInfosListener
         }
         if (!MessageDigest.isEqual(controls, currentControls())) return;
         captureCheck = "window_changed";
-        if (!focused() || !drainCallbacks(0) || !focused() || !unchanged()) return;
+        if (!focused() || !observedFocus()) return;
         captureCheck = null;
         new DataOutputStream(System.out).writeLong(until);
         System.out.write(controls);
@@ -543,7 +552,7 @@ public final class SeekerPlay extends WindowInfosListener
                 pressure, 1f, 0, 1f, 1f, 0, 0, 0x1002 /* touchscreen */, 0 /* display */);
         try {
             if (kind != MotionEvent.ACTION_CANCEL && (!clearWindow() || !focused()
-                    || !drainCallbacks(0) || !focused()
+                    || !observedFocus()
                     || windowsChanged || SystemClock.uptimeMillis() - down > duration + 500)) return false;
             if (kind == MotionEvent.ACTION_DOWN) {
                 // Use the same handset boot clock as the original capture,
@@ -630,7 +639,7 @@ public final class SeekerPlay extends WindowInfosListener
                         byte[] controls = currentControls();
                         if (controls != null) screen(controls);
                     } else if (action == ACTIVITY) {
-                        if (currentControls() == null || !drainCallbacks(0) || !focused() || windowsChanged) return;
+                        if (currentControls() == null || !observedFocus()) return;
                         long now = System.currentTimeMillis();
                         if (holdUntil <= now || holdUntil > now + 600000) return;
                         power.userActivity(0, SystemClock.uptimeMillis(), 0, 0);
