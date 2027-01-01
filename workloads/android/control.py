@@ -160,16 +160,17 @@ def physical_home(window: str) -> bool:
 
 def check_taskbar(body: bytes, frame: tuple[int, int, int, int]) -> None:
     """Android 16's system launcher can own the phone navigation bar."""
-    left, top, right, bottom = frame
-    if (left, right, bottom) != (0, *SEEKER_SIZE) or not 2450 <= top < bottom:
-        raise Refused("window_taskbar_bounds")
     # Only the current orientation's LayoutParams apply. Other rotations
     # include their own type and flag lines in a nested section.
     params = body.partition(b"paramsForRotation:")[0]
     kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params)
     flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", params)
     if kinds not in ([b"NAVIGATION_BAR"], [b"NAVIGATION_BAR_PANEL"]):
-        raise Refused("window_taskbar_type")
+        # An application can choose the same title as the launcher.
+        raise Refused("window_other_overlay")
+    left, top, right, bottom = frame
+    if (left, right, bottom) != (0, *SEEKER_SIZE) or not 2450 <= top < bottom:
+        raise Refused("window_taskbar_bounds")
     if len(flags) != 1 or not re.search(rb"\bNOT_FOCUSABLE\b", flags[0]):
         raise Refused("window_taskbar_flags")
 
@@ -312,7 +313,9 @@ def visible_surface(
         if re.findall(rb"(?m)^[ \t]*mDisplayId=(\d+)\b", body) != [b"0"]:
             raise Refused("window_display")
         if on_screen != [b"true"] or visible != [b"true"]:
-            raise Refused("window_visibility")
+            raise Refused(
+                "window_visibility" if name == focus else "window_other_overlay"
+            )
         if not re.search(rb"(?m)^[ \t]*mHasSurface=true\b", body):
             raise Refused("window_surface")
         uid, package = owners[0]
@@ -357,8 +360,10 @@ def visible_surface(
                 raise Refused("window_shade")
             elif re.search(rb"\bty=NAVIGATION_BAR_PANEL\b", body):
                 raise Refused("window_panel")
-            else:
+            elif re.search(rb"\bty=DISPLAY_OVERLAY\b", body):
                 raise Refused("window_system_overlay")
+            else:
+                raise Refused("window_other_overlay")
             continue
         else:
             raise blocked_layer(body, found, package, top, bottom)
@@ -413,8 +418,6 @@ def unlocked_window(
             r"auth|credential|signin|login|password|account|otp", window, re.IGNORECASE
         )
     )
-    if purpose == "agent" and sign_in and package == YUU:
-        raise Refused("Sign-in window. Use private mode.")
     if package != YUU:
         if purpose not in ("operator", "launch"):
             raise Refused(OFF_SCREEN)
@@ -440,6 +443,8 @@ def unlocked_window(
         ):
             raise Refused(OFF_SCREEN) from None
         raise
+    if purpose == "agent" and sign_in:
+        raise Refused("Sign-in window. Use private mode.")
     return surface
 
 

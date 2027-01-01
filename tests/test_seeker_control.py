@@ -444,10 +444,51 @@ def test_diagnostics_never_describe_layers_on_other_apps_or_sign_in(
     ) + window(1, target.split("/")[0], target)
     with pytest.raises(phone.Refused) as refused:
         phone.dispatch([request_name])
-    assert str(refused.value) in {phone.OFF_SCREEN, "Sign-in window. Use private mode."}
+    assert str(refused.value) == phone.OFF_SCREEN
     assert not any(
         "uiautomator" in c.args or "start" in c.args for c in phone.adb.call_args_list
     )
+    assert not inputs(phone)
+
+
+def test_unobstructed_login_still_directs_agent_to_owner(device):
+    phone, replies = device
+    title = APP + "/.LoginActivity"
+    replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+        (APP + "/.Main").encode(), title.encode()
+    )
+    replies["dumpsys", "window", "windows"] = window(title=title)
+    with pytest.raises(phone.Refused, match="Sign-in window"):
+        phone.dispatch(["ui"])
+    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "layer",
+    [
+        window(package="other.app", title="Taskbar", kind="APPLICATION_OVERLAY"),
+        window(
+            package="other.app",
+            title="Taskbar",
+            frame="[0,2570][1200,2670]",
+            kind="APPLICATION_OVERLAY",
+        ),
+        window(
+            package="com.android.systemui",
+            title="Dialog",
+            kind="APPLICATION_ATTACHED_DIALOG",
+        ),
+        window(package="other.app").replace(b"isVisible=true", b"isVisible=false"),
+    ],
+)
+def test_non_chrome_obstructions_have_one_generic_error(device, layer):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = layer + window(1)
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["ui"])
+    assert str(refused.value) == "window_other_overlay"
+    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
     assert not inputs(phone)
 
 
