@@ -50,7 +50,7 @@ test(`Firefox sends the exact origin and renders a live ${backend} touch surface
     if (req.url === "/video") {
       video = res;
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-      res.write(": connected\n\ndata:" + packed + "\n\n");
+      res.write(": connected\n\ndata:" + (physical ? "0123456789abcdef," : "") + packed + "\n\n");
       return;
     }
     let body = "";
@@ -125,6 +125,7 @@ test(`Firefox sends the exact origin and renders a live ${backend} touch surface
   assert.ok(Math.abs(calls[1][1] - cx) < 6 && Math.abs(calls[1][2] - cy) < 6);
   if (physical) {
     assert.equal(await page.locator("#install").count(), 0);
+    assert.equal(calls[1][3], "0123456789abcdef");
   } else {
     await page.locator("#install").click();
     await page.getByRole("button", { name: "檢查 yuu 安裝狀態" }).click();

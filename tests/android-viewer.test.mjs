@@ -73,7 +73,7 @@ async function display(t, config = {}) {
           stream = controller;
           const encoder = new TextEncoder();
           controller.enqueue(encoder.encode(": live\n\nda"));
-          controller.enqueue(encoder.encode("ta:" + first + "\n\n"));
+          controller.enqueue(encoder.encode("ta:" + (physical ? "0123456789abcdef," : "") + first + "\n\n"));
           const close = () => controller.close();
           options.signal.addEventListener("abort", close);
           endVideo = (expired = true) => {
@@ -141,7 +141,8 @@ async function display(t, config = {}) {
   function burst(...values) {
     stream.enqueue(new TextEncoder().encode(values.map((v) => "data:" + sample(v) + "\n\n").join("")));
   }
-  return { controls, events, document, buttons, actions, clock, paints, burst, paintBuffer,
+  const invalidate = () => stream.enqueue(new TextEncoder().encode(": view changed\n\n"));
+  return { controls, events, document, buttons, actions, clock, paints, burst, paintBuffer, invalidate,
     endVideo, polls, budgets, concealed: () => cleared };
 }
 
@@ -694,7 +695,7 @@ test("end clears live pixels immediately even when another action and close are 
 });
 
 test("seeker renders 400x890 and maps portrait touches to 1200x2670 without sideload UI", { timeout: 5000 }, async (t) => {
-  const { controls, events, actions, clock, document } = await display(t, { physical: true });
+  const { controls, events, actions, clock, document, invalidate, paintBuffer } = await display(t, { physical: true });
   assert.equal(document.getElementById("install"), null);
   assert.equal(document.getElementById("package"), null);
   assert.equal(controls.install, undefined);
@@ -705,11 +706,21 @@ test("seeker renders 400x890 and maps portrait touches to 1200x2670 without side
   events.pointerdown(point);
   events.pointerup(point);
   await setImmediate();
-  assert.deepEqual(actions.at(-1), ["tap", 300, 570]);
+  assert.deepEqual(actions.at(-1), ["tap", 300, 570, "0123456789abcdef"]);
   events.pointerdown(point);
   clock.now = () => 4001;
   events.pointerup({ ...point, clientX: 999, clientY: -50 });
   await setImmediate();
-  assert.deepEqual(actions.at(-1), ["swipe", 300, 570, 1199, 0, 3000]);
+  assert.deepEqual(actions.at(-1), ["swipe", 300, 570, 1199, 0, 3000, "0123456789abcdef"]);
+  const previous = actions.length;
+  events.pointerdown(point);
+  invalidate();
+  await setImmediate();
+  events.pointerup(point);
+  events.pointerdown(point);
+  events.pointerup(point);
+  await setImmediate();
+  assert.equal(actions.length, previous);
+  assert.ok(paintBuffer.every((value) => value === 0));
   assert.deepEqual(actions.filter(([name]) => name === "yuu-apk" || name === "yuu-status"), []);
 });

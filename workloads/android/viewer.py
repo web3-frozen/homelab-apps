@@ -88,8 +88,9 @@ def require_operator_screen() -> phone.Surface | None:
     return surface
 
 
-def home() -> None:
+def home(until: float) -> None:
     require_operator_screen()
+    require(time.monotonic() < until)
     phone.gesture("home", [])
 
 
@@ -223,6 +224,7 @@ class Session:
         self.tab = ""
         self.draining_tab = ""
         self.handoff: Handoff | None = None
+        self.picture: tuple[str, phone.Surface] | None = None
         self.expires = self.idle = 0.0
         self.streaming = threading.Lock()
 
@@ -316,6 +318,7 @@ class Session:
         self.owner = ""
         self.tab = ""
         self.draining_tab = ""
+        self.picture = None
         self.discard_handoff()
         self.flows.clear()
         if not expired:
@@ -391,6 +394,7 @@ class Session:
             if self.tab:
                 self.draining_tab = self.tab
             self.tab = ""  # revoke display and input, including queued frames
+            self.picture = None
             (phone.WEB / "confirming").touch(mode=0o600)
             self.handoff = Handoff(
                 tab, secrets.token_urlsafe(24), time.monotonic() + 60
@@ -426,6 +430,7 @@ class Session:
             return {"ready": ready}
         if args == ["connect"]:
             require(not self.streaming.locked())
+            self.picture = None
             if physical():
                 # A physical phone is already unlocked by the operator. Never
                 # wake it, change its keyboard or any other device setting.
@@ -450,8 +455,14 @@ class Session:
             return {"yuu": installed}
         require(self.tab == tab)
         self.idle = time.monotonic() + IDLE
+        until = min(self.idle, self.expires)
         if args in (["store"], ["yuu"]):
-            result = phone.launch(args[0])
+            self.picture = None
+            result = (
+                phone.launch(args[0], until=until)
+                if physical()
+                else phone.launch(args[0])
+            )
             return {"ok": args == ["store"] or result["foreground"] == phone.YUU}
         if args in (["yuu-apk"], ["yuu-status"]):
             require(not physical())
@@ -460,20 +471,25 @@ class Session:
             return phone.yuu_status()
         if args[0] == "home" and physical():
             require(args == ["home"])
-            home()
+            self.picture = None
+            home(until)
             return {"ok": True}
         if physical():
             require(args[0] in ("tap", "swipe", "back"))
-            # Launch only through one of the two fixed actions above. Don't
-            # let input on the launcher open arbitrary apps or device settings.
-            package = phone.require_operator_screen()[0].partition("/")[0]
-            require(package == phone.YUU)
+            # The opaque reference is part of the frame the owner actually
+            # painted. It never contains an Android window name or account data.
+            if self.picture is None:
+                raise Denied
+            reference, surface = self.picture
+            require(len(args) > 1 and args[-1] == reference)
+            require(surface[0].partition("/")[0] == phone.YUU)
+            return phone.gesture(args[0], args[1:-1], expected=surface, until=until)
         return phone.gesture(args[0], args[1:])
 
     def resume(self, cookie: str, expires: float) -> dict[str, bool]:
         # Never grant from an app or a sign-in screen. Home runs at most once.
         require(time.monotonic() < min(expires, self.expires, self.idle))
-        home()
+        home(min(expires, self.expires, self.idle))
         deadline = min(expires, self.expires, self.idle, time.monotonic() + 6)
         for attempt in range(12):
             time.sleep(0.25)
@@ -775,7 +791,14 @@ class Viewer(BaseHTTPRequestHandler):
                 # Never deliver the old frame across a launch or activity
                 # change. Retain the stream for the next authorized frame.
                 if current != self.capture_focus:
+                    session.picture = None
                     event = b": view changed\n\n"
+                elif current is not None:
+                    if session.picture is None or session.picture[1] != current:
+                        session.picture = (secrets.token_hex(8), current)
+                    event = (
+                        b"data:" + session.picture[0].encode("ascii") + b"," + event[5:]
+                    )
                 # The device check can outlast either deadline.
                 session.check(cookie)
                 require(session.tab)

@@ -69,9 +69,12 @@ require an exact match to the currently visible Play tile or either tab.
 The viewer scales its private frames to 400 by 890 and maps touches back
 to the native display. It can launch yuu and its Play listing from Home.
 Finishing a private session requires a fresh confirmation and a verified
-return to the phone's configured launcher. Keep the device dedicated and do not switch apps during a session. The
+return to the phone's configured launcher.
+
+Keep the device dedicated and do not switch apps during a session. The
 viewer checks the foreground window, its bounds, obstructions and its
-identity around each frame. Android screen capture and input are separate
+identity around each frame. Touches include the displayed window reference.
+An activity replacement invalidates the old reference. Android screen capture and input are separate
 operations, so the checks cannot prevent every race with a local app change.
 A locked phone stays private. Agent navigation provides no live video and
 does not install, play or claim rewards.

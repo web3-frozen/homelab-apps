@@ -1512,7 +1512,7 @@ def test_physical_snapshots_stream_scaled_frames_and_recheck_frames(
     assert calls == ["screencap"]
     events = [call.args[0] for call in viewer.wfile.write.call_args_list]
     frames = [
-        zlib.decompress(base64.b64decode(e[5:]))
+        zlib.decompress(base64.b64decode(e[5:].split(b",", 1)[1]))
         for e in events
         if e.startswith(b"data:")
     ]
@@ -1666,3 +1666,56 @@ def test_replaced_window_frame_is_discarded_even_for_same_component(view, monkey
     guard.return_value = (viewer.capture_focus[0], b"replacement")
     assert viewer.send_event(owner, b"data:stale")
     viewer.wfile.write.assert_called_once_with(b": view changed\n\n")
+
+
+def test_physical_gesture_requires_the_painted_window(view, monkeypatch):
+    guard, _ = physical_mode(view, monkeypatch)
+    owner = grant(view, monkeypatch)
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.connection = Mock()
+    viewer.wfile = Mock()
+    viewer.capture_focus = guard.return_value
+    gesture = Mock(return_value={"ok": True})
+    monkeypatch.setattr(view.phone, "gesture", gesture)
+    assert viewer.send_event(owner, b"data:synthetic")
+    frame = viewer.wfile.write.call_args.args[0]
+    ref = frame[5:].split(b",", 1)[0].decode("ascii")
+    assert len(ref) == 16
+    for cmd in (["tap", 20, 30], ["tap", 20, 30, "old"], ["back", "old"]):
+        with pytest.raises(view.Denied):
+            view.session.action(owner, TAB, cmd)
+    gesture.assert_not_called()
+    view.session.action(owner, TAB, ["tap", 20, 30, ref])
+    gesture.assert_called_once_with(
+        "tap",
+        [20, 30],
+        expected=viewer.capture_focus,
+        until=min(view.session.expires, view.session.idle),
+    )
+    guard.return_value = (viewer.capture_focus[0], b"new")
+    assert viewer.send_event(owner, b"data:synthetic")
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, ["tap", 20, 30, ref])
+    assert gesture.call_count == 1
+
+
+def test_slow_physical_home_guard_cannot_outlive_confirmation(view, monkeypatch):
+    guard, _ = physical_mode(view, monkeypatch)
+    owner = grant(view, monkeypatch)
+    command = prepare_handoff(view, owner)
+    start = time.monotonic()
+    now = start
+    gesture = Mock()
+    monkeypatch.setattr(view.phone, "gesture", gesture)
+
+    def slow_check():
+        nonlocal now
+        now = start + 65
+        return ("com.yuurewards.app/.Main", b"window")
+
+    monkeypatch.setattr(view.time, "monotonic", lambda: now)
+    guard.side_effect = slow_check
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, command)
+    gesture.assert_not_called()
+    assert (view.phone.STATE / "private").exists()

@@ -30,6 +30,7 @@ let context;
 let frame;
 let stream;
 let touch;
+let paintedView;
 let activeAction = "";
 let deviceDeadline = 0;
 let finished = false;
@@ -43,6 +44,7 @@ let displayStarted = false;
 
 function conceal(message, videoEnded = false) {
   touch = undefined;
+  paintedView = undefined;
   stream?.abort();
   stream = undefined;
   frame?.data.fill(0);
@@ -170,6 +172,10 @@ function connectionIssue(status) {
 
 async function action(...args) {
   if (!packages && (args[0] === "yuu-apk" || args[0] === "yuu-status")) return false;
+  if (physical && ["tap", "swipe", "back"].includes(args[0])) {
+    if (!paintedView) return false;
+    args.push(paintedView);
+  }
   const closing = args[0] === "close";
   const resuming = args[0] === "resume";
   // A confirmed handover and close are mutually exclusive decisions.
@@ -330,9 +336,17 @@ function draw(rgb) {
 function latestFrame(channel) {
   let pending;
   let decoding = false;
+  let generation = 0;
   channel.signal.addEventListener("abort", () => { pending = undefined; }, { once: true });
   return async (encoded) => {
     if (channel !== stream || channel.signal.aborted) return;
+    if (physical && encoded === null) {
+      generation++;
+      pending = touch = paintedView = undefined;
+      frame?.data.fill(0);
+      context?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
     pending = encoded;
     if (decoding) return;
     decoding = true;
@@ -341,12 +355,20 @@ function latestFrame(channel) {
       while (pending && channel === stream && !channel.signal.aborted) {
         const current = pending;
         pending = undefined;
-        const rgb = await decode(current);
+        const before = generation;
+        if (physical && !/^[0-9a-f]{16},/.test(current)) throw new Error("Missing view reference");
+        const view = physical ? current.slice(0, 16) : undefined;
+        const rgb = await decode(physical ? current.slice(17) : current);
         if (channel !== stream || channel.signal.aborted || document.hidden || finished) return;
+        if (before !== generation) continue;
         // A newer frame arrived during decompression. Skip its predecessor's
         // pixel copy and paint, but never starve a consistently slow browser.
         skipped = Boolean(pending) && !skipped;
-        if (!skipped) draw(rgb);
+        if (!skipped) {
+          if (physical && paintedView !== view) touch = undefined;
+          draw(rgb);
+          paintedView = view;
+        }
       }
     } catch {
       channel.abort();
@@ -485,6 +507,10 @@ async function connect(reconnecting = false) {
         const event = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         expired = event === ": capture-expired";
+        if (physical && event === ": view changed") {
+          newest = undefined;
+          void render(null);
+        }
         if (event.startsWith("data:")) newest = event.slice(5);
       }
       if (buffer.length > 3000000) throw new Error("Stream limit");
@@ -515,7 +541,7 @@ function point(event) {
 }
 
 canvas.addEventListener("pointerdown", (event) => {
-  if (!event.isPrimary || event.button !== 0 || activeAction || !cover.hidden) return;
+  if (!event.isPrimary || event.button !== 0 || activeAction || !cover.hidden || (physical && !paintedView)) return;
   canvas.setPointerCapture(event.pointerId);
   touch = { id: event.pointerId, start: point(event), time: performance.now() };
 });

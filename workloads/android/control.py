@@ -725,7 +725,12 @@ def physical_request(request: list[Any]) -> Any:
     return gesture(action, args, expected=expected)
 
 
-def launch(action: str) -> dict[str, str]:
+def check_deadline(until: float | None) -> None:
+    if until is not None and time.monotonic() >= until:
+        raise Refused("Operator authorization expired.")
+
+
+def launch(action: str, *, until: float | None = None) -> dict[str, str]:
     if action == "store":
         intent = [
             "-a",
@@ -766,6 +771,7 @@ def launch(action: str) -> dict[str, str]:
         intent = [*launcher, "-n", component.decode("ascii")]
     if PHYSICAL:
         require_phone_launch()
+        check_deadline(until)
     result = adb("shell", "am", "start", "-W", *intent)
     if b"Status: ok" not in result:
         raise Refused("Android did not confirm the launch.")
@@ -952,13 +958,18 @@ def dispatch(request: Any) -> Any:
 
 
 def gesture(
-    action: str, args: list[Any], *, expected: Surface | None = None
+    action: str,
+    args: list[Any],
+    *,
+    expected: Surface | None = None,
+    until: float | None = None,
 ) -> dict[str, bool]:
     """The operator page sends only bounded touches and fixed navigation keys."""
     if action in KEYS and not args:
         if PHYSICAL and expected is not None and require_yuu_window() != expected:
             raise Refused(OFF_SCREEN)
         code = {"wake": "WAKEUP", "delete": "DEL"}.get(action, action.upper())
+        check_deadline(until)
         adb("shell", "input", "keyevent", "KEYCODE_" + code)
     elif action in {"tap", "swipe"}:
         width, height = SEEKER_SIZE if PHYSICAL else (720, 1280)
@@ -975,6 +986,7 @@ def gesture(
                 expected is not None and current != expected
             ):
                 raise Refused(OFF_SCREEN)
+        check_deadline(until)
         adb("shell", "input", action, *map(str, args))
     else:
         raise Refused("Invalid command.")

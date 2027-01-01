@@ -355,3 +355,15 @@ def test_replaced_window_after_approved_hierarchy_blocks_input(
     with pytest.raises(phone.Refused):
         phone.dispatch(cmd)
     assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "action,args",
+    [("tap", [200, 150]), ("back", []), ("swipe", [500, 600, 700, 400, 300])],
+)
+def test_slow_guard_cannot_deliver_expired_gesture(device, action, args):
+    phone, _ = device
+    surface = phone.require_operator_screen()
+    with pytest.raises(phone.Refused, match="expired"):
+        phone.gesture(action, args, expected=surface, until=0)
+    assert not inputs(phone)
