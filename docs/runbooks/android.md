@@ -249,9 +249,10 @@ and snapshots containing a keyboard surface are rejected.
 
 Android 16's [task snapshot metadata](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-16.0.0_r1/services/core/java/com/android/server/wm/AbsAppSnapshotController.java#L342-L355)
 can flag an opaque game as potentially translucent based on its window
-format. A flagged snapshot requires an RGBA_8888 buffer with a preserved
-alpha channel. The handset checks every source pixel before resizing, even
-when the flag is absent. Any alpha below 255 blocks the entire frame.
+format. RGB-only formats can lose transparency information. Every snapshot
+requires an RGBA_8888 buffer with a preserved alpha channel. The handset
+checks every source pixel before resizing, even when the flag is absent.
+Any alpha below 255 blocks the entire frame.
 There is no full-display fallback. Input is targeted to the verified
 UID. Generic screen capture, arbitrary applications, text, install and
 operator permissions are unchanged.

@@ -322,12 +322,14 @@ public final class SeekerPlay extends WindowInfosListener
     // after an absent ID. A synchronous Binder call can itself take longer.
     // Revalidate its result, never wait on an invalid or previously bound ID.
     private boolean awaitInitialWindow() throws Exception {
-        if (!focused()) return refuse("window_changed");
+        captureCheck = "window_changed";
+        if (!focused()) return false;
         long deadline = SystemClock.elapsedRealtime() + 1000;
         do {
             int selected = readWindowId();
             if (selected == INVALID_WINDOW) return false;
-            if (!focused()) return refuse("window_changed");
+            captureCheck = "window_changed";
+            if (!focused()) return false;
             if (!unchanged()) return false;
             if (selected >= 0) {
                 gameWindow = selected;
@@ -336,7 +338,8 @@ public final class SeekerPlay extends WindowInfosListener
             long remaining = deadline - SystemClock.elapsedRealtime();
             if (remaining <= 0) break;
             SystemClock.sleep(Math.min(50, remaining));
-            if (!focused()) return refuse("window_changed");
+            captureCheck = "window_changed";
+            if (!focused()) return false;
             if (!unchanged()) return false;
         } while (SystemClock.elapsedRealtime() < deadline);
         return refuse("window_empty");
@@ -425,9 +428,9 @@ public final class SeekerPlay extends WindowInfosListener
     // for a filling activity if its main window format isn't the OPAQUE
     // sentinel. Check the actual unscaled pixels on the device. Never flatten
     // transparency onto a background or accept a lost alpha channel.
-    private boolean opaque(Bitmap copy, int w, int h, boolean rgba) {
+    private boolean opaque(Bitmap copy, int w, int h) {
         if (copy.getConfig() != Bitmap.Config.ARGB_8888 || copy.getWidth() != w
-                || copy.getHeight() != h || (rgba && !copy.hasAlpha())) return false;
+                || copy.getHeight() != h || !copy.hasAlpha()) return false;
         int[] row = new int[w];
         for (int line = 0; line < h; line++) {
             copy.getPixels(row, 0, w, 0, line, w, 1);
@@ -455,22 +458,22 @@ public final class SeekerPlay extends WindowInfosListener
                     || image.getRotation() != rotation || size == null || size.x != width
                     || size.y != height || !focused()) return;
             captureCheck = "snapshot_format";
-            int w = buffer.getWidth(), h = buffer.getHeight(), format = buffer.getFormat();
-            boolean rgba = format == HardwareBuffer.RGBA_8888;
+            // RGB-only task buffers can have lost the original alpha even
+            // when Android marks them opaque. Require RGBA at the source.
+            int w = buffer.getWidth(), h = buffer.getHeight();
             if (w < 2 || h < 2 || w > width || h > height
                     || Math.abs(w * height - h * width) > Math.max(width, height)
-                    || (!rgba && (image.isTranslucent() || (format != HardwareBuffer.RGBX_8888
-                        && format != HardwareBuffer.RGB_565)))) return;
+                    || buffer.getFormat() != HardwareBuffer.RGBA_8888) return;
             captureCheck = "snapshot_bitmap";
             Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, image.getColorSpace());
             if (hardware == null) return;
             captureCheck = "snapshot_format";
-            if (rgba && !hardware.hasAlpha()) return;
+            if (!hardware.hasAlpha()) return;
             captureCheck = "snapshot_bitmap";
             Bitmap copy = hardware.copy(Bitmap.Config.ARGB_8888, false);
             if (copy == null) return;
             captureCheck = "snapshot_format";
-            if (!opaque(copy, w, h, rgba)) return;
+            if (!opaque(copy, w, h)) return;
             captureCheck = "window_changed";
             if (!unchanged() || !focused()) return;
             captureCheck = "snapshot_encode";
@@ -570,8 +573,8 @@ public final class SeekerPlay extends WindowInfosListener
                     } catch (TimeoutException busy) {
                         return;
                     }
-                    if (!awaitInitialWindow()) return;
                     ui.setOnAccessibilityEventListener(this);
+                    if (!awaitInitialWindow()) return;
                     if (action == SCREEN) {
                         byte[] controls = currentControls();
                         if (controls != null) screen(controls);

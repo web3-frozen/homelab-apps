@@ -320,6 +320,16 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             switched.check(action, action == 1 ? "0!window_changed" : "0");
             assert UiAutomation.queries == 0 && UiAutomation.rootReads == 0;
             switched.noEffects();
+
+            VerifyPlay duringQuery = new VerifyPlay(false);
+            UiAutomation.onQuery = () -> {
+                if (UiAutomation.queries == 1 && UiAutomation.listener != null) {
+                    UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+                }
+            };
+            duringQuery.check(action, action == 1 ? "0!observer_changed" : "0");
+            assert UiAutomation.queries == 1 && UiAutomation.rootReads == 0;
+            duringQuery.noEffects();
         }
         VerifyPlay slow = new VerifyPlay(false);
         slow.frameMs = 100;
@@ -352,6 +362,18 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             play.check(1, "!input_geometry");
             play.check(2, "");
             play.noEffects();
+        }
+        for (int stage = 0; stage < 3; stage++) {
+            VerifyPlay changed = new VerifyPlay(false);
+            Runnable split = () -> changed.top.numActivities = 2;
+            if (stage == 0) UiAutomation.onIdle = split;
+            else {
+                if (stage == 2) UiAutomation.windows.clear();
+                UiAutomation.onQuery = split;
+            }
+            changed.check(1, "0!task_isolation");
+            assert UiAutomation.rootReads == 0;
+            changed.noEffects();
         }
         VerifyPlay stack = new VerifyPlay(false);
         stack.onScreen = () -> stack.top.numActivities++;
@@ -387,7 +409,8 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         for (int format : new int[]{HardwareBuffer.RGB_565, HardwareBuffer.RGBX_8888}) {
             VerifyPlay rgb = new VerifyPlay(false);
             rgb.image.buffer.format = format;
-            rgb.check(1, "0PNG");
+            rgb.check(1, "0!snapshot_format");
+            assert rgb.image.buffer.closed && rgb.image.buffer.rows == 0 && rgb.image.buffer.scaled == 0;
         }
         for (int cause = 0; cause < 7; cause++) {
             VerifyPlay invalid = new VerifyPlay(false);
