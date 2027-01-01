@@ -59,6 +59,9 @@ def device(tmp_path, monkeypatch):
         ("getprop", "ro.build.version.release"): b"15\n",
         ("getprop", "sys.boot_completed"): b"1\n",
         ("wm", "size"): SIZE,
+        ("cmd", "package", "list", "packages", "--user", "0", "-s", "-U", HOME): (
+            f"package:{HOME} uid:10378\n".encode()
+        ),
         ("dumpsys", "window", "policy"): POLICY,
         ("dumpsys", "window", "windows"): window(),
         ("dumpsys", "window", "displays"): DISPLAY + FOCUS,
@@ -314,6 +317,229 @@ def test_system_bars_never_receive_touches(device):
     assert inputs(phone) == [call("shell", "input", "tap", "200", "150")]
 
 
+def taskbar(kind="NAVIGATION_BAR", frame="[0,2570][1200,2670]"):
+    return window(package=HOME, title="Taskbar", kind=kind, frame=frame).replace(
+        b" fmt=RGBX_8888}",
+        b" fmt=TRANSLUCENT\n"
+        b"      fl=NOT_FOCUSABLE SLIPPERY\n"
+        b"      pfl=NO_MOVE_ANIMATION\n"
+        b"      paramsForRotation:\n"
+        b"        ROTATION_0={(0,0)(fillx100) ty=NAVIGATION_BAR\n"
+        b"          fl=NOT_FOCUSABLE SLIPPERY}}\n"
+        b"    mTouchableInsets=3 mGivenInsetsPending=false\n"
+        b"    touchable region=SkRegion((0,2570,1200,2670))",
+    )
+
+
+@pytest.mark.parametrize("kind", ["NAVIGATION_BAR", "NAVIGATION_BAR_PANEL"])
+def test_system_home_taskbar_is_excluded_from_all_gestures(device, kind):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = taskbar(kind) + window(1)
+    assert phone.require_operator_screen()[0] == APP + "/.Main"
+    assert phone.dispatch(["tap", 200, 150]) == {"ok": True}
+    for action, args in (
+        ("tap", [500, 2570]),
+        ("swipe", [500, 2600, 500, 900, 200]),
+        ("swipe", [500, 900, 500, 2600, 200]),
+    ):
+        with pytest.raises(phone.Refused, match="window_system_bar"):
+            phone.gesture(action, args)
+    assert inputs(phone) == [call("shell", "input", "tap", "200", "150")]
+
+
+@pytest.mark.parametrize(
+    "bar",
+    [
+        taskbar("APPLICATION_OVERLAY"),
+        taskbar(frame="[0,700][1200,2670]"),
+        taskbar().replace(b"Taskbar", b"Taskbar extra"),
+        taskbar().replace(b"u0 Taskbar", b"u10 Taskbar"),
+        taskbar().replace(b"10378", b"10379"),
+        taskbar().replace(HOME.encode(), b"fake.launcher"),
+        taskbar().replace(b"NOT_FOCUSABLE", b"NOT_FOCUSABLE_SUFFIX", 1),
+        taskbar().replace(b"0,2570,1200", b"0,10,1200"),
+        taskbar().replace(b"SkRegion(", b"unknown("),
+        taskbar().replace(b"mGivenInsetsPending=false", b"mGivenInsetsPending=true"),
+        taskbar().replace(b"touchable region=", b"missing="),
+    ],
+)
+def test_unknown_launcher_or_intercepting_bar_blocks_input_and_view(device, bar):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = bar + window(1)
+    with pytest.raises(phone.Refused):
+        phone.require_operator_screen()
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["tap", 200, 150])
+    assert not inputs(phone)
+
+
+def test_third_party_default_home_cannot_supply_a_taskbar(device):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = taskbar() + window(1)
+    replies["cmd", "package", "list", "packages", "--user", "0", "-s", "-U", HOME] = b""
+    with pytest.raises(phone.Refused, match="window_other_overlay"):
+        phone.require_operator_screen()
+    assert not inputs(phone)
+
+
+def test_unresolved_home_does_not_disclose_a_taskbar(device, monkeypatch):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = taskbar() + window(1)
+    monkeypatch.setattr(
+        phone, "home_component", Mock(side_effect=phone.Refused(phone.OFF_SCREEN))
+    )
+    with pytest.raises(phone.Refused, match="window_other_overlay"):
+        phone.dispatch(["ui"])
+    assert not inputs(phone)
+
+
+def test_taskbar_default_frame_and_empty_region_are_still_reserved(device):
+    phone, replies = device
+    for bar in (
+        b"".join(
+            line
+            for line in taskbar().splitlines(keepends=True)
+            if not line.strip().startswith((b"mTouchableInsets=", b"touchable region="))
+        ),
+        taskbar().replace(b"SkRegion((0,2570,1200,2670))", b"SkRegion()"),
+    ):
+        replies["dumpsys", "window", "windows"] = bar + window(1)
+        assert phone.require_operator_screen()[0] == APP + "/.Main"
+        with pytest.raises(phone.Refused, match="window_system_bar"):
+            phone.gesture("tap", [500, 2570])
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize("change", ["lock", "switch", "overlay", "uid"])
+def test_taskbar_owner_lookup_cannot_authorize_a_stale_gesture(device, change):
+    phone, replies = device
+    windows = ("dumpsys", "window", "windows")
+    replies[windows] = taskbar() + window(1)
+    expected = phone.require_operator_screen()
+    run = phone.adb.side_effect
+
+    def transition(*args, **kwargs):
+        answer = run(*args, **kwargs)
+        if args[1:5] == ("cmd", "package", "list", "packages"):
+            if change == "lock":
+                replies["dumpsys", "window", "policy"] = POLICY.replace(
+                    b"false", b"true"
+                )
+            elif change == "switch":
+                replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+                    b"beef", b"abcd"
+                )
+            elif change == "overlay":
+                replies[windows] = window(package="other.app") + window(1)
+            else:
+                replies[windows] = taskbar().replace(b"10378", b"14444") + window(1)
+        return answer
+
+    phone.adb.side_effect = transition
+    with pytest.raises(phone.Refused):
+        phone.gesture("tap", [200, 150], expected=expected)
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize("target", ["foreign.app/.Main", APP + "/.LoginActivity"])
+@pytest.mark.parametrize("request_name", ["ui", "yuu", "back"])
+def test_diagnostics_never_describe_layers_on_other_apps_or_sign_in(
+    device, target, request_name
+):
+    phone, replies = device
+    replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+        (APP + "/.Main").encode(), target.encode()
+    )
+    replies["dumpsys", "window", "windows"] = window(
+        package="other.app", kind="INPUT_METHOD"
+    ) + window(1, target.split("/")[0], target)
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch([request_name])
+    assert str(refused.value) == (
+        "window_other_overlay" if target.startswith(APP + "/") else phone.OFF_SCREEN
+    )
+    assert not any(
+        "uiautomator" in c.args or "start" in c.args for c in phone.adb.call_args_list
+    )
+    assert not inputs(phone)
+
+
+def test_unobstructed_login_still_directs_agent_to_owner(device):
+    phone, replies = device
+    title = APP + "/.LoginActivity"
+    replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+        (APP + "/.Main").encode(), title.encode()
+    )
+    replies["dumpsys", "window", "windows"] = window(title=title)
+    with pytest.raises(phone.Refused, match="Sign-in window"):
+        phone.dispatch(["ui"])
+    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "layer",
+    [
+        window(package="other.app", title="Taskbar", kind="APPLICATION_OVERLAY"),
+        window(
+            package="other.app",
+            title="Taskbar",
+            frame="[0,2570][1200,2670]",
+            kind="APPLICATION_OVERLAY",
+        ),
+        window(
+            package="com.android.systemui",
+            title="Dialog",
+            kind="APPLICATION_ATTACHED_DIALOG",
+        ),
+        window(package="other.app").replace(b"isVisible=true", b"isVisible=false"),
+    ],
+)
+def test_non_chrome_obstructions_have_one_generic_error(device, layer):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = layer + window(1)
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["ui"])
+    assert str(refused.value) == "window_other_overlay"
+    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize("behind", [True, False])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "NAVIGATION_BAR_PANEL",
+        "DISPLAY_OVERLAY",
+        "PRIVATE_DETAIL",
+        "INPUT_METHOD",
+        "INPUT_METHOD_DIALOG",
+        "APPLICATION_OVERLAY",
+        "ACCESSIBILITY_OVERLAY",
+        "BASE_APPLICATION",
+        "APPLICATION_ATTACHED_DIALOG",
+        "TOAST",
+    ],
+)
+@pytest.mark.parametrize("action", ["ui", "yuu", "back"])
+def test_unknown_layers_never_reveal_in_activity_sign_in(device, behind, kind, action):
+    phone, replies = device
+    replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
+        element("登入"), element("", extra='password="true"')
+    )
+    layer = window(int(behind), "sensitive.package", "private title", kind=kind)
+    replies["dumpsys", "window", "windows"] = (
+        window(0) + layer if behind else layer + window(1)
+    )
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch([action])
+    assert str(refused.value) == "window_other_overlay"
+    assert not any(
+        "uiautomator" in c.args or "start" in c.args for c in phone.adb.call_args_list
+    )
+    assert not inputs(phone)
+
+
 def decor(title="ScreenDecorHwcOverlay", kind="NAVIGATION_BAR_PANEL"):
     return window(title=title, package="com.android.systemui", kind=kind).replace(
         b" fmt=RGBX_8888}",
@@ -399,6 +625,66 @@ def test_similar_overlays_are_still_blocked_for_viewer_and_agent(device, layer, 
         assert str(refused.value) == reason
     assert not inputs(phone)
     assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_obstruction_during_dump_takes_priority_over_hierarchy_hint(device, protected):
+    phone, replies = device
+    original = phone.adb.side_effect
+
+    def arriving(*args, **kwargs):
+        if "uiautomator" in args:
+            replies["dumpsys", "window", "windows"] = window(
+                package="other.app"
+            ) + window(1)
+            if protected:
+                return xml(element("", extra='password="true"'))
+        return original(*args, **kwargs)
+
+    phone.adb.side_effect = arriving
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["ui"])
+    assert str(refused.value) == "window_other_overlay"
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_replacement_during_dump_never_identifies_new_activity(device, protected):
+    phone, replies = device
+    original = phone.adb.side_effect
+
+    def switch(*args, **kwargs):
+        if "uiautomator" in args:
+            replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+                b".Main", b".LoginActivity"
+            )
+            replies["dumpsys", "window", "windows"] = window(
+                title=APP + "/.LoginActivity"
+            )
+            if protected:
+                return xml(element("", extra='password="true"'))
+        return original(*args, **kwargs)
+
+    phone.adb.side_effect = switch
+    with pytest.raises(phone.Refused, match="Cannot verify the foreground window"):
+        phone.dispatch(["ui"])
+    assert not inputs(phone)
+
+
+def test_missing_status_bar_visibility_is_a_structural_error(device):
+    phone, replies = device
+    status = window(
+        package="com.android.systemui",
+        title="StatusBar",
+        kind="STATUS_BAR",
+        frame="[0,0][1200,100]",
+    )
+    replies["dumpsys", "window", "windows"] = status.replace(
+        b"isVisible=true", b"missing"
+    ) + window(1)
+    with pytest.raises(phone.Refused, match="window_visibility"):
+        phone.dispatch(["ui"])
+    assert not inputs(phone)
 
 
 def test_non_navigation_page_cannot_receive_keys_or_swipes(device):

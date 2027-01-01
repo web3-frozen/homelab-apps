@@ -333,6 +333,22 @@ def test_close_description_is_not_loaded_content(phone, capsys, monkeypatch):
         ),
         ("ui", bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
         ("ui", bridge.ToolError("window_decoration"), "window_decoration"),
+        ("ui", bridge.ToolError("window_taskbar_region"), "window_taskbar_region"),
+        (
+            "ui",
+            bridge.ToolError("window_layer_above_other_keyboard_other_unverified"),
+            "bridge_unavailable",
+        ),
+        (
+            "ui",
+            bridge.ToolError("window_layer_above_other_panel_full_passive"),
+            "bridge_unavailable",
+        ),
+        (
+            "ui",
+            bridge.ToolError("window_layer_above_other_title_full_passive"),
+            "bridge_unavailable",
+        ),
         ("ui", bridge.ToolError("window_hidden_private_value"), "bridge_unavailable"),
         (
             "ui",

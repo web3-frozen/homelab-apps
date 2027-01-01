@@ -202,6 +202,9 @@ def read(action: str) -> Any:
             "window_system_overlay",
             "window_other_overlay",
             "window_mixed_ui",
+            "window_taskbar_bounds",
+            "window_taskbar_flags",
+            "window_taskbar_region",
         }:
             raise Failure(message) from None
         if message == "Unverified Seeker model or display size.":

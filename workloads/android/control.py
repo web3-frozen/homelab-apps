@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # read-only ConfigMap, -I -S
 import yuu_apk
@@ -123,7 +123,15 @@ def verify_seeker() -> None:
         raise Refused("Unverified Seeker model or display size.")
 
 
-def physical_home(window: str) -> bool:
+def component_name(value: str) -> tuple[str, str]:
+    match = re.fullmatch(r"([a-zA-Z][a-zA-Z0-9._]*)/([a-zA-Z0-9_.$]+)", value)
+    if not match or match[1] == "android":
+        raise Refused(OFF_SCREEN)
+    package, activity = match.groups()
+    return package, package + activity if activity.startswith(".") else activity
+
+
+def home_component() -> tuple[str, str]:
     # Resolve the current user's launcher. Never infer it from a caller's string.
     data = adb(
         "shell",
@@ -141,16 +149,76 @@ def physical_home(window: str) -> bool:
     )
     lines = data.strip().splitlines()
 
-    def component(value: str) -> tuple[str, str]:
-        match = re.fullmatch(r"([a-zA-Z][a-zA-Z0-9._]*)/([a-zA-Z0-9_.$]+)", value)
-        if not match or match[1] == "android":
-            raise Refused(OFF_SCREEN)
-        package, activity = match.groups()
-        return package, package + activity if activity.startswith(".") else activity
+    if not lines:
+        raise Refused(OFF_SCREEN)
+    return component_name(lines[-1].decode("ascii", "replace"))
 
-    return bool(
-        lines and component(lines[-1].decode("ascii", "replace")) == component(window)
+
+def physical_home(window: str) -> bool:
+    return home_component() == component_name(window)
+
+
+def check_taskbar(body: bytes, frame: tuple[int, int, int, int]) -> None:
+    """Android 16's system launcher can own the phone navigation bar."""
+    # Only the current orientation's LayoutParams apply. Other rotations
+    # include their own type and flag lines in a nested section.
+    params = body.partition(b"paramsForRotation:")[0]
+    kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params)
+    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", params)
+    if kinds not in ([b"NAVIGATION_BAR"], [b"NAVIGATION_BAR_PANEL"]):
+        # An application can choose the same title as the launcher.
+        raise Refused("window_other_overlay")
+    left, top, right, bottom = frame
+    if (left, right, bottom) != (0, *SEEKER_SIZE) or not 2450 <= top < bottom:
+        raise Refused("window_taskbar_bounds")
+    if len(flags) != 1 or not re.search(rb"\bNOT_FOCUSABLE\b", flags[0]):
+        raise Refused("window_taskbar_flags")
+
+    # WindowState.dump emits a region only for custom or pending insets.
+    # A custom touch region must be contained in the excluded bottom strip.
+    insets = re.findall(rb"(?m)^[ \t]*mTouchableInsets=([^\r\n]+)", body)
+    regions = re.findall(rb"(?m)^[ \t]*touchable region=([^\r\n]+)", body)
+    if insets or regions:
+        if (
+            len(insets) != 1
+            or not re.fullmatch(rb"[123] mGivenInsetsPending=false", insets[0])
+            or len(regions) != 1
+            or len(regions[0]) > 4096
+            or not re.fullmatch(
+                rb"SkRegion\((?:\(\d{1,4},\d{1,4},\d{1,4},\d{1,4}\))*\)", regions[0]
+            )
+        ):
+            raise Refused("window_taskbar_region")
+        for rectangle in re.findall(rb"\(([\d,]+)\)", regions[0]):
+            x1, y1, x2, y2 = map(int, rectangle.split(b","))
+            if not (left <= x1 < x2 <= right and top <= y1 < y2 <= bottom):
+                raise Refused("window_taskbar_region")
+
+
+def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
+    # A matching title is insufficient. Verify both the actual Home package
+    # and its user-0 system package UID before excluding the strip.
+    try:
+        launcher, _ = home_component()
+    except Refused:
+        raise Refused("window_other_overlay") from None
+    if package != launcher.encode() or int(uid) >= 100000:
+        raise Refused("window_other_overlay")
+    packages = adb(
+        "shell",
+        "cmd",
+        "package",
+        "list",
+        "packages",
+        "--user",
+        "0",
+        "-s",
+        "-U",
+        launcher,
+        timeout=3,
     )
+    if b"package:" + package + b" uid:" + uid not in packages.splitlines():
+        raise Refused("window_other_overlay")
 
 
 def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
@@ -179,7 +247,9 @@ def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
     return True
 
 
-def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
+def visible_surface(
+    focus: bytes, touch: tuple[int, ...], verified: tuple[bytes, bytes] | None = None
+) -> tuple[bytes, bytes] | None:
     """Check WindowManager's visible surfaces, not just the focused activity."""
     dump = adb("shell", "dumpsys", "window", "windows", timeout=3)
     if len(dump) > 4_000_000:
@@ -188,6 +258,7 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
     if not sections or len(sections) > 300:
         raise Refused("window_list")
     found = False
+    taskbar_seen = False
     top_edge, bottom_edge = 0, SEEKER_SIZE[1]
     for index, section in enumerate(sections):
         header, _, body = section.partition(b"\n")
@@ -212,8 +283,12 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
             raise Refused("window_frame")
         if re.findall(rb"(?m)^[ \t]*mDisplayId=(\d+)\b", body) != [b"0"]:
             raise Refused("window_display")
-        if on_screen != [b"true"] or visible != [b"true"]:
+        if any(value not in ([b"true"], [b"false"]) for value in (on_screen, visible)):
             raise Refused("window_visibility")
+        if on_screen != [b"true"] or visible != [b"true"]:
+            raise Refused(
+                "window_visibility" if name == focus else "window_other_overlay"
+            )
         if not re.search(rb"(?m)^[ \t]*mHasSurface=true\b", body):
             raise Refused("window_surface")
         uid, package = owners[0]
@@ -233,6 +308,15 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
             # WindowManager reports windows top-to-bottom. Wallpaper can be
             # visible behind the launcher but cannot receive a gesture.
             continue
+        elif re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 Taskbar\}", name):
+            if verified is None:
+                return package, uid
+            if taskbar_seen or verified != (package, uid):
+                raise Refused("window_other_overlay")
+            check_taskbar(body, (left, top, right, bottom))
+            taskbar_seen = True
+            bottom_edge = min(bottom_edge, top)
+            continue
         elif package in (b"com.android.systemui", b"android") and int(uid) < 100000:
             if re.search(rb"\bty=STATUS_BAR\b", body) and 0 <= top < bottom <= 180:
                 top_edge = max(top_edge, bottom)
@@ -249,17 +333,22 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
                 raise Refused("window_shade")
             elif re.search(rb"\bty=NAVIGATION_BAR_PANEL\b", body):
                 raise Refused("window_panel")
-            else:
+            elif re.search(rb"\bty=DISPLAY_OVERLAY\b", body):
                 raise Refused("window_system_overlay")
+            else:
+                raise Refused("window_other_overlay")
             continue
         else:
             raise Refused("window_other_overlay")
         top_edge = max(top_edge, top)
         bottom_edge = min(bottom_edge, bottom)
+    if verified is not None and not taskbar_seen:
+        raise Refused("window_other_overlay")
     if not found:
         raise Refused("window_identity")
     if any(not top_edge <= y < bottom_edge for y in touch[1:4:2]):
         raise Refused("window_system_bar")
+    return None
 
 
 # Retain the native window token only in memory to catch activity replacement
@@ -267,7 +356,7 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
 Surface = tuple[str, bytes]
 
 
-def unlocked_window(touch: tuple[int, ...] = ()) -> Surface:
+def unlocked_focus() -> Surface:
     """Never use key events to unlock, change settings or guess at ambiguous focus."""
     verify_seeker()
     policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
@@ -286,39 +375,64 @@ def unlocked_window(touch: tuple[int, ...] = ()) -> Surface:
         or re.findall(rb"\bcur=([0-9]+x[0-9]+)\b", displays) != [b"1200x2670"]
     ):
         raise Refused(LOCKED)
-    visible_surface(focus[0].strip(), touch)
     return focused_component(displays), focus[0].strip()
+
+
+def unlocked_window(
+    touch: tuple[int, ...] = (),
+    *,
+    purpose: Literal["gesture", "agent", "operator", "launch"] = "gesture",
+) -> Surface:
+    surface = unlocked_focus()
+    window, identity = surface
+    package = window.partition("/")[0]
+    sign_in = bool(
+        re.search(
+            r"auth|credential|signin|login|password|account|otp", window, re.IGNORECASE
+        )
+    )
+    if package != YUU:
+        if purpose not in ("operator", "launch"):
+            raise Refused(OFF_SCREEN)
+        permitted = package == STORE or (
+            purpose == "launch" and package == "com.android.settings"
+        )
+        if not permitted and (not physical_home(window) or unlocked_focus() != surface):
+            raise Refused(OFF_SCREEN)
+    try:
+        candidate = visible_surface(identity, touch)
+        if candidate is not None:
+            # Package manager lookups can take seconds. Never use the earlier
+            # stack for input, a UI read or capture after verifying ownership.
+            verify_taskbar_owner(*candidate)
+            if unlocked_focus() != surface:
+                raise Refused(OFF_SCREEN)
+            visible_surface(identity, touch, candidate)
+    except Refused as exc:
+        # Unverified overlays are indistinguishable regardless of the yuu
+        # activity behind them. Only report structural errors on stable yuu.
+        if str(exc).startswith("window_") and (
+            package != YUU or unlocked_focus() != surface
+        ):
+            raise Refused(OFF_SCREEN) from None
+        raise
+    if purpose == "agent" and sign_in:
+        raise Refused("Sign-in window. Use private mode.")
+    return surface
 
 
 def require_operator_screen() -> Surface:
     """Permit private viewing of the approved phone surfaces only."""
-    window, identity = unlocked_window()
-    package = window.partition("/")[0]
-    if package not in {YUU, STORE} and not physical_home(window):
-        raise Refused(OFF_SCREEN)
-    return window, identity
+    return unlocked_window(purpose="operator")
 
 
 def require_phone_launch() -> None:
-    # Debugging approval often leaves the handset in Developer options.
-    # A fixed app launch is the only allowed operation there.
-    window, _ = unlocked_window()
-    package = window.partition("/")[0]
-    if package not in {YUU, STORE, "com.android.settings"} and not physical_home(
-        window
-    ):
-        raise Refused(OFF_SCREEN)
+    # A fixed app launch is the only allowed operation in Developer options.
+    unlocked_window(purpose="launch")
 
 
 def require_yuu_window(touch: tuple[int, ...] = ()) -> Surface:
-    window, identity = unlocked_window(touch)
-    if not window.startswith(YUU + "/"):
-        raise Refused(OFF_SCREEN)
-    if re.search(
-        r"auth|credential|signin|login|password|account|otp", window, re.IGNORECASE
-    ):
-        raise Refused("Sign-in window. Use private mode.")
-    return window, identity
+    return unlocked_window(touch, purpose="agent")
 
 
 def installed(package: str) -> bool:
@@ -641,7 +755,17 @@ def play_label(value: str) -> str:
 
 def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
     window = require_yuu_window()
-    tree = hierarchy()
+    try:
+        controls = navigation_controls(hierarchy())
+    finally:
+        # A newly obscured or replaced window invalidates errors from the
+        # hierarchy too. Never reveal a sign-in hint through an obstruction.
+        if unlocked_window() != window:
+            raise Refused("Cannot verify the foreground window.") from None
+    return window, controls
+
+
+def navigation_controls(tree: ET.Element) -> list[dict[str, str]]:
     if tree.get("rotation") != "0":
         raise Refused(LOCKED)
     controls: list[dict[str, str]] = []
@@ -681,9 +805,7 @@ def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
                 "enabled": "true" if node.get("enabled") == "true" else "false",
             }
         )
-    if require_yuu_window() != window:
-        raise Refused("Cannot verify the foreground window.")
-    return window, controls
+    return controls
 
 
 def labelled(item: dict[str, str], text: str) -> bool:

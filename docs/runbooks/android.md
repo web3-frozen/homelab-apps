@@ -77,7 +77,16 @@ dialog on the handset and retry the read-only snapshot. A persistent error
 identifies the failed check without printing window names, app content or a
 screen capture. The Android 16 SystemUI corner and cutout layers must have
 their exact system titles, trusted rounded-corner flags and both non-focusable
-and non-touchable flags. Other panels stay blocked.
+and non-touchable flags.
+
+Android 16 can also put navigation in a launcher-owned Taskbar. The controller
+checks the configured system launcher and its UID for user 0, the navigation
+type and non-focusable flag, and the bottom strip including any custom touch
+region. That strip is excluded from all touches. A `window_taskbar_*` failure
+blocks the view. Unverified owners, keyboards and other app layers give
+the same `window_other_overlay` refusal, including on sign-in screens.
+The controller checks for obstructions before reading navigation labels
+and again before returning either the labels or a sign-in hint.
 
 Keep the device dedicated and do not switch apps during a session. The
 viewer checks the foreground window, its bounds, obstructions and its
