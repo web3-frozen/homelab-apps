@@ -22,6 +22,7 @@ public final class UiAutomation {
     private final IUiAutomationConnection connection;
     public static void reset(boolean landscape) {
         assert !connected && listener == null;
+        android.os.Handler.reset();
         service = new AccessibilityServiceInfo();
         windows = new ArrayList<>();
         AccessibilityWindowInfo main = new AccessibilityWindowInfo();
@@ -40,6 +41,7 @@ public final class UiAutomation {
     }
     public UiAutomation(Looper l, IUiAutomationConnection c) {
         assert l != null && c != null;
+        android.os.Handler.observer = l;
         connection = c;
     }
     public void connectWithTimeout(int flags, long ms) throws Exception {

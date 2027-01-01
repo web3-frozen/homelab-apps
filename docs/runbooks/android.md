@@ -192,8 +192,11 @@ another capture route.
   up to 450 ms for a 100 ms quiet period after observer registration.
   The listener starts before the first window query. One initial addition
   on the primary display must match the verified application window ID if
-  reported. Other changes, repeated additions and all additions after
-  binding invalidate the operation.
+  reported. The helper allows 75 ms for that notification after the ID
+  arrives. Other changes, repeated additions and all additions after
+  binding invalidate the operation. Before releasing an image or sending
+  input it checks that queued listener callbacks have run. If a callback
+  queue check takes longer than 250 ms, the operation stops.
   At startup Android may still be registering the game's accessibility
   window. For one second the helper can refresh window metadata if the
   first application window ID is absent. Android can take longer to answer

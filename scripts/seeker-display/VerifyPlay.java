@@ -13,6 +13,7 @@ import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
 import android.hardware.input.IInputManager;
 import android.os.IBinder;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IPowerManager;
 import android.os.ServiceManager;
@@ -44,6 +45,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private final TaskSnapshot image = new TaskSnapshot();
     private final List<MotionEvent> events = new ArrayList<>();
     private boolean interactive = true, locked, keyguard, safe, shared;
+    private boolean nullSnapshot;
     private int rotation, captures, signals, reads;
     private Runnable onDown = () -> {}, onScreen = () -> {}, onRelease = () -> {};
     private Runnable onDetach = () -> {};
@@ -93,7 +95,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert id == 41 && !update && !locked && interactive;
         captures++;
         onScreen.run();
-        return image;
+        return nullSnapshot ? null : image;
     }
     public boolean injectInputEventToTarget(InputEvent input, int mode, int uid) {
         MotionEvent event = (MotionEvent) input;
@@ -388,6 +390,63 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         loseBeforeSnapshot.noEffects();
     }
 
+    private static void testQueuedChanges() throws Exception {
+        Runnable change = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+        VerifyPlay published = new VerifyPlay(false);
+        UiAutomation.onQuery = () -> {
+            if (UiAutomation.queries == 1) {
+                int id = UiAutomation.windows.get(0).getId();
+                Handler.pending = () -> UiAutomation.listener.onAccessibilityEvent(addition(id));
+            }
+        };
+        published.check(1, "0PNG");
+        assert Handler.pending == null;
+
+        VerifyPlay duringCapture = new VerifyPlay(false);
+        duringCapture.onScreen = () -> Handler.pending = change;
+        duringCapture.check(1, "0!observer_changed");
+        assert duringCapture.image.buffer.closed && Handler.pending == null;
+        VerifyPlay beforeOutput = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> {
+            if (UiAutomation.rootReads == 2) Handler.pending = change;
+        };
+        beforeOutput.check(1, "0!observer_changed");
+        assert beforeOutput.image.buffer.closed && Handler.pending == null;
+        for (int action : new int[]{2, 3, 4}) {
+            VerifyPlay pending = new VerifyPlay(false);
+            UiAutomation.onRoot = () -> Handler.pending = change;
+            pending.check(action, "0");
+            pending.noEffects();
+            if (action == 4) continue;
+            VerifyPlay atPress = new VerifyPlay(false);
+            UiAutomation.onQuery = () -> {
+                if (UiAutomation.queries == 3) Handler.pending = change;
+            };
+            atPress.check(action, "0");
+            assert UiAutomation.queries == 3 && Handler.pending == null;
+            atPress.noEffects();
+            VerifyPlay afterPress = new VerifyPlay(false);
+            afterPress.onDown = () -> Handler.pending = change;
+            afterPress.check(action, "0");
+            assert afterPress.events.size() == 2 && afterPress.events.get(1).action == MotionEvent.ACTION_CANCEL;
+        }
+        for (boolean rejected : new boolean[]{true, false}) {
+            VerifyPlay stalled = new VerifyPlay(false);
+            Handler.reject = rejected;
+            Handler.blocked = !rejected;
+            stalled.check(1, "0!observer_changed");
+            stalled.noEffects();
+            assert UiAutomation.rootReads == 0;
+        }
+        for (boolean lock : new boolean[]{true, false}) {
+            VerifyPlay empty = new VerifyPlay(false);
+            empty.nullSnapshot = true;
+            empty.onScreen = () -> empty.locked = lock;
+            empty.check(1, lock ? "0!window_changed" : "0!snapshot_request");
+            assert empty.captures == 1;
+        }
+    }
+
     private static void testTaskIsolation() throws Exception {
         for (int cause = 0; cause < 7; cause++) {
             VerifyPlay play = new VerifyPlay(false);
@@ -483,6 +542,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     public static void main(String[] args) throws Exception {
         testInitialWindows();
         testObserverIdle();
+        testQueuedChanges();
         testTaskIsolation();
         testSnapshotOpacity();
         VerifyPlay device = new VerifyPlay(false);
@@ -872,7 +932,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         VerifyPlay changedFocus = new VerifyPlay(false);
         // Keep focus through snapshot validation and the second controls
         // read, then lose it at the very last check before writing the PNG.
-        changedFocus.onScreen = () -> changedFocus.checksUntilFocusLoss = 6;
+        changedFocus.onScreen = () -> changedFocus.checksUntilFocusLoss = 7;
         changedFocus.check(1, "0!window_changed");
         assert changedFocus.image.buffer.closed && UiAutomation.rootReads == 2;
         for (long hold : new long[]{-1, 0, 900000}) {

@@ -22,6 +22,7 @@ import android.graphics.Rect;
 import android.graphics.RegionIterator;
 import android.hardware.HardwareBuffer;
 import android.hardware.input.IInputManager;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.InputConfig;
@@ -83,6 +84,7 @@ public final class SeekerPlay extends WindowInfosListener
     private long frameUntil;
     private boolean downAttempted;
     private UiAutomation ui;
+    private Handler callbacks;
     private static final int NO_APP = -1, INVALID_WINDOW = -2;
     private int gameWindow = NO_APP;
     private int initialAddition = NO_APP;
@@ -100,6 +102,17 @@ public final class SeekerPlay extends WindowInfosListener
     // teardown cannot replace an earlier refusal, especially a policy stop.
     private boolean unchanged() {
         return !windowsChanged || refuse(observerChanged ? "observer_changed" : "input_changed");
+    }
+
+    // UiAutomation posts changes to its local callback looper. Place a
+    // marker behind already queued messages without holding either observer
+    // lock. Only the initial window publication gets a settling interval.
+    private boolean drainCallbacks(long delay) throws InterruptedException {
+        if (!unchanged()) return false;
+        CountDownLatch marker = new CountDownLatch(1);
+        if (!callbacks.postDelayed(marker::countDown, delay)
+                || !marker.await(250, TimeUnit.MILLISECONDS)) return refuse("observer_changed");
+        return unchanged();
     }
 
     @Override
@@ -348,7 +361,12 @@ public final class SeekerPlay extends WindowInfosListener
             captureCheck = "window_changed";
             if (!focused()) return false;
             if (!unchanged()) return false;
-            if (selected >= 0) return bindInitialWindow(selected);
+            if (selected >= 0) {
+                // The window ID can arrive ahead of its matching ADD event.
+                // The same observer guards this wait and the binding itself.
+                if (!drainCallbacks(75) || !focused()) return false;
+                return bindInitialWindow(selected);
+            }
             long remaining = deadline - SystemClock.elapsedRealtime();
             if (remaining <= 0) break;
             SystemClock.sleep(Math.min(50, remaining));
@@ -435,11 +453,11 @@ public final class SeekerPlay extends WindowInfosListener
         // Binder calls can be slow. Revalidate after the window query,
         // before consuming any root nodes, and again before capture.
         captureCheck = "window_changed";
-        if (!focused() || !unchanged()) return null;
+        if (!drainCallbacks(0) || !focused() || !unchanged()) return null;
         captureCheck = "controls_root";
         AccessibilityNodeInfo root = ui.getRootInActiveWindow();
         captureCheck = "window_changed";
-        if (!focused() || !unchanged()) return null;
+        if (!drainCallbacks(0) || !focused() || !unchanged()) return null;
         captureCheck = "controls_root";
         if (!controls(root, digest, 0) || !unchanged()) return null;
         captureCheck = "controls_changed";
@@ -466,11 +484,15 @@ public final class SeekerPlay extends WindowInfosListener
     private void screen(byte[] controls) throws Exception {
         // Fresh, task-only capture. Do not update the recents cache or touch disk.
         captureCheck = "window_changed";
-        if (!focused() || !unchanged()) return;
+        if (!drainCallbacks(0) || !focused() || !unchanged()) return;
         long until = SystemClock.elapsedRealtime() + 30000;
         captureCheck = "snapshot_request";
         TaskSnapshot image = tasks.takeTaskSnapshot(task, false);
-        if (image == null) return;
+        if (image == null) {
+            captureCheck = "window_changed";
+            if (focused() && drainCallbacks(0)) captureCheck = "snapshot_request";
+            return;
+        }
         ByteArrayOutputStream png = new ByteArrayOutputStream();
         try (HardwareBuffer buffer = image.getHardwareBuffer()) {
             Point size = image.getTaskSize();
@@ -482,7 +504,7 @@ public final class SeekerPlay extends WindowInfosListener
                     || image.getRotation() != rotation || size == null || size.x != width
                     || size.y != height) return;
             captureCheck = "window_changed";
-            if (!focused() || !unchanged()) return;
+            if (!drainCallbacks(0) || !focused() || !unchanged()) return;
             captureCheck = "snapshot_format";
             // RGB-only task buffers can have lost the original alpha even
             // when Android marks them opaque. Require RGBA at the source.
@@ -508,7 +530,7 @@ public final class SeekerPlay extends WindowInfosListener
         }
         if (!MessageDigest.isEqual(controls, currentControls())) return;
         captureCheck = "window_changed";
-        if (!focused() || !unchanged()) return;
+        if (!focused() || !drainCallbacks(0) || !focused() || !unchanged()) return;
         captureCheck = null;
         new DataOutputStream(System.out).writeLong(until);
         System.out.write(controls);
@@ -521,6 +543,7 @@ public final class SeekerPlay extends WindowInfosListener
                 pressure, 1f, 0, 1f, 1f, 0, 0, 0x1002 /* touchscreen */, 0 /* display */);
         try {
             if (kind != MotionEvent.ACTION_CANCEL && (!clearWindow() || !focused()
+                    || !drainCallbacks(0) || !focused()
                     || windowsChanged || SystemClock.uptimeMillis() - down > duration + 500)) return false;
             if (kind == MotionEvent.ACTION_DOWN) {
                 // Use the same handset boot clock as the original capture,
@@ -577,11 +600,13 @@ public final class SeekerPlay extends WindowInfosListener
             in.readFully(expected);
         }
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
-        HandlerThread callbacks = new HandlerThread("game-window");
-        callbacks.start();
+        HandlerThread thread = new HandlerThread("game-window");
+        thread.start();
         try {
             GameObserver observer = new GameObserver();
-            ui = new UiAutomation(callbacks.getLooper(), observer);
+            Looper looper = thread.getLooper();
+            callbacks = new Handler(looper);
+            ui = new UiAutomation(looper, observer);
             try {
                 captureCheck = "observer_connect";
                 ui.connectWithTimeout(GameObserver.OPTIONS, 1500);
@@ -605,7 +630,7 @@ public final class SeekerPlay extends WindowInfosListener
                         byte[] controls = currentControls();
                         if (controls != null) screen(controls);
                     } else if (action == ACTIVITY) {
-                        if (currentControls() == null || !focused() || windowsChanged) return;
+                        if (currentControls() == null || !drainCallbacks(0) || !focused() || windowsChanged) return;
                         long now = System.currentTimeMillis();
                         if (holdUntil <= now || holdUntil > now + 600000) return;
                         power.userActivity(0, SystemClock.uptimeMillis(), 0, 0);
@@ -621,7 +646,7 @@ public final class SeekerPlay extends WindowInfosListener
                 observer.disconnect();
             }
         } finally {
-            callbacks.quitSafely();
+            thread.quitSafely();
         }
     }
 

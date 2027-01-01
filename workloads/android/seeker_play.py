@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "e1b7ea8d6d105b1b6758afc41b2ece476633dcdb5e2cea6c5d8ff414ce2a2c5f"
+DIGEST = "6a725652147f2276462f5c23529299bd6a8cdcad8cb8d7f8ea4ef126a6f0f9cd"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
