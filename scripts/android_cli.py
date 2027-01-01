@@ -205,7 +205,8 @@ def keep_awake(phone: Phone, seconds: int) -> Any:
     """Hold an unlocked Seeker on verified yuu pages. Never wake or unlock it."""
     if phone.app != YUU:
         raise Failure("wrong_app")
-    phone.ready()
+    # The controller checks power and keyguard before any foreground reads.
+    phone.preflight()
     if phone.viewport != (1200, 2670):
         raise Failure("unsupported_device")
     # Keep the CLI running for the session. Holding no gesture lock while

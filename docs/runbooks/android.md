@@ -114,7 +114,10 @@ Use `cli-anything-android --json keep-awake --seconds 180` while working on an
 already unlocked Android 16 Seeker. The command needs the verified Traditional
 Chinese yuu home or Playtime tabs. It runs in its own terminal for 1 to 600
 seconds. Normal CLI gestures remain available in another terminal. Each request
-rechecks private mode, display, foreground window, obstruction and yuu labels.
+checks private mode, display and keyguard before reading the foreground
+window, obstructions and yuu labels. The probes for each signal share an
+18-second deadline. If necessary the controller allows two more seconds
+for USB cleanup.
 A failed check or lost acknowledgement ends this invocation. Do not restart
 blindly. Check status and health first.
 

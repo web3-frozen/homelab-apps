@@ -804,17 +804,17 @@ def test_keep_awake_rejects_unbounded_sessions(phone, capsys, seconds):
     send.assert_not_called()
 
 
-def test_keep_awake_is_seeker_only_and_never_wakes(phone, capsys):
+def test_keep_awake_only_preflights_seeker_status(phone, capsys):
     state, send = phone
-    for status, health in [
-        (STATUS, HEALTH),
-        (SEEKER_STATUS, {**HEALTH, "display_asleep": True}),
-        (SEEKER_STATUS, {**HEALTH, "yuu_foreground": False}),
-        ({"private": True}, HEALTH),
+    for status in [
+        STATUS,
+        {**SEEKER_STATUS, "yuu": False},
+        {**SEEKER_STATUS, "booted": False},
+        {"private": True},
     ]:
-        state.update(status=status, health=health)
+        state["status"] = status
         run(capsys, "keep-awake", "--seconds", "1", success=False)
-    assert all(c.args[0] in ("health", "status") for c in send.call_args_list)
+    assert send.call_args_list == [call("status")] * 4
 
 
 def test_keep_awake_client_has_a_deadline_and_leaves_navigation_available(
@@ -834,9 +834,7 @@ def test_keep_awake_client_has_a_deadline_and_leaves_navigation_available(
     monkeypatch.setattr(time, "monotonic", lambda: tick[0])
     monkeypatch.setattr(time, "sleep", advance)
     assert run(capsys, "keep-awake", "--seconds", "21") == {"ok": True, "signals": 3}
-    assert [
-        c.args for c in send.call_args_list if c.args[0] not in ("status", "health")
-    ] == [("keep-awake",)] * 3
+    assert send.call_args_list == [call("status")] + [call("keep-awake")] * 3
     assert tick[0] == 21
 
 
@@ -846,7 +844,7 @@ def test_keep_awake_exits_on_lost_response_without_replaying(phone, capsys):
     state["keep-awake"] = bridge.ToolError("private diagnostic detail")
     result = run(capsys, "keep-awake", "--seconds", "600", success=False)
     assert result == {"ok": False, "error": "check_before_retry", "effect": "unknown"}
-    assert send.call_args_list.count(call("keep-awake")) == 1
+    assert send.call_args_list == [call("status"), call("keep-awake")]
 
 
 @pytest.mark.parametrize("screen", [SEEKER_HOME, SEEKER_TABS])

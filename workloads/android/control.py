@@ -19,6 +19,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Literal
 
@@ -95,6 +96,22 @@ def adb_prefix() -> list[str]:
     ]
 
 
+_display_deadline: ContextVar[float | None] = ContextVar(
+    "display_deadline", default=None
+)
+
+
+def display_timeout(limit: float) -> float:
+    """Share one time budget across the nested probes of a display signal."""
+    until = _display_deadline.get()
+    if until is None:
+        return limit
+    remaining = until - time.monotonic()
+    if remaining <= 0:
+        raise Refused("Display activity expired.")
+    return min(limit, remaining)
+
+
 def adb(*args: str, timeout: int | None = None) -> bytes:
     # Explicit host and serial. Never log the arguments, output or UI.
     if timeout is None:
@@ -105,7 +122,7 @@ def adb(*args: str, timeout: int | None = None) -> bytes:
         capture_output=True,
         stdin=subprocess.DEVNULL,
         check=False,
-        timeout=timeout,
+        timeout=display_timeout(timeout),
     )
     if result.returncode:
         raise Refused("Device operation failed. Check boot and ADB readiness.")
@@ -892,7 +909,15 @@ def resume_yuu() -> dict[str, bool | str]:
 
 def display_request() -> dict[str, bool]:
     """One native signal. No wake lock, timer, key, tap or setting change."""
-    until = time.monotonic() + 18
+    budget = _display_deadline.set(time.monotonic() + 18)
+    try:
+        verify_seeker()
+        return display_signal()
+    finally:
+        _display_deadline.reset(budget)
+
+
+def display_signal() -> dict[str, bool]:
     if (
         not PHYSICAL
         or adb("shell", "getprop", "ro.build.version.release", timeout=2).strip()
@@ -908,8 +933,7 @@ def display_request() -> dict[str, bool]:
         raise Refused("Display activity unavailable.")
     expected, items = phone_navigation()
     tab = on_play_tab(items)
-    if time.monotonic() >= until:
-        raise Refused("Display activity expired.")
+    display_timeout(5)
     # dd consumes exactly the pinned bytes. ART reads the one-byte release
     # only after the controller checks the window and public UI a second time.
     command = DISPLAY_COMMAND.replace("@size@", str(len(payload)))
@@ -926,19 +950,15 @@ def display_request() -> dict[str, bool]:
                     proc.stdin is None
                     or proc.stdout is None
                     or proc.stdin.write(payload) != len(payload)
-                    or not select.select([proc.stdout], [], [], 5)[0]
+                    or not select.select([proc.stdout], [], [], display_timeout(5))[0]
                     or proc.stdout.read(1) != b"R"
                     or display_asleep() is not False
                 ):
                     raise Refused("Display activity unavailable.")
                 current, fresh = phone_navigation()
-                if (
-                    current != expected
-                    or on_play_tab(fresh) != tab
-                    or time.monotonic() >= until
-                ):
+                if current != expected or on_play_tab(fresh) != tab:
                     raise Refused("Display activity expired.")
-                output, _ = proc.communicate(input=b"\x01", timeout=5)
+                output, _ = proc.communicate(input=b"\x01", timeout=display_timeout(5))
                 if proc.returncode or output != b"activity\n":
                     raise Refused("Display activity unconfirmed.")
             finally:
@@ -964,8 +984,6 @@ def physical_request(request: list[Any]) -> Any:
         return gesture("wake", [])
     if request == ["ui"]:
         return phone_navigation()[1]
-    if request == ["keep-awake"]:
-        return display_request()
     if request == ["resume-yuu"]:
         return resume_yuu()
     if action == "tap":
@@ -1147,6 +1165,8 @@ def dispatch(request: Any) -> Any:
         raise Refused("Private mode. Only the operator can resume control.")
     if not PHYSICAL and SETUP.is_socket():
         return initial_setup(request)
+    if PHYSICAL and request == ["keep-awake"]:
+        return display_request()
     if PHYSICAL:
         verify_seeker()
     if request == ["health"]:

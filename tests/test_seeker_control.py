@@ -774,6 +774,40 @@ def active_device(phone, replies, monkeypatch):
     return launch
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_display_request_caps_each_probe_and_restores_regular_timeout(
+    monkeypatch, fail
+):
+    monkeypatch.syspath_prepend(str(ROOT))
+    import control
+
+    now = [10.0]
+    monkeypatch.setattr(control, "PHYSICAL", True)
+    monkeypatch.setattr(control, "verify_seeker", Mock())
+    monkeypatch.setattr(control.time, "monotonic", lambda: now[0])
+    run = Mock(return_value=control.subprocess.CompletedProcess([], 0, stdout=b"ok"))
+    monkeypatch.setattr(control.subprocess, "run", run)
+
+    def signal():
+        control.adb("shell", "uiautomator")
+        control.adb("shell", "probe", timeout=3)
+        now[0] += 17.75
+        control.adb("shell", "uiautomator")
+        if fail:
+            now[0] += 0.25
+            control.adb("shell", "expired")
+        return {"ok": True}
+
+    monkeypatch.setattr(control, "display_signal", signal)
+    if fail:
+        with pytest.raises(control.Refused, match="expired"):
+            control.display_request()
+    else:
+        assert control.display_request() == {"ok": True}
+    control.adb("shell", "uiautomator")
+    assert [c.kwargs["timeout"] for c in run.call_args_list] == [18, 3, 0.25, 45]
+
+
 @pytest.mark.parametrize("view", ["home", "catalog"])
 def test_activity_runs_reviewed_one_shot_only_for_public_yuu(device, monkeypatch, view):
     phone, replies = device
@@ -868,6 +902,11 @@ def test_activity_guard_has_no_persistent_or_unverified_effect(
         phone.dispatch(command)
     launch.assert_not_called()
     assert not inputs(phone)
+    if reason in ("locked", "screen-off", "unknown-power"):
+        assert not any(
+            "displays" in c.args or "uiautomator" in c.args
+            for c in phone.adb.call_args_list
+        )
 
 
 @pytest.mark.parametrize("code,out", [(0, b""), (1, b"activity\n"), (0, b"unknown\n")])
@@ -912,7 +951,7 @@ def test_new_window_or_unconfirmed_helper_receives_no_release(
     elif failure == "broken-pipe":
         proc.stdin.write.side_effect = BrokenPipeError()
     elif failure == "expired":
-        monkeypatch.setattr(phone.time, "monotonic", Mock(side_effect=[0, 1, 18]))
+        monkeypatch.setattr(phone.time, "monotonic", Mock(side_effect=[0, 1, 2, 18]))
 
     def ready(size):
         if failure == "switch":
