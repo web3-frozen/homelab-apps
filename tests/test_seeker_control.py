@@ -399,6 +399,58 @@ def test_taskbar_default_frame_and_empty_region_are_still_reserved(device):
     assert not inputs(phone)
 
 
+@pytest.mark.parametrize("change", ["lock", "switch", "overlay", "uid"])
+def test_taskbar_owner_lookup_cannot_authorize_a_stale_gesture(device, change):
+    phone, replies = device
+    windows = ("dumpsys", "window", "windows")
+    replies[windows] = taskbar() + window(1)
+    expected = phone.require_operator_screen()
+    run = phone.adb.side_effect
+
+    def transition(*args, **kwargs):
+        answer = run(*args, **kwargs)
+        if args[1:5] == ("cmd", "package", "list", "packages"):
+            if change == "lock":
+                replies["dumpsys", "window", "policy"] = POLICY.replace(
+                    b"false", b"true"
+                )
+            elif change == "switch":
+                replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+                    b"beef", b"abcd"
+                )
+            elif change == "overlay":
+                replies[windows] = window(package="other.app") + window(1)
+            else:
+                replies[windows] = taskbar().replace(b"10378", b"14444") + window(1)
+        return answer
+
+    phone.adb.side_effect = transition
+    with pytest.raises(phone.Refused):
+        phone.gesture("tap", [200, 150], expected=expected)
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize("target", ["foreign.app/.Main", APP + "/.LoginActivity"])
+@pytest.mark.parametrize("request_name", ["ui", "yuu", "back"])
+def test_diagnostics_never_describe_layers_on_other_apps_or_sign_in(
+    device, target, request_name
+):
+    phone, replies = device
+    replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+        (APP + "/.Main").encode(), target.encode()
+    )
+    replies["dumpsys", "window", "windows"] = window(
+        package="other.app", kind="INPUT_METHOD"
+    ) + window(1, target.split("/")[0], target)
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch([request_name])
+    assert str(refused.value) in {phone.OFF_SCREEN, "Sign-in window. Use private mode."}
+    assert not any(
+        "uiautomator" in c.args or "start" in c.args for c in phone.adb.call_args_list
+    )
+    assert not inputs(phone)
+
+
 @pytest.mark.parametrize("behind", [True, False])
 def test_unknown_layers_are_never_reported_by_name_or_opened(device, behind):
     phone, replies = device

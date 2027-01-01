@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # read-only ConfigMap, -I -S
 import yuu_apk
@@ -158,9 +158,7 @@ def physical_home(window: str) -> bool:
     return home_component() == component_name(window)
 
 
-def check_taskbar(
-    package: bytes, uid: bytes, body: bytes, frame: tuple[int, int, int, int]
-) -> None:
+def check_taskbar(body: bytes, frame: tuple[int, int, int, int]) -> None:
     """Android 16's system launcher can own the phone navigation bar."""
     left, top, right, bottom = frame
     if (left, right, bottom) != (0, *SEEKER_SIZE) or not 2450 <= top < bottom:
@@ -195,6 +193,8 @@ def check_taskbar(
             if not (left <= x1 < x2 <= right and top <= y1 < y2 <= bottom):
                 raise Refused("window_taskbar_region")
 
+
+def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
     # A matching title is insufficient. Verify both the actual Home package
     # and its user-0 system package UID before excluding the strip.
     launcher, _ = home_component()
@@ -282,7 +282,9 @@ def blocked_layer(
     return Refused(f"window_layer_{position}_{owner}_{kind}_{area}_{contact}")
 
 
-def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
+def visible_surface(
+    focus: bytes, touch: tuple[int, ...], verified: tuple[bytes, bytes] | None = None
+) -> tuple[bytes, bytes] | None:
     """Check WindowManager's visible surfaces, not just the focused activity."""
     dump = adb("shell", "dumpsys", "window", "windows", timeout=3)
     if len(dump) > 4_000_000:
@@ -291,6 +293,7 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
     if not sections or len(sections) > 300:
         raise Refused("window_list")
     found = False
+    taskbar_seen = False
     top_edge, bottom_edge = 0, SEEKER_SIZE[1]
     for index, section in enumerate(sections):
         header, _, body = section.partition(b"\n")
@@ -337,7 +340,12 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
             # visible behind the launcher but cannot receive a gesture.
             continue
         elif re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 Taskbar\}", name):
-            check_taskbar(package, uid, body, (left, top, right, bottom))
+            check_taskbar(body, (left, top, right, bottom))
+            if verified is None:
+                return package, uid
+            if taskbar_seen or verified != (package, uid):
+                raise Refused("window_taskbar_owner")
+            taskbar_seen = True
             bottom_edge = min(bottom_edge, top)
             continue
         elif package in (b"com.android.systemui", b"android") and int(uid) < 100000:
@@ -363,10 +371,13 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
             raise blocked_layer(body, found, package, top, bottom)
         top_edge = max(top_edge, top)
         bottom_edge = min(bottom_edge, bottom)
+    if verified is not None and not taskbar_seen:
+        raise Refused("window_taskbar_owner")
     if not found:
         raise Refused("window_identity")
     if any(not top_edge <= y < bottom_edge for y in touch[1:4:2]):
         raise Refused("window_system_bar")
+    return None
 
 
 # Retain the native window token only in memory to catch activity replacement
@@ -374,7 +385,7 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
 Surface = tuple[str, bytes]
 
 
-def unlocked_window(touch: tuple[int, ...] = ()) -> Surface:
+def unlocked_focus() -> Surface:
     """Never use key events to unlock, change settings or guess at ambiguous focus."""
     verify_seeker()
     policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
@@ -393,39 +404,64 @@ def unlocked_window(touch: tuple[int, ...] = ()) -> Surface:
         or re.findall(rb"\bcur=([0-9]+x[0-9]+)\b", displays) != [b"1200x2670"]
     ):
         raise Refused(LOCKED)
-    visible_surface(focus[0].strip(), touch)
     return focused_component(displays), focus[0].strip()
+
+
+def unlocked_window(
+    touch: tuple[int, ...] = (),
+    *,
+    purpose: Literal["gesture", "agent", "operator", "launch"] = "gesture",
+) -> Surface:
+    surface = unlocked_focus()
+    window, identity = surface
+    package = window.partition("/")[0]
+    sign_in = bool(
+        re.search(
+            r"auth|credential|signin|login|password|account|otp", window, re.IGNORECASE
+        )
+    )
+    if purpose == "agent" and sign_in and package == YUU:
+        raise Refused("Sign-in window. Use private mode.")
+    if package != YUU:
+        if purpose not in ("operator", "launch"):
+            raise Refused(OFF_SCREEN)
+        permitted = package == STORE or (
+            purpose == "launch" and package == "com.android.settings"
+        )
+        if not permitted and (not physical_home(window) or unlocked_focus() != surface):
+            raise Refused(OFF_SCREEN)
+    try:
+        candidate = visible_surface(identity, touch)
+        if candidate is not None:
+            # Package manager lookups can take seconds. Never use the earlier
+            # stack for input, a UI read or capture after verifying ownership.
+            verify_taskbar_owner(*candidate)
+            if unlocked_focus() != surface:
+                raise Refused(OFF_SCREEN)
+            visible_surface(identity, touch, candidate)
+    except Refused as exc:
+        # Even fixed layer categories are private on other apps and sign-in
+        # activities. A focus transition also invalidates the diagnostic.
+        if str(exc).startswith("window_") and (
+            package != YUU or sign_in or unlocked_focus() != surface
+        ):
+            raise Refused(OFF_SCREEN) from None
+        raise
+    return surface
 
 
 def require_operator_screen() -> Surface:
     """Permit private viewing of the approved phone surfaces only."""
-    window, identity = unlocked_window()
-    package = window.partition("/")[0]
-    if package not in {YUU, STORE} and not physical_home(window):
-        raise Refused(OFF_SCREEN)
-    return window, identity
+    return unlocked_window(purpose="operator")
 
 
 def require_phone_launch() -> None:
-    # Debugging approval often leaves the handset in Developer options.
-    # A fixed app launch is the only allowed operation there.
-    window, _ = unlocked_window()
-    package = window.partition("/")[0]
-    if package not in {YUU, STORE, "com.android.settings"} and not physical_home(
-        window
-    ):
-        raise Refused(OFF_SCREEN)
+    # A fixed app launch is the only allowed operation in Developer options.
+    unlocked_window(purpose="launch")
 
 
 def require_yuu_window(touch: tuple[int, ...] = ()) -> Surface:
-    window, identity = unlocked_window(touch)
-    if not window.startswith(YUU + "/"):
-        raise Refused(OFF_SCREEN)
-    if re.search(
-        r"auth|credential|signin|login|password|account|otp", window, re.IGNORECASE
-    ):
-        raise Refused("Sign-in window. Use private mode.")
-    return window, identity
+    return unlocked_window(touch, purpose="agent")
 
 
 def installed(package: str) -> bool:
