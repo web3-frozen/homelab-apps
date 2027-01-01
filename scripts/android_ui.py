@@ -35,6 +35,7 @@ GAME_STATES = frozenset(
 GAME_SIZES = frozenset(((600, 1335), (1335, 600)))
 CAPTURE_CHECKS = frozenset(
     {
+        "task_isolation",
         "input_permission",
         "input_register",
         "input_timeout",
@@ -59,6 +60,8 @@ CAPTURE_CHECKS = frozenset(
         "snapshot_request",
         "snapshot_policy",
         "snapshot_identity",
+        "snapshot_format",
+        "snapshot_alpha",
         "snapshot_bitmap",
         "snapshot_encode",
     }

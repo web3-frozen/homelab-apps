@@ -15,7 +15,8 @@ public final class UiAutomation {
     public static List<AccessibilityWindowInfo> windows;
     public static AccessibilityNodeInfo root;
     public static boolean connected, rejectFlags, cache;
-    public static boolean timeout;
+    public static boolean timeout, busy;
+    public static Runnable onIdle;
     public static int queries, rootReads, clears;
     public static Runnable onQuery;
     private final IUiAutomationConnection connection;
@@ -30,6 +31,8 @@ public final class UiAutomation {
         root = new AccessibilityNodeInfo();
         rejectFlags = false;
         timeout = false;
+        busy = false;
+        onIdle = () -> {};
         cache = true;
         queries = rootReads = clears = 0;
         onQuery = () -> {};
@@ -51,6 +54,11 @@ public final class UiAutomation {
         listener = null;
     }
     public boolean clearCache() { assert connected; clears++; return cache; }
+    public void waitForIdle(long idle, long deadline) throws java.util.concurrent.TimeoutException {
+        assert connected && listener == null && idle == 100 && deadline == 450;
+        onIdle.run();
+        if (busy) throw new java.util.concurrent.TimeoutException();
+    }
     public void setOnAccessibilityEventListener(OnAccessibilityEventListener l) { listener = l; }
     public AccessibilityServiceInfo getServiceInfo() { assert connected; return service; }
     public List<AccessibilityWindowInfo> getWindows() {

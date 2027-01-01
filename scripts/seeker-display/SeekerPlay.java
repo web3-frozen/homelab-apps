@@ -32,6 +32,7 @@ import android.os.SystemClock;
 import android.view.IWindowManager;
 import android.view.InputWindowHandle;
 import android.view.MotionEvent;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -46,6 +47,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 public final class SeekerPlay extends WindowInfosListener
@@ -152,6 +154,8 @@ public final class SeekerPlay extends WindowInfosListener
             for (InputWindowHandle h : handles) {
                 if (h.displayId != 0 || (h.inputConfig & InputConfig.NOT_VISIBLE) != 0) continue;
                 if (h.transform == null || h.touchableRegion == null || h.frame == null) return;
+                if (h.ownerUid == uid && (h.layoutParamsFlags & (WindowManager.LayoutParams.FLAG_SECURE
+                        | WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)) != 0) return;
                 if (h.ownerUid == uid && h.token != null && !h.frame.isEmpty()
                         && (h.inputConfig & (InputConfig.NOT_FOCUSABLE | InputConfig.NOT_TOUCHABLE)) == 0) {
                     if (found) {
@@ -245,10 +249,18 @@ public final class SeekerPlay extends WindowInfosListener
     private boolean focused() throws Exception {
         if (!ready()) return false;
         TaskInfo top = tasks.getFocusedRootTaskInfo();
-        return top != null && top.isRunning && top.isVisible && top.userId == 0
-                && top.displayId == 0 && top.taskId == task && top.getWindowingMode() == 1
-                && matches(top.topActivity) && top.baseActivity != null
-                && app.equals(top.baseActivity.getPackageName()) && ready();
+        if (top == null || !top.isRunning || !top.isVisible || top.userId != 0
+                || top.displayId != 0 || top.taskId != task || top.getWindowingMode() != 1
+                || !matches(top.topActivity) || top.baseActivity == null
+                || !app.equals(top.baseActivity.getPackageName())) return false;
+        // A task snapshot is isolated from other tasks, but can include other
+        // activities in this task. Require a single opaque activity throughout
+        // capture and input, including before DOWN and before UP.
+        if ((action == SCREEN || action == TAP || action == SWIPE)
+                && (!top.isFocused || !top.isVisibleRequested || top.numActivities != 1
+                    || !matches(top.baseActivity) || top.isTopActivityTransparent
+                    || top.isActivityStackTransparent)) return refuse("task_isolation");
+        return ready();
     }
 
     private boolean installedGame() throws Exception {
@@ -409,6 +421,23 @@ public final class SeekerPlay extends WindowInfosListener
         return digest.digest();
     }
 
+    // Android 16 marks an RGBA task snapshot as potentially translucent even
+    // for a filling activity if its main window format isn't the OPAQUE
+    // sentinel. Check the actual unscaled pixels on the device. Never flatten
+    // transparency onto a background or accept a lost alpha channel.
+    private boolean opaque(Bitmap copy, int w, int h, boolean rgba) {
+        if (copy.getConfig() != Bitmap.Config.ARGB_8888 || copy.getWidth() != w
+                || copy.getHeight() != h || (rgba && !copy.hasAlpha())) return false;
+        int[] row = new int[w];
+        for (int line = 0; line < h; line++) {
+            copy.getPixels(row, 0, w, 0, line, w, 1);
+            for (int color : row) {
+                if ((color >>> 24) != 255) return refuse("snapshot_alpha");
+            }
+        }
+        return true;
+    }
+
     private void screen(byte[] controls) throws Exception {
         // Fresh, task-only capture. Do not update the recents cache or touch disk.
         long until = SystemClock.elapsedRealtime() + 30000;
@@ -420,16 +449,30 @@ public final class SeekerPlay extends WindowInfosListener
             Point size = image.getTaskSize();
             captureCheck = "snapshot_policy";
             if (buffer == null || !image.isRealSnapshot() || image.hasImeSurface()
-                    || image.isTranslucent()) return;
+                    || (buffer.getUsage() & HardwareBuffer.USAGE_PROTECTED_CONTENT) != 0) return;
             captureCheck = "snapshot_identity";
             if (!matches(image.getTopActivityComponent())
                     || image.getRotation() != rotation || size == null || size.x != width
                     || size.y != height || !focused()) return;
+            captureCheck = "snapshot_format";
+            int w = buffer.getWidth(), h = buffer.getHeight(), format = buffer.getFormat();
+            boolean rgba = format == HardwareBuffer.RGBA_8888;
+            if (w < 2 || h < 2 || w > width || h > height
+                    || Math.abs(w * height - h * width) > Math.max(width, height)
+                    || (!rgba && (image.isTranslucent() || (format != HardwareBuffer.RGBX_8888
+                        && format != HardwareBuffer.RGB_565)))) return;
             captureCheck = "snapshot_bitmap";
             Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, image.getColorSpace());
             if (hardware == null) return;
+            captureCheck = "snapshot_format";
+            if (rgba && !hardware.hasAlpha()) return;
+            captureCheck = "snapshot_bitmap";
             Bitmap copy = hardware.copy(Bitmap.Config.ARGB_8888, false);
             if (copy == null) return;
+            captureCheck = "snapshot_format";
+            if (!opaque(copy, w, h, rgba)) return;
+            captureCheck = "window_changed";
+            if (!unchanged() || !focused()) return;
             captureCheck = "snapshot_encode";
             Bitmap preview = Bitmap.createScaledBitmap(copy, width / 2, height / 2, true);
             if (!preview.compress(Bitmap.CompressFormat.PNG, 100, png) || png.size() > 3500000) return;
@@ -517,8 +560,17 @@ public final class SeekerPlay extends WindowInfosListener
                     captureCheck = "observer_flags";
                     AccessibilityServiceInfo info = ui.getServiceInfo();
                     if (info == null || (info.flags & AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0
-                            || (info.eventTypes & GameObserver.CHANGES) != GameObserver.CHANGES
-                            || !awaitInitialWindow()) return;
+                            || (info.eventTypes & GameObserver.CHANGES) != GameObserver.CHANGES) return;
+                    // Allow Android to publish registration events before
+                    // binding a window or reading controls. Never wait out
+                    // changes to a bound window or retry a touch.
+                    captureCheck = "observer_changed";
+                    try {
+                        ui.waitForIdle(100, 450);
+                    } catch (TimeoutException busy) {
+                        return;
+                    }
+                    if (!awaitInitialWindow()) return;
                     ui.setOnAccessibilityEventListener(this);
                     if (action == SCREEN) {
                         byte[] controls = currentControls();

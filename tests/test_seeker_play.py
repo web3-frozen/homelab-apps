@@ -272,6 +272,7 @@ def test_diagnostics_only_run_status_and_discard_previous_frame(device):
         (b"mObscured=false", b"mObscured=true", "app_obscured"),
         (b"mHaveFrame=true", b"mHaveFrame=false", "app_visibility"),
         (b"FULLSCREEN", b"SECURE", "sensitive"),
+        (b"FULLSCREEN", b"SHOW_WALLPAPER", "sensitive"),
         (b"FULLSCREEN", b"NOT_TOUCHABLE", "app_input"),
         (b"FULLSCREEN", b"SHOW_WHEN_LOCKED", "app_lock_flag"),
         (b"taskId=41", b"taskId=45", "activity_task"),

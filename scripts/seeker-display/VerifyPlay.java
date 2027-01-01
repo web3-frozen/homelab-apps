@@ -133,7 +133,8 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             ServiceManager.services.put(service, this);
         }
         ActivityTaskManager.service = this;
-        top.isRunning = top.isVisible = true;
+        top.isRunning = top.isVisible = top.isFocused = top.isVisibleRequested = true;
+        top.numActivities = 1;
         top.taskId = 41;
         top.mode = 1;
         top.topActivity = top.baseActivity = image.activity = MAIN;
@@ -147,6 +148,8 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         rotation = image.rotation = landscape ? 1 : 0;
         image.size.x = landscape ? 2670 : 1200;
         image.size.y = landscape ? 1200 : 2670;
+        image.buffer.width = image.size.x;
+        image.buffer.height = image.size.y;
         WindowInfosListener.screen.mLogicalSize.width = WindowInfosListener.foreground.frame.right = image.size.x;
         WindowInfosListener.screen.mLogicalSize.height = WindowInfosListener.foreground.frame.bottom = image.size.y;
     }
@@ -304,8 +307,111 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         }
     }
 
+    private static void testObserverIdle() throws Exception {
+        for (int action = 1; action <= 4; action++) {
+            VerifyPlay busy = new VerifyPlay(false);
+            UiAutomation.busy = true;
+            busy.check(action, action == 1 ? "0!observer_changed" : "0");
+            assert UiAutomation.queries == 0 && UiAutomation.rootReads == 0;
+            busy.noEffects();
+
+            VerifyPlay switched = new VerifyPlay(false);
+            UiAutomation.onIdle = () -> switched.locked = true;
+            switched.check(action, action == 1 ? "0!window_changed" : "0");
+            assert UiAutomation.queries == 0 && UiAutomation.rootReads == 0;
+            switched.noEffects();
+        }
+        VerifyPlay slow = new VerifyPlay(false);
+        slow.frameMs = 100;
+        UiAutomation.onIdle = () -> SystemClock.sleep(100);
+        slow.check(2, "0");
+        slow.noEffects();
+    }
+
+    private static void testTaskIsolation() throws Exception {
+        for (int cause = 0; cause < 7; cause++) {
+            VerifyPlay play = new VerifyPlay(false);
+            switch (cause) {
+                case 0 -> play.top.numActivities = 2;
+                case 1 -> play.top.isTopActivityTransparent = true;
+                case 2 -> play.top.isActivityStackTransparent = true;
+                case 3 -> play.top.isFocused = false;
+                case 4 -> play.top.isVisibleRequested = false;
+                case 5 -> play.top.baseActivity = new ComponentName(APP, "OtherActivity");
+                case 6 -> play.top.numActivities = 0;
+            }
+            play.check(0, "0K"); // identity only
+            play.check(1, "!task_isolation");
+            play.check(2, "");
+            play.check(3, "");
+            play.noEffects();
+        }
+        for (int flag : new int[]{0x2000, 0x100000}) {
+            VerifyPlay play = new VerifyPlay(false);
+            WindowInfosListener.foreground.layoutParamsFlags = flag;
+            play.check(1, "!input_geometry");
+            play.check(2, "");
+            play.noEffects();
+        }
+        VerifyPlay stack = new VerifyPlay(false);
+        stack.onScreen = () -> stack.top.numActivities++;
+        stack.check(1, "0!task_isolation");
+        assert stack.image.buffer.closed && stack.image.buffer.scaled == 0;
+        VerifyPlay changed = new VerifyPlay(false);
+        changed.check(1, "0PNG");
+        changed.onDown = () -> changed.top.isTopActivityTransparent = true;
+        changed.check(3, "0");
+        assert changed.events.size() == 2 && changed.events.get(1).action == MotionEvent.ACTION_CANCEL;
+    }
+
+    private static void testSnapshotOpacity() throws Exception {
+        for (boolean landscape : new boolean[]{false, true}) {
+            VerifyPlay solid = new VerifyPlay(landscape);
+            solid.image.translucent = true;
+            solid.image.buffer.width /= 2;
+            solid.image.buffer.height /= 2;
+            solid.check(1, landscape ? "1PNG" : "0PNG");
+            assert solid.image.buffer.closed && solid.image.buffer.scaled == 1;
+            for (boolean flagged : new boolean[]{true, false}) {
+                int size = 1200 * 2670;
+                for (int index : new int[]{0, size / 2 + 11, size - 1}) {
+                    VerifyPlay hole = new VerifyPlay(landscape);
+                    hole.image.translucent = flagged;
+                    hole.image.buffer.transparentPixel = index;
+                    hole.image.buffer.alpha = index == 0 ? 0 : 254;
+                    hole.check(1, landscape ? "1!snapshot_alpha" : "0!snapshot_alpha");
+                    assert hole.image.buffer.closed && hole.image.buffer.scaled == 0;
+                }
+            }
+        }
+        for (int format : new int[]{HardwareBuffer.RGB_565, HardwareBuffer.RGBX_8888}) {
+            VerifyPlay rgb = new VerifyPlay(false);
+            rgb.image.buffer.format = format;
+            rgb.check(1, "0PNG");
+        }
+        for (int cause = 0; cause < 7; cause++) {
+            VerifyPlay invalid = new VerifyPlay(false);
+            invalid.image.translucent = true;
+            HardwareBuffer b = invalid.image.buffer;
+            switch (cause) {
+                case 0 -> b.lostAlpha = true;
+                case 1 -> b.droppedOnCopy = true;
+                case 2 -> b.format = HardwareBuffer.RGB_565;
+                case 3 -> b.width = 0;
+                case 4 -> b.height = Integer.MAX_VALUE;
+                case 5 -> b.width /= 2;
+                case 6 -> b.format = 99;
+            }
+            invalid.check(1, "0!snapshot_format");
+            assert b.closed && b.scaled == 0 && b.rows == 0;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testInitialWindows();
+        testObserverIdle();
+        testTaskIsolation();
+        testSnapshotOpacity();
         VerifyPlay device = new VerifyPlay(false);
         device.check(0, "0K");
         device.safe = true;
@@ -423,7 +529,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 case 4 -> play.onScreen = () -> play.keyguard = true;
                 case 5 -> play.image.buffer = null;
                 case 6 -> play.image.ime = true;
-                case 7 -> play.image.translucent = true;
+                case 7 -> play.image.buffer.usage = HardwareBuffer.USAGE_PROTECTED_CONTENT;
             }
             play.check(1, switch (cause) {
                 case 0, 5, 6, 7 -> "0!snapshot_policy";
