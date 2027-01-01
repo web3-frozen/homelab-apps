@@ -1033,10 +1033,12 @@ GAME_COMMAND = HELPER_COMMAND.replace("@digest@", GAME_DIGEST).replace(
 def recent_game() -> dict[str, str]:
     """Only one recent Play game. No package argument or access to app content."""
     error = "Game check unavailable."
+    # During startup TrustManager assumes a missing lock-state record is locked.
     if (
         not PHYSICAL
         or adb("shell", "getprop", "ro.build.version.release", timeout=2).strip()
         != b"16"
+        or adb("shell", "getprop", "sys.boot_completed", timeout=2).strip() != b"1"
     ):
         raise Refused(error)
     try:

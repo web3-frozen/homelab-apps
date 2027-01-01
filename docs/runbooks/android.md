@@ -163,7 +163,8 @@ with `health`. A firmware update or device policy can reject this request.
 After the owner has downloaded a game and left yuu Play in front, run
 `cli-anything-android --json yuu recent-game` on the dedicated Seeker.
 Use it only when asked to identify the installed game. The controller checks
-the authenticated session and refuses private mode. A separate, digest-pinned
+the authenticated session and refuses private mode. It requires a completed
+Android 16 boot before consulting the trust service. A separate, digest-pinned
 [helper](../../scripts/seeker-display/SeekerGame.java) checks the physical
 user's Android authentication state and focused Playtime task before and
 after a metadata query. The display can be off or have a swipe cover if

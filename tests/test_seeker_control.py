@@ -1399,6 +1399,18 @@ def test_recent_game_never_queries_the_emulator(device, monkeypatch):
     run.assert_not_called()
 
 
+@pytest.mark.parametrize("boot", [b"", b"0\n", b"1\n0\n", b"true\n"])
+def test_recent_game_requires_completed_boot_before_checking_trust(
+    device, monkeypatch, boot
+):
+    phone, replies, run = game_probe(device, monkeypatch, b"device_locked\n")
+    replies["getprop", "sys.boot_completed"] = boot
+    with pytest.raises(phone.Refused, match="Game check unavailable"):
+        phone.dispatch(["recent-game"])
+    run.assert_not_called()
+    assert all(c.args[1] in ("getprop", "wm") for c in phone.adb.call_args_list)
+
+
 @pytest.mark.parametrize(
     "reply,expected",
     [
