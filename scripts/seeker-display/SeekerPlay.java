@@ -100,7 +100,9 @@ public final class SeekerPlay extends WindowInfosListener
 
     // Record a change only when it actually blocks a check. Events during
     // teardown cannot replace an earlier refusal, especially a policy stop.
-    private boolean unchanged() {
+    // Use the report monitor so a decision cannot race an input transform
+    // or touch region that is still being compared with the baseline.
+    private synchronized boolean unchanged() {
         return !windowsChanged || refuse(observerChanged ? "observer_changed" : "input_changed");
     }
 
@@ -497,7 +499,7 @@ public final class SeekerPlay extends WindowInfosListener
         TaskSnapshot image = tasks.takeTaskSnapshot(task, false);
         if (image == null) {
             captureCheck = "window_changed";
-            if (focused() && drainCallbacks(0) && focused() && unchanged()) {
+            if (focused() && observedFocus()) {
                 captureCheck = "snapshot_request";
             }
             return;

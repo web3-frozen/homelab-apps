@@ -33,6 +33,9 @@ import java.io.*;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputManager,
         IPowerManager, ITrustManager, IPackageManager, IWindowManager, IAccessibilityManager {
@@ -52,6 +55,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private int failKind = -1;
     private int syncs, coverAt, checksUntilFocusLoss;
     private int checksUntilQueuedChange;
+    private Runnable queuedChange = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
     private long holdMs = 30000;
     private long frameMs = 30000, registrationDelay;
     private static byte[] controlSignature = new byte[32];
@@ -87,7 +91,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert interactive && !locked && !keyguard && !safe && ActivityManager.user == 0;
         if (checksUntilFocusLoss > 0 && --checksUntilFocusLoss == 0) return null;
         if (checksUntilQueuedChange > 0 && --checksUntilQueuedChange == 0) {
-            Handler.pending = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+            Handler.pending = queuedChange;
         }
         return top;
     }
@@ -473,6 +477,67 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         lockOnDrain.onScreen = () -> Handler.pending = () -> lockOnDrain.locked = true;
         lockOnDrain.check(1, "0!window_changed");
         assert lockOnDrain.captures == 1 && lockOnDrain.locked;
+        VerifyPlay changedEmpty = new VerifyPlay(false);
+        changedEmpty.nullSnapshot = true;
+        changedEmpty.onScreen = () -> changedEmpty.checksUntilQueuedChange = 2;
+        changedEmpty.check(1, "0!observer_changed");
+        assert changedEmpty.captures == 1 && Handler.pending == null;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(3, TimeUnit.SECONDS)) throw new AssertionError("Missing callback");
+        } catch (InterruptedException interrupted) {
+            throw new AssertionError(interrupted);
+        }
+    }
+
+    private static void testInFlightReport() throws Exception {
+        for (int action : new int[]{1, 2, 3}) {
+            VerifyPlay play = new VerifyPlay(false);
+            CountDownLatch processing = new CountDownLatch(1), resume = new CountDownLatch(1);
+            // Hold a changed input report inside the transform read while
+            // the accessibility queue finishes processing its own marker.
+            Thread report = new Thread(WindowInfosListener::report);
+            play.queuedChange = () -> {
+                WindowInfosListener.foreground.transform = new android.graphics.Matrix() {
+                    public void getValues(float[] values) {
+                        processing.countDown();
+                        await(resume);
+                        super.getValues(values);
+                        values[2]++;
+                    }
+                };
+                report.start();
+                await(processing);
+            };
+            if (action == 1) {
+                UiAutomation.onRoot = () -> {
+                    if (UiAutomation.rootReads == 2) play.checksUntilQueuedChange = 3;
+                };
+            } else {
+                UiAutomation.onQuery = () -> {
+                    if (UiAutomation.queries == 3) play.checksUntilQueuedChange = 2;
+                };
+            }
+            FutureTask<Void> result = new FutureTask<>(() -> {
+                play.check(action, action == 1 ? "0!input_changed" : "0");
+                return null;
+            });
+            Thread request = new Thread(result);
+            request.start();
+            try {
+                await(processing);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                while (!result.isDone() && request.getState() != Thread.State.BLOCKED
+                        && System.nanoTime() < deadline) Thread.sleep(1);
+            } finally {
+                resume.countDown();
+            }
+            result.get(3, TimeUnit.SECONDS);
+            report.join(3000);
+            assert !report.isAlive() && play.events.isEmpty();
+        }
     }
 
     private static void testTaskIsolation() throws Exception {
@@ -570,6 +635,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     public static void main(String[] args) throws Exception {
         testInitialWindows();
         testObserverIdle();
+        testInFlightReport();
         testQueuedChanges();
         testTaskIsolation();
         testSnapshotOpacity();
