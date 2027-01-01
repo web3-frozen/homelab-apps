@@ -196,9 +196,13 @@ def check_taskbar(
         raise Refused("window_taskbar_bounds")
     if len(flags) != 1 or not re.search(rb"\bNOT_FOCUSABLE\b", flags[0]):
         raise Refused("window_taskbar_flags")
+    check_bar_region(body, frame)
 
+
+def check_bar_region(body: bytes, frame: tuple[int, int, int, int]) -> None:
     # WindowState.dump emits a region only for custom or pending insets.
-    # A custom touch region must be contained in the excluded bottom strip.
+    # A custom touch region must be contained in the excluded bar strip.
+    left, top, right, bottom = frame
     insets = re.findall(rb"(?m)^[ \t]*mTouchableInsets=([^\r\n]+)", body)
     regions = re.findall(rb"(?m)^[ \t]*touchable region=([^\r\n]+)", body)
     if insets or regions:
@@ -227,6 +231,13 @@ def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
         raise Refused("window_other_overlay") from None
     if package != launcher.encode() or int(uid) >= 100000:
         raise Refused("window_other_overlay")
+    verify_system_uid(launcher, uid)
+
+
+def verify_system_uid(system_package: str, uid: bytes) -> None:
+    # Only the resolved home component or an internal system package literal.
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9._]*", system_package):
+        raise Refused("window_other_overlay")
     packages = adb(
         "shell",
         "cmd",
@@ -237,10 +248,13 @@ def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
         "0",
         "-s",
         "-U",
-        launcher,
+        system_package,
         timeout=3,
     )
-    if b"package:" + package + b" uid:" + uid not in packages.splitlines():
+    if (
+        b"package:" + system_package.encode() + b" uid:" + uid
+        not in packages.splitlines()
+    ):
         raise Refused("window_other_overlay")
 
 

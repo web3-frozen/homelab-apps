@@ -47,6 +47,14 @@ class Blocked(Exception):
         self.check = check
 
 
+class InsetBar(NamedTuple):
+    name: bytes
+    package: bytes
+    uid: bytes
+    kind: bytes
+    frame: tuple[int, int, int, int]
+
+
 class Window(NamedTuple):
     app: str
     activity: str
@@ -57,6 +65,7 @@ class Window(NamedTuple):
     width: int
     height: int
     bounds: tuple[int, int, int, int]
+    hidden_bars: tuple[InsetBar, ...]
 
 
 class Frame(NamedTuple):
@@ -150,6 +159,78 @@ def main_window(body: bytes, app: str, activity: str) -> tuple[int, bytes]:
     return int(task), owner[1]
 
 
+def check_hidden_bar(
+    name: bytes,
+    body: bytes,
+    package: bytes,
+    uid: bytes,
+    frame: tuple[int, int, int, int],
+    size: tuple[int, int],
+) -> InsetBar:
+    # Android 16 WindowState.isVisible checks the app's requested insets
+    # visibility. isOnScreen can stay true for the same system bar. Only a
+    # proven system edge can take this path, and it remains fully reserved.
+    title = re.fullmatch(
+        rb"Window\{[a-fA-F0-9]+ u0 (StatusBar|NavigationBar0|Taskbar)\}", name
+    )
+    if not title:
+        raise Blocked("obstructed", "transition_above")
+    require(
+        not re.search(
+            rb"(?m)^[ \t]*(?:mParentWindow|mActivityRecord|mAnimatingExit|mIsSurfacePositionPaused)=",
+            body,
+        )
+        and not re.search(rb"\btaskId=", body),
+        check="bar_parent",
+    )
+    require(
+        re.findall(rb"(?m)^[ \t]*mViewVisibility=([^\r\n]+)", body)
+        == [b"0x0 mHaveFrame=true mObscured=false"],
+        check="bar_visibility",
+    )
+    params = body.partition(b"paramsForRotation:")[0]
+    kind = single(rb"^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params, "bar_layout")
+    flags = single(rb"^[ \t]*fl=([^\r\n]+)", params, "bar_layout")
+    require(re.search(rb"\bNOT_FOCUSABLE\b", flags) is not None, check="bar_flags")
+    bar = InsetBar(name, package, uid, kind, frame)
+    if title[1] == b"Taskbar":
+        # The ordinary Taskbar branch checks the current system launcher,
+        # type, bounds and touch region before accepting this window.
+        return bar
+    require(package == b"com.android.systemui" and int(uid) < 100000, check="bar_owner")
+    width, height = size
+    x1, y1, x2, y2 = frame
+    if title[1] == b"StatusBar":
+        require(
+            kind == b"STATUS_BAR" and (x1, y1, x2) == (0, 0, width) and 0 < y2 <= 180,
+            check="bar_layout",
+        )
+    else:
+        require(
+            kind == b"NAVIGATION_BAR"
+            and (
+                ((x1, x2, y2) == (0, width, height) and height - 220 <= y1 < height)
+                or (
+                    (y1, y2) == (0, height)
+                    and (
+                        (x1 == 0 and 0 < x2 <= 220)
+                        or (x2 == width and width - 220 <= x1 < width)
+                    )
+                )
+            ),
+            check="bar_layout",
+        )
+    try:
+        device.check_bar_region(body, frame)
+    except device.Refused:
+        raise Blocked("obstructed", "bar_region") from None
+    try:
+        device.verify_system_uid("com.android.systemui", uid)
+    except device.Refused:
+        raise Blocked("obstructed", "bar_owner") from None
+    return bar
+
+
 def window() -> Window:
     identity, width, height = foreground()
     focus = re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 ([\w.]+/[\w.$]+)\}", identity)
@@ -172,6 +253,7 @@ def window() -> Window:
     left, top, right, bottom = 24, 24, width - 24, height - 24
     main = None
     taskbar = False
+    hidden_bars: list[InsetBar] = []
     for index, section in enumerate(sections):
         header, _, body = section.partition(b"\n")
         prefix = str(index).encode() + b" "
@@ -184,7 +266,15 @@ def window() -> Window:
         visible = single(rb"^[ \t]*isVisible=([^\r\n]+)", body, "window_visibility")
         if on_screen == visible == b"false" and name != identity:
             continue
-        require(on_screen == visible == b"true", check="window_transition")
+        hidden = on_screen == b"true" and visible == b"false" and name != identity
+        if hidden:
+            require(main is None, check="transition_below")
+        elif on_screen == b"false" and visible == b"true" and name != identity:
+            raise Blocked(
+                "obstructed", "detached_above" if main is None else "detached_below"
+            )
+        else:
+            require(on_screen == visible == b"true", check="window_transition")
         require(
             single(rb"^[ \t]*mHasSurface=(\w+)\b", body, "window_surface") == b"true",
             check="window_surface",
@@ -199,6 +289,15 @@ def window() -> Window:
         require(len(frames) == 1, check="window_frame")
         uid, package = owners[0]
         x1, y1, x2, y2 = map(int, frames[0])
+        if hidden:
+            bar_info = check_hidden_bar(
+                name, body, package, uid, (x1, y1, x2, y2), (width, height)
+            )
+            require(
+                all(other.kind != bar_info.kind for other in hidden_bars),
+                check="bar_layout",
+            )
+            hidden_bars.append(bar_info)
         if name == identity:
             require(
                 main is None
@@ -268,6 +367,7 @@ def window() -> Window:
         width,
         height,
         (left, top, right, bottom),
+        tuple(hidden_bars),
     )
 
 
@@ -502,6 +602,16 @@ CHECKS = frozenset(
         "window_header",
         "window_visibility",
         "window_transition",
+        "transition_above",
+        "transition_below",
+        "detached_above",
+        "detached_below",
+        "bar_parent",
+        "bar_visibility",
+        "bar_layout",
+        "bar_flags",
+        "bar_owner",
+        "bar_region",
         "window_surface",
         "window_display",
         "window_owner",
