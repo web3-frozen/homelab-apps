@@ -35,8 +35,9 @@ mcp = FastMCP(
         "After a reboot, check health and let high guest load settle before opening yuu. "
         "If yuu_anr_dialog=true, leave the dialog to the private operator. "
         "A 1200 by 2670 viewport is the dedicated Seeker. For that phone, use yuu "
-        "navigation elements or cli-anything-android. Never attempt to unlock it, "
-        "access another app, take a screenshot, install an APK or enter text. "
+        "navigation elements or cli-anything-android. CLI yuu resume can wake the display "
+        "and verify an unlocked page. Never attempt to unlock it, access another "
+        "app, take a screenshot, install an APK or enter text. "
         "Use the private operator session for login or OTP. "
         "Never enter or capture credentials. Check the app and UI before tapping."
     ),

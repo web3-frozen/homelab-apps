@@ -792,3 +792,125 @@ def test_mcp_tap_description_is_device_aware():
     description = bridge.tap.__doc__ or ""
     assert "720 by 1280" not in description
     assert "native portrait" in description
+
+
+@pytest.mark.parametrize("seconds", [-1, 0, 601])
+def test_keep_awake_rejects_unbounded_sessions(phone, capsys, seconds):
+    _, send = phone
+    assert (
+        run(capsys, "keep-awake", "--seconds", str(seconds), success=False)["error"]
+        == "usage"
+    )
+    send.assert_not_called()
+
+
+def test_keep_awake_only_preflights_seeker_status(phone, capsys):
+    state, send = phone
+    for status in [
+        STATUS,
+        {**SEEKER_STATUS, "yuu": False},
+        {**SEEKER_STATUS, "booted": False},
+        {"private": True},
+    ]:
+        state["status"] = status
+        run(capsys, "keep-awake", "--seconds", "1", success=False)
+    assert send.call_args_list == [call("status")] * 4
+
+
+def test_keep_awake_client_has_a_deadline_and_leaves_navigation_available(
+    phone, capsys, monkeypatch
+):
+    state, send = phone
+    state.update(status=SEEKER_STATUS, ui=SEEKER_HOME)
+    tick = [0.0]
+
+    def advance(delay):
+        tick[0] += delay
+        with Path(cli.__file__).open("rb") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    from android_ui import time
+
+    monkeypatch.setattr(time, "monotonic", lambda: tick[0])
+    monkeypatch.setattr(time, "sleep", advance)
+    assert run(capsys, "keep-awake", "--seconds", "21") == {"ok": True, "signals": 3}
+    assert send.call_args_list == [call("status")] + [call("keep-awake")] * 3
+    assert tick[0] == 21
+
+
+def test_keep_awake_exits_on_lost_response_without_replaying(phone, capsys):
+    state, send = phone
+    state.update(status=SEEKER_STATUS)
+    state["keep-awake"] = bridge.ToolError("private diagnostic detail")
+    result = run(capsys, "keep-awake", "--seconds", "600", success=False)
+    assert result == {"ok": False, "error": "check_before_retry", "effect": "unknown"}
+    assert send.call_args_list == [call("status"), call("keep-awake")]
+
+
+@pytest.mark.parametrize("screen", [SEEKER_HOME, SEEKER_TABS])
+@pytest.mark.parametrize("woke", [True, False])
+def test_resume_verifies_navigation_before_success(phone, capsys, screen, woke):
+    state, send = phone
+    state.update(status=SEEKER_STATUS, ui=screen)
+    state["resume-yuu"] = {"woke": woke, "state": "awake"}
+    assert run(capsys, "yuu", "resume") == {"ok": True, "app": YUU, "woke": woke}
+    assert send.call_args_list == [call("status"), call("resume-yuu"), call("ui")]
+
+
+@pytest.mark.parametrize("woke", [True, False])
+@pytest.mark.parametrize("reason", ["local_unlock_required", "check_display"])
+def test_resume_local_challenge_does_not_retry_or_read_ui(phone, capsys, woke, reason):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["resume-yuu"] = {"woke": woke, "state": reason}
+    assert run(capsys, "yuu", "resume", success=False) == {
+        "ok": False,
+        "error": reason,
+        **({"effect": "acknowledged"} if woke else {}),
+    }
+    assert send.call_args_list == [call("status"), call("resume-yuu")]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"woke": 1, "state": "awake"},
+        {"woke": True, "state": "unknown"},
+        {"woke": False, "state": "awake", "private": True},
+        {"ok": True},
+        None,
+        bridge.ToolError("private diagnostic detail"),
+    ],
+)
+def test_resume_ambiguous_reply_no_focus_or_replay(phone, capsys, reply):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["resume-yuu"] = reply
+    assert run(capsys, "yuu", "resume", success=False) == {
+        "ok": False,
+        "error": "check_before_retry",
+        "effect": "unknown",
+    }
+    assert send.call_args_list == [call("status"), call("resume-yuu")]
+
+
+@pytest.mark.parametrize(
+    "screen", [[node("unknown")], SEEKER_HOME + SEEKER_TABS, [node("登入")]]
+)
+def test_resume_unverified_page_cannot_be_reported_ready(phone, capsys, screen):
+    state, send = phone
+    state.update(status=SEEKER_STATUS, ui=screen)
+    state["resume-yuu"] = {"woke": True, "state": "awake"}
+    assert run(capsys, "yuu", "resume", success=False)["error"] in (
+        "need_yuu_home",
+        "private_screen",
+    )
+    assert send.call_args_list == [call("status"), call("resume-yuu"), call("ui")]
+
+
+@pytest.mark.parametrize("wrong", [STATUS, {"private": True}])
+def test_resume_never_targets_emulator_or_private_session(phone, capsys, wrong):
+    state, send = phone
+    state["status"] = wrong
+    run(capsys, "yuu", "resume", success=False)
+    assert all(c.args[0] in ("health", "status") for c in send.call_args_list)

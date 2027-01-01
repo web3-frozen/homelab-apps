@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import hashlib
 import http.client
 import json
 import os
 import re
+import select
 import socket
 import socketserver
 import ssl
@@ -17,6 +19,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Literal
 
@@ -93,6 +96,22 @@ def adb_prefix() -> list[str]:
     ]
 
 
+_display_deadline: ContextVar[float | None] = ContextVar(
+    "display_deadline", default=None
+)
+
+
+def display_timeout(limit: float) -> float:
+    """Share one time budget across the nested probes of a display signal."""
+    until = _display_deadline.get()
+    if until is None:
+        return limit
+    remaining = until - time.monotonic()
+    if remaining <= 0:
+        raise Refused("Display activity expired.")
+    return min(limit, remaining)
+
+
 def adb(*args: str, timeout: int | None = None) -> bytes:
     # Explicit host and serial. Never log the arguments, output or UI.
     if timeout is None:
@@ -103,7 +122,7 @@ def adb(*args: str, timeout: int | None = None) -> bytes:
         capture_output=True,
         stdin=subprocess.DEVNULL,
         check=False,
-        timeout=timeout,
+        timeout=display_timeout(timeout),
     )
     if result.returncode:
         raise Refused("Device operation failed. Check boot and ADB readiness.")
@@ -356,14 +375,21 @@ def visible_surface(
 Surface = tuple[str, bytes]
 
 
+def keyguard_showing() -> bool | None:
+    policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
+    flags = [
+        re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy)
+        for field in (b"showing", b"inputRestricted")
+    ]
+    if flags == [[b"false"], [b"false"]]:
+        return False
+    return True if flags == [[b"true"], [b"true"]] else None
+
+
 def unlocked_focus() -> Surface:
     """Never use key events to unlock, change settings or guess at ambiguous focus."""
     verify_seeker()
-    policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
-    if any(
-        re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy) != [b"false"]
-        for field in (b"showing", b"inputRestricted")
-    ):
+    if keyguard_showing() is not False:
         raise Refused(LOCKED)
     displays = adb("shell", "dumpsys", "window", "displays", timeout=3)
     focus = re.findall(rb"(?m)^[ \t]*mCurrentFocus=([^\r\n]+)", displays)
@@ -689,6 +715,9 @@ def hierarchy() -> ET.Element:
     if start < 0 or end < start or len(data) > 2_000_000 or b"<!" in data:
         raise Refused("Could not read the UI hierarchy.")
     root = ET.fromstring(data[start : end + len(b"</hierarchy>")])
+    # For the handset, reject a mixed tree before interpreting *any* field.
+    if PHYSICAL and any(n.get("package") != YUU for n in root.iter("node")):
+        raise Refused("window_mixed_ui")
     for node in root.iter("node"):
         if node.get("password") == "true":
             raise Refused("Password field visible. Use private mode.")
@@ -770,8 +799,6 @@ def navigation_controls(tree: ET.Element) -> list[dict[str, str]]:
         raise Refused(LOCKED)
     controls: list[dict[str, str]] = []
     for node in tree.iter("node"):
-        if node.get("package") != YUU:
-            raise Refused("window_mixed_ui")
         text, desc, rid = (
             node.get(field, "") for field in ("text", "content-desc", "resource-id")
         )
@@ -845,6 +872,110 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
     raise Refused("Verify the visible yuu Play control before tapping.")
 
 
+# The caller cannot supply a path, payload, Android command or time value.
+# The same digest is checked in the controller and on USB before starting ART.
+DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
+DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
+DISPLAY_COMMAND = r"""
+set -eu
+umask 077
+dir=$(mktemp -d /data/local/tmp/yuu-screen.XXXXXXXX)
+trap 'rm -f -- "$dir/display.dex" && rmdir -- "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+dd bs=1 count=@size@ of="$dir/display.dex" 2>/dev/null
+chmod 400 "$dir/display.dex"
+sum=$(sha256sum "$dir/display.dex")
+[ "${sum%% *}" = "@digest@" ]
+CLASSPATH="$dir/display.dex" timeout 15 app_process /system/bin homelab.android.SeekerDisplay
+""".replace("@digest@", DISPLAY_DIGEST)
+
+
+def resume_yuu() -> dict[str, bool | str]:
+    """Wake only from verified sleep. Do not query tasks or dismiss any cover."""
+    asleep = display_asleep()
+    if asleep is None:
+        return {"woke": False, "state": "check_display"}
+    if asleep:
+        gesture("wake", [])
+        # Let Android settle after wake. Never retry a key or navigate here.
+        time.sleep(0.5)
+        if display_asleep() is not False:
+            return {"woke": True, "state": "check_display"}
+    guard = keyguard_showing()
+    if guard is None:
+        return {"woke": asleep, "state": "check_display"}
+    return {"woke": asleep, "state": "local_unlock_required" if guard else "awake"}
+
+
+def display_request() -> dict[str, bool]:
+    """One native signal. No wake lock, timer, key, tap or setting change."""
+    budget = _display_deadline.set(time.monotonic() + 18)
+    try:
+        verify_seeker()
+        return display_signal()
+    finally:
+        _display_deadline.reset(budget)
+
+
+def display_signal() -> dict[str, bool]:
+    if (
+        not PHYSICAL
+        or adb("shell", "getprop", "ro.build.version.release", timeout=2).strip()
+        != b"16"
+        or display_asleep() is not False
+    ):
+        raise Refused("Display activity unavailable.")
+    try:
+        payload = DISPLAY_DEX.read_bytes()
+    except OSError:
+        raise Refused("Display activity unavailable.") from None
+    if hashlib.sha256(payload).hexdigest() != DISPLAY_DIGEST:
+        raise Refused("Display activity unavailable.")
+    expected, items = phone_navigation()
+    tab = on_play_tab(items)
+    display_timeout(5)
+    # dd consumes exactly the pinned bytes. ART reads the one-byte release
+    # only after the controller checks the window and public UI a second time.
+    command = DISPLAY_COMMAND.replace("@size@", str(len(payload)))
+    try:
+        with subprocess.Popen(
+            [*adb_prefix(), "shell", "-T", command],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        ) as proc:
+            try:
+                if (
+                    proc.stdin is None
+                    or proc.stdout is None
+                    or proc.stdin.write(payload) != len(payload)
+                    or not select.select([proc.stdout], [], [], display_timeout(5))[0]
+                    or proc.stdout.read(1) != b"R"
+                    or display_asleep() is not False
+                ):
+                    raise Refused("Display activity unavailable.")
+                current, fresh = phone_navigation()
+                if current != expected or on_play_tab(fresh) != tab:
+                    raise Refused("Display activity expired.")
+                output, _ = proc.communicate(input=b"\x01", timeout=display_timeout(5))
+                if proc.returncode or output != b"activity\n":
+                    raise Refused("Display activity unconfirmed.")
+            finally:
+                if proc.poll() is None:
+                    # Send EOF without a release. Let the remote shell remove
+                    # its temporary directory before disconnecting the client.
+                    if proc.stdin is not None:
+                        proc.stdin.close()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused("Display activity unconfirmed.") from None
+    return {"ok": True}
+
+
 def physical_request(request: list[Any]) -> Any:
     action, *args = request
     if request == ["yuu"]:
@@ -853,6 +984,8 @@ def physical_request(request: list[Any]) -> Any:
         return gesture("wake", [])
     if request == ["ui"]:
         return phone_navigation()[1]
+    if request == ["resume-yuu"]:
+        return resume_yuu()
     if action == "tap":
         expected, items = phone_navigation()
         verify_play_target(items, args)
@@ -1032,6 +1165,8 @@ def dispatch(request: Any) -> Any:
         raise Refused("Private mode. Only the operator can resume control.")
     if not PHYSICAL and SETUP.is_socket():
         return initial_setup(request)
+    if PHYSICAL and request == ["keep-awake"]:
+        return display_request()
     if PHYSICAL:
         verify_seeker()
     if request == ["health"]:

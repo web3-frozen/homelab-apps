@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
@@ -756,4 +756,316 @@ def test_slow_guard_cannot_deliver_expired_gesture(device, action, args):
     surface = phone.require_operator_screen()
     with pytest.raises(phone.Refused, match="expired"):
         phone.gesture(action, args, expected=surface, until=0)
+    assert not inputs(phone)
+
+
+def active_device(phone, replies, monkeypatch):
+    replies["getprop", "ro.build.version.release"] = b"16\n"
+    replies["dumpsys", "power"] = b"mWakefulness=Awake\n"
+    launch = MagicMock()
+    proc = launch.return_value
+    proc.__enter__.return_value = proc
+    proc.stdin.write.side_effect = len
+    proc.stdout.read.return_value = b"R"
+    proc.communicate.return_value = (b"activity\n", None)
+    proc.returncode = proc.poll.return_value = 0
+    monkeypatch.setattr(phone.subprocess, "Popen", launch)
+    monkeypatch.setattr(phone.select, "select", lambda read, *args: (read, [], []))
+    return launch
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_display_request_caps_each_probe_and_restores_regular_timeout(
+    monkeypatch, fail
+):
+    monkeypatch.syspath_prepend(str(ROOT))
+    import control
+
+    now = [10.0]
+    monkeypatch.setattr(control, "PHYSICAL", True)
+    monkeypatch.setattr(control, "verify_seeker", Mock())
+    monkeypatch.setattr(control.time, "monotonic", lambda: now[0])
+    run = Mock(return_value=control.subprocess.CompletedProcess([], 0, stdout=b"ok"))
+    monkeypatch.setattr(control.subprocess, "run", run)
+
+    def signal():
+        control.adb("shell", "uiautomator")
+        control.adb("shell", "probe", timeout=3)
+        now[0] += 17.75
+        control.adb("shell", "uiautomator")
+        if fail:
+            now[0] += 0.25
+            control.adb("shell", "expired")
+        return {"ok": True}
+
+    monkeypatch.setattr(control, "display_signal", signal)
+    if fail:
+        with pytest.raises(control.Refused, match="expired"):
+            control.display_request()
+    else:
+        assert control.display_request() == {"ok": True}
+    control.adb("shell", "uiautomator")
+    assert [c.kwargs["timeout"] for c in run.call_args_list] == [18, 3, 0.25, 45]
+
+
+@pytest.mark.parametrize("view", ["home", "catalog"])
+def test_activity_runs_reviewed_one_shot_only_for_public_yuu(device, monkeypatch, view):
+    phone, replies = device
+    launch = active_device(phone, replies, monkeypatch)
+    if view == "catalog":
+        replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
+            element("Playtime"),
+            element("應用程式", "simple-tab-0"),
+            element("進行中", "simple-tab-1"),
+        )
+    assert phone.dispatch(["keep-awake"]) == {"ok": True}
+    launch.assert_called_once()
+    (argv,) = launch.call_args.args
+    assert argv[:-1] == [*phone.adb_prefix(), "shell", "-T"]
+    assert argv[-1].count("app_process") == 1
+    assert "homelab.android.SeekerDisplay" in argv[-1]
+    assert "settings " not in argv[-1] and "input " not in argv[-1]
+    opts = launch.call_args.kwargs
+    dex = (ROOT / "SeekerDisplay.dex").read_bytes()
+    assert f"dd bs=1 count={len(dex)}" in argv[-1]
+    assert "timeout 15 app_process" in argv[-1]
+    assert opts["stdin"] == opts["stdout"] == phone.subprocess.PIPE
+    assert opts["stderr"] == phone.subprocess.DEVNULL and opts["bufsize"] == 0
+    proc = launch.return_value
+    proc.stdin.write.assert_called_once_with(dex)
+    proc.stdout.read.assert_called_once_with(1)
+    proc.communicate.assert_called_once_with(input=b"\x01", timeout=5)
+    assert sum("uiautomator" in c.args for c in phone.adb.call_args_list) == 2
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "private",
+        "screen-off",
+        "unknown-power",
+        "locked",
+        "wrong-version",
+        "obscured",
+        "other-app",
+        "password",
+        "unknown-ui",
+        "switched",
+        "timeout",
+        "wrong-bytes",
+        "client-argument",
+    ],
+)
+def test_activity_guard_has_no_persistent_or_unverified_effect(
+    device, monkeypatch, reason
+):
+    phone, replies = device
+    launch = active_device(phone, replies, monkeypatch)
+    command = ["keep-awake"]
+    if reason == "private":
+        (phone.STATE / "private").touch()
+    elif reason == "screen-off":
+        replies["dumpsys", "power"] = b"mWakefulness=Asleep\n"
+    elif reason == "unknown-power":
+        replies["dumpsys", "power"] = b""
+    elif reason == "locked":
+        replies["dumpsys", "window", "policy"] = POLICY.replace(b"false", b"true")
+    elif reason == "wrong-version":
+        replies["getprop", "ro.build.version.release"] = b"15\n"
+    elif reason == "obscured":
+        replies["dumpsys", "window", "windows"] = window(package="other.app") + window(
+            1
+        )
+    elif reason == "other-app":
+        replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+            APP.encode(), b"private.app"
+        )
+    elif reason == "password":
+        replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
+            element("登入", extra='password="true"')
+        )
+    elif reason == "unknown-ui":
+        replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(element("unknown"))
+    elif reason == "switched":
+        monkeypatch.setattr(
+            phone, "require_yuu_window", Mock(side_effect=[("a", b"1"), ("b", b"2")])
+        )
+    elif reason == "timeout":
+        monkeypatch.setattr(phone.time, "monotonic", Mock(side_effect=[0, 100]))
+    elif reason == "wrong-bytes":
+        monkeypatch.setattr(phone, "DISPLAY_DEX", phone.STATE / "untrusted.dex")
+        phone.DISPLAY_DEX.write_bytes(b"not the approved build")
+    elif reason == "client-argument":
+        command.append("app_process")
+    with pytest.raises(phone.Refused):
+        phone.dispatch(command)
+    launch.assert_not_called()
+    assert not inputs(phone)
+    if reason in ("locked", "screen-off", "unknown-power"):
+        assert not any(
+            "displays" in c.args or "uiautomator" in c.args
+            for c in phone.adb.call_args_list
+        )
+
+
+@pytest.mark.parametrize("code,out", [(0, b""), (1, b"activity\n"), (0, b"unknown\n")])
+def test_activity_missing_ack_is_not_replayed(device, monkeypatch, code, out):
+    phone, replies = device
+    launch = active_device(phone, replies, monkeypatch)
+    launch.return_value.communicate.return_value = (out, None)
+    launch.return_value.returncode = code
+    with pytest.raises(phone.Refused, match="activity"):
+        phone.dispatch(["keep-awake"])
+    launch.assert_called_once()
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "wrong-byte",
+        "not-ready",
+        "short-write",
+        "power",
+        "switch",
+        "tab",
+        "sign-in",
+        "expired",
+        "broken-pipe",
+        "locked",
+    ],
+)
+def test_new_window_or_unconfirmed_helper_receives_no_release(
+    device, monkeypatch, failure
+):
+    phone, replies = device
+    launch = active_device(phone, replies, monkeypatch)
+    proc = launch.return_value
+    proc.poll.return_value = None
+    if failure == "not-ready":
+        monkeypatch.setattr(phone.select, "select", lambda *args: ([], [], []))
+        proc.wait.side_effect = phone.subprocess.TimeoutExpired("adb", 2)
+    elif failure == "short-write":
+        proc.stdin.write.side_effect = lambda data: len(data) - 1
+    elif failure == "broken-pipe":
+        proc.stdin.write.side_effect = BrokenPipeError()
+    elif failure == "expired":
+        monkeypatch.setattr(phone.time, "monotonic", Mock(side_effect=[0, 1, 2, 18]))
+
+    def ready(size):
+        if failure == "switch":
+            replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+                b"beef", b"abcd"
+            )
+            replies["dumpsys", "window", "windows"] = window().replace(b"beef", b"abcd")
+        if failure == "tab":
+            replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
+                element("Playtime"),
+                element("應用程式", "simple-tab-0"),
+                element("進行中", "simple-tab-1"),
+            )
+        if failure == "sign-in":
+            replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(element("登入"))
+        if failure == "locked":
+            replies["dumpsys", "window", "policy"] = POLICY.replace(b"false", b"true")
+        if failure == "power":
+            replies["dumpsys", "power"] = b"mWakefulness=Asleep\n"
+        return b"x" if failure == "wrong-byte" else b"R"
+
+    proc.stdout.read.side_effect = ready
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["keep-awake"])
+    proc.communicate.assert_not_called()
+    proc.stdin.close.assert_called_once_with()
+    proc.wait.assert_called_once_with(timeout=2)
+    if failure == "not-ready":
+        proc.kill.assert_called_once_with()
+    else:
+        proc.kill.assert_not_called()
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "asleep,after,policy,woke,state",
+    [
+        (True, False, POLICY, True, "awake"),
+        (True, False, POLICY.replace(b"false", b"true"), True, "local_unlock_required"),
+        (
+            False,
+            False,
+            POLICY.replace(b"false", b"true"),
+            False,
+            "local_unlock_required",
+        ),
+        (False, False, POLICY, False, "awake"),
+        (None, False, POLICY, False, "check_display"),
+        (True, None, POLICY, True, "check_display"),
+        (True, True, POLICY, True, "check_display"),
+        (False, False, b"", False, "check_display"),
+        (False, False, POLICY + POLICY, False, "check_display"),
+        (
+            True,
+            False,
+            POLICY.replace(b"showing=false", b"showing=true"),
+            True,
+            "check_display",
+        ),
+    ],
+)
+def test_resume_never_touches_lock_screen_or_reads_task(
+    device, monkeypatch, asleep, after, policy, woke, state
+):
+    phone, replies = device
+    launch = active_device(phone, replies, monkeypatch)
+    replies["dumpsys", "window", "policy"] = policy
+    monkeypatch.setattr(phone, "display_asleep", Mock(side_effect=[asleep, after]))
+    monkeypatch.setattr(phone.time, "sleep", Mock())
+    assert phone.dispatch(["resume-yuu"]) == {"woke": woke, "state": state}
+    launch.assert_not_called()
+    assert inputs(phone) == (
+        [call("shell", "input", "keyevent", "KEYCODE_WAKEUP")] if woke else []
+    )
+    for c in phone.adb.call_args_list:
+        assert c.args[1] in ("input", "getprop", "wm") or c.args[1:] == (
+            "dumpsys",
+            "window",
+            "policy",
+        )
+
+
+@pytest.mark.parametrize("reason", ["private", "extra-arg", "wrong-handset"])
+def test_resume_only_for_active_verified_phone(device, monkeypatch, reason):
+    phone, replies = device
+    launch = active_device(phone, replies, monkeypatch)
+    replies["dumpsys", "power"] = b"mWakefulness=Asleep\n"
+    command = ["resume-yuu"]
+    if reason == "private":
+        (phone.STATE / "private").touch()
+    elif reason == "extra-arg":
+        command.append("dismiss")
+    else:
+        replies["getprop", "ro.product.model"] = b"Another\n"
+    with pytest.raises(phone.Refused):
+        phone.dispatch(command)
+    launch.assert_not_called()
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "nodes",
+    [
+        [element("password", package="example.other", extra='password="true"')],
+        [element("登入"), element("", package="example.other")],
+        [element(""), element("anything", package="example.other")],
+    ],
+)
+def test_mixed_nodes_take_priority_over_sign_in_hints(device, monkeypatch, nodes):
+    phone, replies = device
+    launch = active_device(phone, replies, monkeypatch)
+    replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(*nodes)
+    for cmd in (["ui"], ["keep-awake"]):
+        with pytest.raises(phone.Refused, match="window_mixed_ui"):
+            phone.dispatch(cmd)
+    launch.assert_not_called()
     assert not inputs(phone)

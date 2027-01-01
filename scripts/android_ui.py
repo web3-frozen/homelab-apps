@@ -277,7 +277,7 @@ class Phone:
         self.effect: str | None = None
         self.viewport: tuple[int, int] | None = None
 
-    def ready(self, *, wake: bool = False, launch: bool = False) -> dict[str, Any]:
+    def preflight(self) -> None:
         self.viewport = None
         status = diagnostics("status")
         if status.get("private") is not False:
@@ -295,6 +295,35 @@ class Phone:
             if "viewport" in status
             else (WIDTH, HEIGHT)
         )
+
+    def resume_yuu(self) -> bool:
+        self.preflight()
+        if self.app != YUU or self.viewport != (1200, 2670):
+            raise Failure("unsupported_device")
+        # No foreground diagnostics before Android confirms the screen is clear.
+        self.effect = "unknown"
+        try:
+            result = bridge.command("resume-yuu")
+        except (bridge.ToolError, KeyError, TypeError, ValueError):
+            raise Failure("check_before_retry") from None
+        if (
+            not isinstance(result, dict)
+            or set(result) != {"woke", "state"}
+            or type(result["woke"]) is not bool
+            or result["state"]
+            not in ("awake", "check_display", "local_unlock_required")
+        ):
+            raise Failure("check_before_retry")
+        self.effect = "acknowledged" if result["woke"] else None
+        if result["state"] != "awake":
+            raise Failure(result["state"])
+        screen = self.screen()
+        if yuu_home(screen) == playtime(screen):
+            raise Failure("need_yuu_home")
+        return bool(result["woke"])
+
+    def ready(self, *, wake: bool = False, launch: bool = False) -> dict[str, Any]:
+        self.preflight()
         health = diagnostics("health")
         if health.get("yuu_anr_dialog") is True:
             raise Failure("not_responding")
