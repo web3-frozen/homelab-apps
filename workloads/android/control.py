@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # read-only ConfigMap, -I -S
 import yuu_apk
@@ -266,8 +266,114 @@ def screen_decoration(name: bytes, package: bytes, body: bytes) -> bool:
     return True
 
 
+# The publisher-signed 4.40.1 manifest names these two activities. A layered
+# Playtime page may retain one base window in its own task. This exception is
+# for public navigation only. The operator's video path still requires a single
+# app window. Do not infer identity or ordering from a window title alone.
+PLAY_COMPONENT = YUU + "/io.adjoe.sdk.internal.AdjoeActivity"
+HOME_COMPONENT = YUU + "/com.dfg.anfield.activity.MainActivity"
+
+
+WINDOW_OWNER = re.compile(rb"(?m)^[ \t]*mOwnerUid=(\d+) [^\r\n]*?\bpackage=([\w.]+)\b")
+WINDOW_FRAME = re.compile(
+    rb"(?m)^[ \t]*Frames: [^\r\n]*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"
+)
+
+
+class PlayLayer(NamedTuple):
+    uid: bytes
+    task: bytes
+    record: bytes
+    component: bytes
+    kind: bytes
+
+    def covers(self, lower: PlayLayer) -> bool:
+        if (
+            self.uid != lower.uid
+            or self.task != lower.task
+            or lower.kind != b"BASE_APPLICATION"
+        ):
+            return False
+        if self.kind == b"APPLICATION":
+            return lower.component == self.component and lower.record == self.record
+        return (
+            lower.component == HOME_COMPONENT.encode() and lower.record != self.record
+        )
+
+
+def play_layer(name: bytes, body: bytes) -> PlayLayer | None:
+    owners = WINDOW_OWNER.findall(body)
+    if (
+        len(owners) != 1
+        or owners[0][1] != YUU.encode()
+        or not re.fullmatch(rb"1[0-9]{4}", owners[0][0])
+        or WINDOW_FRAME.findall(body) != [(b"0", b"0", b"1200", b"2670")]
+        or re.findall(rb"(?m)^[ \t]*mDisplayId=(\d+)\b", body) != [b"0"]
+        or any(
+            re.findall(rb"(?m)^[ \t]*" + field + rb"=([^ \t\r\n]+)", body) != [b"true"]
+            for field in (b"isVisible", b"isOnScreen", b"mHasSurface")
+        )
+    ):
+        return None
+    title = re.fullmatch(rb"Window\{([a-fA-F0-9]+) u0 ([\w.]+/[\w.$]+)\}", name)
+    if not title or title[2] not in (PLAY_COMPONENT.encode(), HOME_COMPONENT.encode()):
+        return None
+    task = re.findall(rb"(?m)^[ \t]*mDisplayId=0 taskId=(\d+)\b", body)
+    if len(task) != 1 or len(re.findall(rb"\btaskId=", body)) != 1:
+        return None
+    records = re.findall(rb"(?m)^[ \t]*mActivityRecord=([^\r\n]+)", body)
+    if len(records) != 1:
+        return None
+    record = re.fullmatch(
+        rb"ActivityRecord\{([a-fA-F0-9]+) u0 "
+        + re.escape(title[2])
+        + rb" t"
+        + task[0]
+        + rb"\}",
+        records[0],
+    )
+    if not record:
+        return None
+    params = body.partition(b"paramsForRotation:")[0]
+    kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params)
+    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", params)
+    if (
+        len(flags) != 1
+        or len(kinds) != 1
+        or re.search(
+            rb"(?m)^[ \t]*(?:mParentWindow|mTouchableInsets|touchable region)=", body
+        )
+        or re.search(
+            rb"\b(?:NOT_TOUCHABLE|NOT_TOUCH_MODAL|NOT_FOCUSABLE|WATCH_OUTSIDE_TOUCH)\b",
+            flags[0],
+        )
+    ):
+        return None
+    if kinds[0] not in (b"APPLICATION", b"BASE_APPLICATION"):
+        return None
+    return PlayLayer(owners[0][0], task[0], record[1], title[2], kinds[0])
+
+
+def play_focus(sections: list[bytes], focus: bytes) -> PlayLayer | None:
+    # Validate the actual focused record before classifying a layer that
+    # precedes it in the dump. A matching title alone is insufficient.
+    matches = []
+    for index, section in enumerate(sections):
+        header, _, body = section.partition(b"\n")
+        if header.rstrip() == str(index).encode() + b" " + focus + b":":
+            matches.append(body)
+    if len(matches) != 1:
+        return None
+    layer = play_layer(focus, matches[0])
+    return layer if layer and layer.component == PLAY_COMPONENT.encode() else None
+
+
 def visible_surface(
-    focus: bytes, touch: tuple[int, ...], verified: tuple[bytes, bytes] | None = None
+    focus: bytes,
+    touch: tuple[int, ...],
+    verified: tuple[bytes, bytes] | None = None,
+    *,
+    play_base: list[bytes] | None = None,
 ) -> tuple[bytes, bytes] | None:
     """Check WindowManager's visible surfaces, not just the focused activity."""
     dump = adb("shell", "dumpsys", "window", "windows", timeout=3)
@@ -278,6 +384,9 @@ def visible_surface(
         raise Refused("window_list")
     found = False
     taskbar_seen = False
+    front = play_focus(sections, focus) if play_base is not None else None
+    if play_base is not None:
+        play_base.clear()
     top_edge, bottom_edge = 0, SEEKER_SIZE[1]
     for index, section in enumerate(sections):
         header, _, body = section.partition(b"\n")
@@ -289,13 +398,8 @@ def visible_surface(
         visible = re.findall(rb"(?m)^[ \t]*isVisible=([^\r\n]+)", body)
         if on_screen == visible == [b"false"] and name != focus:
             continue
-        owners = re.findall(
-            rb"(?m)^[ \t]*mOwnerUid=(\d+) [^\r\n]*?\bpackage=([\w.]+)\b", body
-        )
-        frames = re.findall(
-            rb"(?m)^[ \t]*Frames: [^\r\n]*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]",
-            body,
-        )
+        owners = WINDOW_OWNER.findall(body)
+        frames = WINDOW_FRAME.findall(body)
         if len(owners) != 1:
             raise Refused("window_owner")
         if len(frames) != 1:
@@ -304,10 +408,13 @@ def visible_surface(
             raise Refused("window_display")
         if any(value not in ([b"true"], [b"false"]) for value in (on_screen, visible)):
             raise Refused("window_visibility")
+        blocked = "window_other_overlay"
+        if front is not None:
+            # Only relative order on the exact Playtime page. No distinction
+            # between the keyboard, other apps, private dialogs or unknown owners.
+            blocked = "window_play_background" if found else "window_play_covered"
         if on_screen != [b"true"] or visible != [b"true"]:
-            raise Refused(
-                "window_visibility" if name == focus else "window_other_overlay"
-            )
+            raise Refused("window_visibility" if name == focus else blocked)
         if not re.search(rb"(?m)^[ \t]*mHasSurface=true\b", body):
             raise Refused("window_surface")
         uid, package = owners[0]
@@ -323,6 +430,18 @@ def visible_surface(
             ):
                 raise Refused("window_bounds")
             found = True
+        elif found and play_base is not None and package == YUU.encode():
+            candidate = play_layer(name, body)
+            if (
+                front is None
+                or candidate is None
+                or not front.covers(candidate)
+                or play_base
+                or name.partition(b" ")[0] == focus.partition(b" ")[0]
+            ):
+                raise Refused(blocked)
+            play_base.append(b"\0".join((name, *front, *candidate)))
+            continue
         elif found and b"ty=WALLPAPER" in body and b"NOT_TOUCHABLE" in body:
             # WindowManager reports windows top-to-bottom. Wallpaper can be
             # visible behind the launcher but cannot receive a gesture.
@@ -331,7 +450,7 @@ def visible_surface(
             if verified is None:
                 return package, uid
             if taskbar_seen or verified != (package, uid):
-                raise Refused("window_other_overlay")
+                raise Refused(blocked)
             check_taskbar(body, (left, top, right, bottom))
             taskbar_seen = True
             bottom_edge = min(bottom_edge, top)
@@ -355,10 +474,10 @@ def visible_surface(
             elif re.search(rb"\bty=DISPLAY_OVERLAY\b", body):
                 raise Refused("window_system_overlay")
             else:
-                raise Refused("window_other_overlay")
+                raise Refused(blocked)
             continue
         else:
-            raise Refused("window_other_overlay")
+            raise Refused(blocked)
         top_edge = max(top_edge, top)
         bottom_edge = min(bottom_edge, bottom)
     if verified is not None and not taskbar_seen:
@@ -407,7 +526,7 @@ def unlocked_focus() -> Surface:
 def unlocked_window(
     touch: tuple[int, ...] = (),
     *,
-    purpose: Literal["gesture", "agent", "operator", "launch"] = "gesture",
+    purpose: Literal["gesture", "agent", "recheck", "operator", "launch"] = "gesture",
 ) -> Surface:
     surface = unlocked_focus()
     window, identity = surface
@@ -425,15 +544,18 @@ def unlocked_window(
         )
         if not permitted and (not physical_home(window) or unlocked_focus() != surface):
             raise Refused(OFF_SCREEN)
+    play_base: list[bytes] | None = (
+        [] if purpose in ("agent", "recheck") and window == PLAY_COMPONENT else None
+    )
     try:
-        candidate = visible_surface(identity, touch)
+        candidate = visible_surface(identity, touch, play_base=play_base)
         if candidate is not None:
             # Package manager lookups can take seconds. Never use the earlier
             # stack for input, a UI read or capture after verifying ownership.
             verify_taskbar_owner(*candidate)
             if unlocked_focus() != surface:
                 raise Refused(OFF_SCREEN)
-            visible_surface(identity, touch, candidate)
+            visible_surface(identity, touch, candidate, play_base=play_base)
     except Refused as exc:
         # Unverified overlays are indistinguishable regardless of the yuu
         # activity behind them. Only report structural errors on stable yuu.
@@ -444,6 +566,10 @@ def unlocked_window(
         raise
     if purpose == "agent" and sign_in:
         raise Refused("Sign-in window. Use private mode.")
+    if play_base:
+        # Bind the in-memory surface to both native window tokens. No IDs are
+        # ever returned to the agent.
+        return window, identity + b"\0" + play_base[0]
     return surface
 
 
@@ -789,8 +915,14 @@ def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
     finally:
         # A newly obscured or replaced window invalidates errors from the
         # hierarchy too. Never reveal a sign-in hint through an obstruction.
-        if unlocked_window() != window:
+        if unlocked_window(purpose="recheck") != window:
             raise Refused("Cannot verify the foreground window.") from None
+    if b"\0" in window[1]:
+        if not on_play_tab(controls) or any(
+            sum(it["resource-id"] == rid for it in controls) != 1 for rid in PLAY_TABS
+        ):
+            raise Refused("Cannot verify the yuu Play tab.")
+        controls = [it for it in controls if it["text"] != "item"]
     return window, controls
 
 
@@ -1006,7 +1138,9 @@ def physical_request(request: list[Any]) -> Any:
         on_play_tab(items)
     else:
         raise Refused("Use the Seeker directly for private or Google Play actions.")
-    return gesture(action, args, expected=expected)
+    if b"\0" in expected[1] and action != "tap":
+        raise Refused("Use a verified Playtime tab.")
+    return gesture(action, args, expected=expected, agent=True)
 
 
 def check_deadline(until: float | None) -> None:
@@ -1249,15 +1383,20 @@ def gesture(
     *,
     expected: Surface | None = None,
     until: float | None = None,
+    agent: bool = False,
 ) -> dict[str, bool]:
     """The operator page sends only bounded touches and fixed navigation keys."""
+    purpose: Literal["recheck", "gesture"] = "recheck" if agent else "gesture"
     if action in KEYS and not args:
         # Agent navigation filters sign-in activities before supplying a
         # surface. The owner can also go Back from their painted yuu login.
         if (
             PHYSICAL
             and expected is not None
-            and (expected[0].partition("/")[0] != YUU or unlocked_window() != expected)
+            and (
+                expected[0].partition("/")[0] != YUU
+                or unlocked_window(purpose=purpose) != expected
+            )
         ):
             raise Refused(OFF_SCREEN)
         code = {"wake": "WAKEUP", "delete": "DEL"}.get(action, action.upper())
@@ -1273,7 +1412,7 @@ def gesture(
         ):
             raise Refused("Coordinates or duration out of range.")
         if PHYSICAL:
-            current = unlocked_window(tuple(args))
+            current = unlocked_window(tuple(args), purpose=purpose)
             if current[0].partition("/")[0] != YUU or (
                 expected is not None and current != expected
             ):

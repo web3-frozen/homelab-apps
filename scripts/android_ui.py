@@ -201,6 +201,8 @@ def read(action: str) -> Any:
             "window_system_bar",
             "window_system_overlay",
             "window_other_overlay",
+            "window_play_covered",
+            "window_play_background",
             "window_mixed_ui",
             "window_taskbar_bounds",
             "window_taskbar_flags",
@@ -459,12 +461,18 @@ class Phone:
                 ("進行中", "simple-tab-1") if active else ("應用程式", "simple-tab-0")
             )
             self.tap(screen, title, rid)
-            screen = self.wait(
-                lambda s: (
-                    playtime(s)
-                    and (empty_tab(s) == tab or (not empty_tab(s) and content(s)))
-                )
-            )
+
+            def observed(view: Screen) -> bool:
+                if not playtime(view):
+                    return False
+                empty = empty_tab(view)
+                if empty:
+                    return empty == tab
+                # The Seeker can filter every card. The tab strip alone permits
+                # only an unverified "inspect" result, even while content loads.
+                return view.viewport == (1200, 2670) or content(view)
+
+            screen = self.wait(observed)
         if empty_tab(screen) == tab:
             return {"tab": tab, "state": "empty"}
         # No verified game-card schema yet. Never infer eligibility from a missing banner.

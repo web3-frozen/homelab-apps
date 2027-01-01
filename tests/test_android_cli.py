@@ -334,6 +334,8 @@ def test_close_description_is_not_loaded_content(phone, capsys, monkeypatch):
         ("ui", bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
         ("ui", bridge.ToolError("window_decoration"), "window_decoration"),
         ("ui", bridge.ToolError("window_taskbar_region"), "window_taskbar_region"),
+        ("ui", bridge.ToolError("window_play_covered"), "window_play_covered"),
+        ("ui", bridge.ToolError("window_play_background"), "window_play_background"),
         (
             "ui",
             bridge.ToolError("window_layer_above_other_keyboard_other_unverified"),
@@ -703,6 +705,55 @@ def test_seeker_yuu_navigation_uses_native_midpoints(phone, capsys):
     }
     taps = [c for c in send.call_args_list if c.args[0] == "tap"]
     assert taps[-1] == call("tap", 600, 2524)
+
+
+@pytest.mark.parametrize(
+    "before,options,tab,x",
+    [
+        (SEEKER_ACTIVE, [], "catalog", 200),
+        (SEEKER_EMPTY, ["--active"], "active", 600),
+    ],
+)
+def test_seeker_filtered_tabs_only_require_inspection(
+    phone, capsys, before, options, tab, x
+):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["ui"] = iter([before, before, SEEKER_TABS[:3]]).__next__
+    assert run(capsys, "--timeout", "0", "yuu", "games", *options) == {
+        "ok": True,
+        "state": "inspect",
+        "requested_tab": tab,
+        "tab_verified": False,
+    }
+    assert [c for c in send.call_args_list if c.args[0] == "tap"] == [
+        call("tap", x, 2524)
+    ]
+
+
+@pytest.mark.parametrize(
+    "after,error",
+    [
+        (SEEKER_ACTIVE, "timeout"),
+        (SEEKER_TABS[:2], "timeout"),
+        (SEEKER_ACTIVE + SEEKER_EMPTY[4:], "unverified_playtime"),
+        (SEEKER_TABS + [node("item")] * 146, "unverified_playtime"),
+    ],
+)
+def test_seeker_unverified_or_stale_tab_never_acknowledges_selection(
+    phone, capsys, after, error
+):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["ui"] = iter([SEEKER_ACTIVE, SEEKER_ACTIVE, after]).__next__
+    assert run(capsys, "--timeout", "0", "yuu", "games", success=False) == {
+        "ok": False,
+        "error": error,
+        "effect": "acknowledged",
+    }
+    assert [c for c in send.call_args_list if c.args[0] == "tap"] == [
+        call("tap", 200, 2524)
+    ]
 
 
 @pytest.mark.parametrize(
