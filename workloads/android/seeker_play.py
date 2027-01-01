@@ -14,14 +14,13 @@ import select
 import struct
 import subprocess
 import time
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "397ef6460cfcdc25f28f2eb2d0f1a1248a5fcd2a06c1b07bdead7ca76be0fd6d"
+DIGEST = "c3f8ce88df20685aa4fbe9e76b356a1d0a03665dd339a230f2736313c34c0383"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -62,8 +61,7 @@ class Frame(NamedTuple):
     rotation: int
     until: float
     epoch: int
-    controls: bytes
-    handset_controls: bytes
+    handset_proof: bytes
 
 
 # Only the binding lives here. No pixels, UI dumps or package inventory.
@@ -229,35 +227,6 @@ def window() -> Window:
     )
 
 
-def public_ui(target: Window, rotation: int) -> bytes:
-    # Only after the handset has attested to this particular Play game. Do
-    # not persist, echo or return a hierarchy, even on XML/transport errors.
-    tree = device.read_hierarchy()
-    require(
-        tree.tag == "hierarchy"
-        and tree.get("rotation") == str(rotation)
-        and len(tree) > 0
-    )
-    controls = hashlib.sha256()
-    for node in tree.iter():
-        if node is tree:
-            continue
-        require(node.tag == "node" and node.get("package") == target.app)
-        require(
-            node.get("password") == "false" and node.get("editable") != "true",
-            "sensitive",
-        )
-        for field in ("class", "resource-id", "text", "content-desc", "hint"):
-            value = node.get(field, "")
-            if field == "resource-id":
-                value = value.removeprefix(target.app + ":id/")
-            require(len(value) <= 2048 and not PRIVATE.search(value), "sensitive")
-        # A menu can change without replacing its activity. Bind all exposed
-        # controls, order, nesting, labels and geometry, retaining no UI text.
-        controls.update(repr((len(node), sorted(node.items()))).encode())
-    return controls.digest()
-
-
 def parameters(target: Window, action: str, coords: list[int]) -> bytes:
     def string(value: str) -> bytes:
         # ASCII names are a strict subset of DataInputStream.readUTF().
@@ -304,7 +273,7 @@ def run(
     coords: list[int],
     frame: Frame | None,
     hold: int | None,
-) -> tuple[int, bytes, bytes]:
+) -> tuple[int, bytes]:
     payload = DEX.read_bytes()
     require(hashlib.sha256(payload).hexdigest() == DIGEST, "unavailable")
     # No caller-supplied argument (not even the app name) is part of the shell command.
@@ -334,19 +303,17 @@ def run(
             require((rotation % 2 == 0) == (target.width == 1200))
             if frame:
                 require(rotation == frame.rotation)
-            controls = public_ui(target, rotation) if action != "game-status" else b""
             require(window() == target)
             if frame:
                 require(
                     time.monotonic() < frame.until
                     and frame.epoch == device.STATE.stat().st_mtime_ns
-                    and frame.controls == controls
                 )
             release = b"\x01"
             if frame:
                 # The handset rechecks its own view immediately before DOWN.
                 # Neither the UI nor this digest is supplied by the CLI.
-                release += frame.handset_controls
+                release += frame.handset_proof
             if hold is not None:
                 # The request may have queued behind a capture or waited on
                 # Android. The handset checks the same deadline before acting.
@@ -356,7 +323,7 @@ def run(
                 input=release, timeout=device.display_timeout(5)
             )
             require(proc.returncode == 0, "unavailable")
-            return rotation, output, controls
+            return rotation, output
         finally:
             if proc.poll() is None:
                 # Close without the release byte. The shell's EXIT trap removes
@@ -423,7 +390,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         require(frame.window == target)
     if action in ("game-screen", "game-activity"):
         require(args[0] == target.app)
-    rotation, data, controls = run(target, action, coords, frame, hold)
+    rotation, data = run(target, action, coords, frame, hold)
     if _frame and (_frame.window != target or _frame.rotation != rotation):
         forget()
     if action != "game-screen":
@@ -436,10 +403,10 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     result: dict[str, Any] = {"package": target.app, "width": width, "height": height}
     if action == "game-status":
         return {"state": "ready", **result}
-    handset_controls, data = data[:32], data[32:]
+    # Eight bytes of handset elapsed-time expiry and 32 of control digest.
+    handset_proof, data = data[:40], data[40:]
+    require(len(handset_proof) == 40 and struct.unpack_from(">q", handset_proof)[0] > 0)
     check_png(data, width, height)
-    require(public_ui(target, rotation) == controls)
-    require(window() == target)
     ref = secrets.token_hex(12)
     _frame = Frame(
         ref,
@@ -447,8 +414,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         rotation,
         time.monotonic() + FRAME_SECONDS,
         device.STATE.stat().st_mtime_ns,
-        controls,
-        handset_controls,
+        handset_proof,
     )
     return {**result, "frame": ref, "png": base64.b64encode(data).decode("ascii")}
 
@@ -466,7 +432,6 @@ def dispatch(request: list[Any]) -> dict[str, Any]:
         OSError,
         subprocess.TimeoutExpired,
         ValueError,
-        ET.ParseError,
     ):
         state = "unavailable"
     finally:

@@ -67,13 +67,6 @@ def layer(
     ).encode()
 
 
-def tree(rotation=0):
-    return (
-        f'<hierarchy rotation="{rotation}"><node package="{GAME}" password="false" '
-        'class="android.view.SurfaceView" text="Play" /></hierarchy>'
-    ).encode()
-
-
 class USB:
     """Fake transport that insists on the exact pinned protocol."""
 
@@ -89,14 +82,15 @@ class USB:
             + MAIN
             + b"\n",
             WINDOWS: layer(0),
-            UI: tree(),
         }
         self.calls = []
         self.packets = []
         self.released = []
         self.first = b"0"
         self.data = png()
-        self.controls = hashlib.sha256(tree()).digest()
+        self.expiry = struct.pack(">q", 101000)
+        self.controls = hashlib.sha256(b"Play").digest()
+        self.denied = None
         self.last_check = lambda: None
         self.before = lambda: None
         self.after = lambda: None
@@ -142,9 +136,12 @@ class USB:
                         > time.time_ns() // 1_000_000
                     )
                 elif values[0] in (2, 3):
-                    assert len(input) == 33 and input[:1] == b"\1"
+                    assert len(input) == 41 and input[:1] == b"\1"
                     transport.last_check()
-                    if input[1:] != transport.controls:
+                    if (
+                        input[1:9] != transport.expiry
+                        or input[9:] != transport.controls
+                    ):
                         self.returncode = 0
                         return b"", None
                 else:
@@ -155,8 +152,12 @@ class USB:
                 transport.released.append(values[0])
                 self.returncode = transport.result
                 transport.after()
+                if transport.denied == values[0]:
+                    return b"", None
                 return (
-                    transport.controls + transport.data if values[0] == 1 else b"K",
+                    transport.expiry + transport.controls + transport.data
+                    if values[0] == 1
+                    else b"K",
                     None,
                 )
 
@@ -189,6 +190,7 @@ def device(tmp_path, monkeypatch):
     yield control, seeker_play, usb
     seeker_play.forget()
     assert control._display_deadline.get() is None
+    assert UI not in usb.calls  # No UI hierarchy or rotation-changing dump utility.
 
 
 def capture(control):
@@ -217,7 +219,6 @@ def test_one_snapshot_one_gesture(device, landscape):
         u.data = png(width, height)
         u.replies[FOCUS] = u.replies[FOCUS].replace(b"cur=1200x2670", b"cur=2670x1200")
         u.replies[WINDOWS] = layer(0, bounds="[0,0][2670,1200]")
-        u.replies[UI] = tree(1)
     reply = capture(c)
     assert (
         reply["package"] == GAME
@@ -225,7 +226,7 @@ def test_one_snapshot_one_gesture(device, landscape):
         and reply["height"] == height
     )
     assert base64.b64decode(reply["png"]) == u.data
-    assert len(reply["frame"]) == 24 and u.calls.count(UI) == 2
+    assert len(reply["frame"]) == 24 and UI not in u.calls
     assert u.packets == [(1, 10600, 41, width * 2, height * 2, 0, 0, 0, 0, 0)]
     assert c.dispatch(activity()) == {"ok": True}
     tap = ["game-tap", reply["frame"], 123, 456]
@@ -368,67 +369,27 @@ def test_system_bars_and_inert_decoration_are_not_targets(device):
     assert u.released == [1, 1, 1, 2]
 
 
-@pytest.mark.parametrize(
-    "invalid",
-    [
-        b"password",
-        b"WEBVIEW",
-        b"Google Login",
-        b"Purchase",
-        b"Checkout",
-        b"Wallet",
-        b"PayPal",
-        b"android.widget.EditText",
-        b"example@invalid.test",
-        b"Sign in",
-        "付款".encode(),
-        "驗證碼".encode(),
-        "授权".encode(),
-        b"x" * 2049,
-    ],
-)
-@pytest.mark.parametrize("when", ["before", "after"])
-def test_sensitive_ui_never_returns_pixels(device, invalid, when):
-    c, g, u = device
-
-    def change():
-        u.replies[UI] = tree().replace(b"Play", invalid)
-
-    if when == "before":
-        change()
-    else:
-        u.after = change
-    with pytest.raises(c.Refused) as exc:
-        capture(c)
-    assert invalid not in str(exc.value).encode()
-    assert g._frame is None
-    assert u.released == ([] if when == "before" else [1])
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        b"",
-        b"<hierarchy/>",
-        b"<!DOCTYPE test>" + tree(),
-        tree(1),
-        tree().replace(b'password="false"', b'password="true"'),
-        tree().replace(b'password="false"', b'editable="true" password="false"'),
-        tree().replace(b"example.game", b"other.app"),
-    ],
-)
-def test_unverified_hierarchy_blocks_both_paths(device, value):
+@pytest.mark.parametrize("operation", [1, 2, 3, 4])
+def test_handset_ui_denial_is_final_and_discards_the_frame(device, operation):
+    # VerifyPlay exercises sensitive and changing UI on the actual Java code.
+    # An observer refusal never sends UI attributes or a PNG to the controller.
     c, g, u = device
     ref = capture(c)["frame"]
-    u.replies[UI] = value
-    for cmd in (
-        ["game-tap", ref, 100, 100],
-        ["game-screen", GAME],
-        activity(),
-    ):
-        with pytest.raises(c.Refused):
-            c.dispatch(cmd)
-    assert u.released == [1] and g._frame is None
+    u.denied = operation
+    request = {
+        1: ["game-screen", GAME],
+        2: ["game-tap", ref, 100, 100],
+        3: ["game-swipe", ref, 110, 150, 200, 300, 240],
+        4: activity(),
+    }[operation]
+    with pytest.raises(c.Refused) as exc:
+        c.dispatch(request)
+    assert "game" in str(exc.value).lower()
+    assert GAME not in str(exc.value) and ref not in str(exc.value)
+    assert g._frame is None and u.released == [1, operation]
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-tap", ref, 100, 100])
+    assert u.released == [1, operation]
 
 
 @pytest.mark.parametrize(
@@ -474,33 +435,18 @@ def test_hold_deadline_checked_again_before_release(device, monkeypatch):
     u.before = lambda: monkeypatch.setattr(g.time, "time_ns", lambda: 2000_000_000)
     with pytest.raises(c.Refused):
         c.dispatch(["game-activity", GAME, 2000])
-    assert UI in u.calls and not u.released
+    assert WINDOWS in u.calls and not u.released
 
 
-@pytest.mark.parametrize("when", ["during_capture", "before_tap", "before_swipe"])
 @pytest.mark.parametrize(
-    "changed", [b'text="Exit"', b'bounds="[2,2][30,50]"', b'enabled="false"']
+    "expiry", [b"", b"x" * 7, b"x" * 9, struct.pack(">q", -1), bytes(8)]
 )
-def test_changed_menu_same_window_and_activity(device, when, changed):
+def test_invalid_handset_clock_proof_never_authorizes_input(device, expiry):
     c, g, u = device
-
-    def replace():
-        u.replies[UI] = tree().replace(b'text="Play"', changed)
-
-    if when == "during_capture":
-        u.after = replace
-        with pytest.raises(c.Refused):
-            capture(c)
-    else:
-        ref = capture(c)["frame"]
-        replace()
-        with pytest.raises(c.Refused):
-            c.dispatch(
-                ["game-tap", ref, 100, 100]
-                if when == "before_tap"
-                else ["game-swipe", ref, 101, 144, 300, 240, 230]
-            )
-    assert g._frame is None and u.released == [1]
+    u.expiry = expiry
+    with pytest.raises(c.Refused):
+        capture(c)
+    assert g._frame is None
 
 
 @pytest.mark.parametrize(

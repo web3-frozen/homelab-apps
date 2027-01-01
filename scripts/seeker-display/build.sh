@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile against the Android 16 signatures. Each DEX contains one production class.
+# Compile against the Android 16 signatures. Only package the explicit production classes.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${R8_JAR:?Set R8_JAR to the absolute path of Google Maven com.android.tools:r8:9.6.3}"
@@ -11,12 +11,14 @@ if [[ $# != 0 && ( $# != 1 || ${1:-} != --write ) ]]; then
     exit 2
 fi
 javac --release 17 -g:none -proc:none -d "$out" -sourcepath compile-only \
-    SeekerDisplay.java VerifyDisplay.java SeekerGame.java VerifyGame.java SeekerPlay.java VerifyPlay.java
+    SeekerDisplay.java VerifyDisplay.java SeekerGame.java VerifyGame.java SeekerPlay.java GameObserver.java VerifyPlay.java
 for helper in Display Game Play; do
     java -ea -cp "$out" "Verify$helper"
     mkdir "$out/$helper"
+    classes=("$out/homelab/android/Seeker$helper.class")
+    if [[ $helper == Play ]]; then classes+=("$out/homelab/android/GameObserver.class"); fi
     java -cp "$R8_JAR" com.android.tools.r8.D8 --release --min-api 36 --output "$out/$helper" \
-        "$out/homelab/android/Seeker$helper.class"
+        "${classes[@]}"
 done
 for helper in Display Game Play; do
     dex="../../workloads/android/Seeker$helper.dex"

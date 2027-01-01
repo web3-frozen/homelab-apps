@@ -145,11 +145,15 @@ Delete the private image after inspection and keep it out of Git, logs and chat.
 Each screenshot replaces the previous reference. A reference expires after
 30 seconds and a gesture consumes it even on failure. The controller checks
 the window, activity, task, rotation, app UID, display bounds and session again.
-Both the controller and the handset independently compare exposed controls,
-labels and positions across capture and before input. A changing menu or
-timer can invalidate the reference. The handset needs a live Android
-UiAutomation connection for this operation. It leaves existing accessibility
-services running and disconnects after the action. It checks interactive
+The handset compares exposed controls, labels and positions across capture
+and before pressing and releasing. A changing menu or timer can invalidate
+the reference. The controller and handset enforce expiry independently
+using their own monotonic clocks. A gesture requires an initial input-window
+report containing the game. Later identical reports are harmless.
+The short-lived [observer](../../scripts/seeker-display/GameObserver.java)
+registers only for UI test observation, leaves existing accessibility
+services running and releases its own registration without restoring
+rotation settings. Game UI trees stay on the phone. It checks interactive
 windows before each touch event and attempts to cancel on observed window
 or content changes. Android cannot make those checks and delivery atomic.
 A cancelled gesture may have delivered part of its movement.
@@ -266,7 +270,8 @@ To verify all three checked-in DEX files, use JDK 21 and Google Maven
 Run `R8_JAR=/absolute/path/to/r8-9.6.3.jar bash scripts/seeker-display/build.sh`.
 The build checks the compiler digest, compiles against the Android 16
 signatures in `compile-only`, tests the helpers against synthetic services
-and packages one production class per DEX. Each must match byte for byte.
+and packages only the named production classes. Only the game controller
+includes the observer. Each DEX must match byte for byte.
 After a source change, use `--write`, review the diff, update the applicable
 `DISPLAY_DIGEST` or `GAME_DIGEST` in the controller or `DIGEST` in
 `seeker_play.py` and verify again.

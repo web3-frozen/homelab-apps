@@ -8,7 +8,6 @@ import android.app.ActivityTaskManager;
 import android.app.IActivityTaskManager;
 import android.app.TaskInfo;
 import android.app.UiAutomation;
-import android.app.UiAutomationConnection;
 import android.app.trust.ITrustManager;
 import android.content.ComponentName;
 import android.content.pm.ApplicationInfo;
@@ -22,6 +21,7 @@ import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
 import android.hardware.input.IInputManager;
 import android.os.HandlerThread;
+import android.os.InputConfig;
 import android.os.IPowerManager;
 import android.os.Looper;
 import android.os.ServiceManager;
@@ -36,13 +36,26 @@ import android.window.TaskSnapshot;
 import android.window.WindowInfosListener;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 public final class SeekerPlay extends WindowInfosListener
         implements UiAutomation.OnAccessibilityEventListener {
     private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4;
     private static final String STORE = "com.android.vending";
+    private static final Pattern PRIVATE = Pattern.compile(
+            "auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
+            + "verif(?:y|ication)|otp\\b|one.time|pin[_ ]?code|wallet|seed phrase|recovery phrase|"
+            + "payment|paywall|checkout|purchase|billing|credit.card|paypal|banking|"
+            + "permission|consent|webview|browser|adactivity|interstitial|rewarded.?ad|"
+            + "edittext|autocomplete|chat|@[\\w-]+\\.\\w+|密碼|密钥|密鑰|驗證|验证|登[入錄录]|"
+            + "付款|結帳|结账|購買|购买|錢包|钱包|帳戶|账户|賬戶|授权|授權|助記詞|助记词",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final int EXCLUDED = ApplicationInfo.FLAG_SYSTEM
             | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP | ApplicationInfo.FLAG_DEBUGGABLE
             | ApplicationInfo.FLAG_TEST_ONLY | ApplicationInfo.FLAG_SUSPENDED;
@@ -56,26 +69,52 @@ public final class SeekerPlay extends WindowInfosListener
     private final String app, activity;
     private int rotation;
     private volatile boolean windowsChanged;
+    private final CountDownLatch firstReport = new CountDownLatch(1);
+    private ArrayList<Object> baseline;
+    private long frameUntil;
+    private boolean downAttempted;
     private UiAutomation ui;
     private int gameWindow = -1;
     private int nodeCount;
-    private static final int CHANGES = AccessibilityEvent.TYPE_WINDOWS_CHANGED
-            | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-            | AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED;
-
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         // Never read a notification or an event's contents.
-        if ((event.getEventType() & CHANGES) != 0) windowsChanged = true;
+        if ((event.getEventType() & GameObserver.CHANGES) != 0) windowsChanged = true;
     }
 
     @Override
-    public void onWindowInfosChanged(InputWindowHandle[] handles, DisplayInfo[] displays) {
-        // A non-focusable overlay need not change the task or the input target.
-        // Latch every change, even if the overlay subsequently disappears. We
-        // never need to inspect or export the contents of another window.
-        windowsChanged = true;
+    public synchronized void onWindowInfosChanged(InputWindowHandle[] handles, DisplayInfo[] displays) {
+        // Android schedules a first report even for a motionless game. Verify
+        // that report instead of trusting a possibly empty registration result.
+        // Compare only input metadata, never titles or other window contents.
+        boolean found = false, verified = false;
+        ArrayList<Object> report = new ArrayList<>();
+        try {
+            if (handles == null || handles.length > 1024) return;
+            for (InputWindowHandle h : handles) {
+                if (h.displayId != 0 || (h.inputConfig & InputConfig.NOT_VISIBLE) != 0) continue;
+                if (h.ownerUid == uid && h.token != null && !h.frame.isEmpty()
+                        && (h.inputConfig & (InputConfig.NOT_FOCUSABLE | InputConfig.NOT_TOUCHABLE)) == 0) {
+                    if (found) {
+                        windowsChanged = true;
+                        return;
+                    }
+                    found = true;
+                }
+                report.add(h.token);
+                report.add(h.ownerUid);
+                report.add(h.inputConfig);
+                report.add(h.layoutParamsType);
+                report.add(h.layoutParamsFlags);
+                report.add(h.frame.flattenToString());
+            }
+            if (!found || (baseline != null && !baseline.equals(report))) windowsChanged = true;
+            if (found && baseline == null) baseline = report;
+            verified = found;
+        } finally {
+            if (!verified) windowsChanged = true;
+            firstReport.countDown();
+        }
     }
 
     private SeekerPlay(DataInputStream in) throws Exception {
@@ -191,13 +230,17 @@ public final class SeekerPlay extends WindowInfosListener
         node.getBoundsInScreen(bounds);
         int children = node.getChildCount();
         if (children < 0 || children > 1024) return false;
-        for (CharSequence field : new CharSequence[]{node.getClassName(), node.getViewIdResourceName(),
+        String viewId = node.getViewIdResourceName();
+        if (viewId != null && viewId.startsWith(app + ":id/")) {
+            viewId = viewId.substring(app.length() + 4);
+        }
+        for (CharSequence field : new CharSequence[]{node.getClassName(), viewId,
                 node.getText(), node.getContentDescription(), node.getHintText(),
                 bounds.flattenToString(), Integer.toString(children)}) {
             if (field == null) {
                 digest.update((byte) 0xff);
             } else {
-                if (field.length() > 2048) return false;
+                if (field.length() > 2048 || PRIVATE.matcher(field).find()) return false;
                 byte[] value = field.toString().getBytes(StandardCharsets.UTF_8);
                 digest.update((byte) (value.length >> 8));
                 digest.update((byte) value.length);
@@ -222,6 +265,7 @@ public final class SeekerPlay extends WindowInfosListener
 
     private void screen(byte[] controls) throws Exception {
         // Fresh, task-only capture. Do not update the recents cache or touch disk.
+        long until = SystemClock.elapsedRealtime() + 30000;
         TaskSnapshot image = tasks.takeTaskSnapshot(task, false);
         if (image == null) return;
         ByteArrayOutputStream png = new ByteArrayOutputStream();
@@ -239,6 +283,7 @@ public final class SeekerPlay extends WindowInfosListener
             if (!preview.compress(Bitmap.CompressFormat.PNG, 100, png) || png.size() > 3500000) return;
         }
         if (MessageDigest.isEqual(controls, currentControls()) && focused() && !windowsChanged) {
+            new DataOutputStream(System.out).writeLong(until);
             System.out.write(controls);
             png.writeTo(System.out);
         }
@@ -251,6 +296,13 @@ public final class SeekerPlay extends WindowInfosListener
         try {
             if (kind != MotionEvent.ACTION_CANCEL && (!clearWindow() || !focused()
                     || windowsChanged || SystemClock.uptimeMillis() - down > duration + 500)) return false;
+            if (kind == MotionEvent.ACTION_DOWN) {
+                // Use the same handset boot clock as the original capture,
+                // including time spent connecting the observer for this gesture.
+                long now = SystemClock.elapsedRealtime();
+                if (frameUntil <= now || frameUntil > now + 30000) return false;
+                downAttempted = true;
+            }
             // Android rejects a different input target even if focus races the last check.
             return input.injectInputEventToTarget(event, 2 /* WAIT_FOR_FINISHED */, uid);
         } finally {
@@ -278,45 +330,57 @@ public final class SeekerPlay extends WindowInfosListener
             }
             // Wait for pending input-window transactions before committing UP.
             windows.syncInputTransactions(false);
-            if (!focused() || windowsChanged || SystemClock.uptimeMillis() - down > duration + 500) {
+            if (!MessageDigest.isEqual(expected, currentControls()) || windowsChanged
+                    || SystemClock.uptimeMillis() - down > duration + 500) {
                 return false;
             }
             completed = motion(input, down, MotionEvent.ACTION_UP, endX, endY);
             return completed;
         } finally {
             // Never send an UP to complete a gesture that lost its target.
-            if (!completed) motion(input, down, MotionEvent.ACTION_CANCEL, x, y);
+            if (downAttempted && !completed) motion(input, down, MotionEvent.ACTION_CANCEL, x, y);
         }
     }
 
     private void observed(DataInputStream in) throws Exception {
         byte[] expected = new byte[32];
-        if (action != SCREEN) in.readFully(expected);
+        long holdUntil = action == ACTIVITY ? in.readLong() : 0;
+        if (action == TAP || action == SWIPE) {
+            frameUntil = in.readLong();
+            in.readFully(expected);
+        }
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
         HandlerThread callbacks = new HandlerThread("game-window");
         callbacks.start();
         try {
-            ui = new UiAutomation(callbacks.getLooper(), new UiAutomationConnection());
-            ui.connectWithTimeout(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
-                    | UiAutomation.FLAG_NOT_ACCESSIBILITY_TOOL, 1500);
+            GameObserver observer = new GameObserver();
+            ui = new UiAutomation(callbacks.getLooper(), observer);
             try {
-                AccessibilityServiceInfo info = ui.getServiceInfo();
-                if (info == null) return;
-                info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
-                info.eventTypes = CHANGES;
-                ui.setServiceInfo(info);
-                info = ui.getServiceInfo();
-                if (info == null || (info.flags & AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0
-                        || (info.eventTypes & CHANGES) != CHANGES || !clearWindow()) return;
-                ui.setOnAccessibilityEventListener(this);
-                if (action == SCREEN) {
-                    byte[] controls = currentControls();
-                    if (controls != null) screen(controls);
-                } else if (gesture(expected)) {
-                    System.out.write('K');
+                ui.connectWithTimeout(GameObserver.OPTIONS, 1500);
+                try {
+                    AccessibilityServiceInfo info = ui.getServiceInfo();
+                    if (info == null || (info.flags & AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0
+                            || (info.eventTypes & GameObserver.CHANGES) != GameObserver.CHANGES
+                            || !clearWindow()) return;
+                    ui.setOnAccessibilityEventListener(this);
+                    if (action == SCREEN) {
+                        byte[] controls = currentControls();
+                        if (controls != null) screen(controls);
+                    } else if (action == ACTIVITY) {
+                        if (currentControls() == null || !focused() || windowsChanged) return;
+                        long now = System.currentTimeMillis();
+                        if (holdUntil <= now || holdUntil > now + 600000) return;
+                        power.userActivity(0, SystemClock.uptimeMillis(), 0, 0);
+                        System.out.write('K');
+                    } else if (gesture(expected)) {
+                        System.out.write('K');
+                    }
+                } finally {
+                    ui.disconnect();
                 }
             } finally {
-                ui.disconnect();
+                // Also detach our own client if the connection timed out.
+                observer.disconnect();
             }
         } finally {
             callbacks.quitSafely();
@@ -336,34 +400,24 @@ public final class SeekerPlay extends WindowInfosListener
         if (touch) {
             if (ActivityManager.checkUidPermission("android.permission.ACCESS_SURFACE_FLINGER",
                     2000 /* shell */) != 0) return;
-            // Subscribe before the controller's last visibility check. A new
-            // app_process may have no cached initial window data.
             register();
         }
         try {
-            release(in);
+            if (!touch || (firstReport.await(1200, TimeUnit.MILLISECONDS)
+                    && !windowsChanged && baseline != null)) release(in);
         } finally {
             if (touch) unregister();
         }
     }
 
     private void release(DataInputStream in) throws Exception {
-        // Only the controller can release the action after rechecking the native
-        // window and (for pixels, gestures and display signals) the public UI.
+        // Only the controller can release an operation after rechecking the
+        // native window. UI inspection stays on this device.
         System.out.write('0' + rotation);
         System.out.flush();
         if (in.read() != 1 || !focused() || !installedGame() || !focused()) return;
-        if (action == SCREEN || action == TAP || action == SWIPE) {
-            observed(in);
-            return;
-        }
-        if (action == ACTIVITY) {
-            long until = in.readLong();
-            long now = System.currentTimeMillis();
-            if (until <= now || until > now + 600000) return;
-            power.userActivity(0, SystemClock.uptimeMillis(), 0, 0);
-        }
-        System.out.write('K');
+        if (action == CHECK) System.out.write('K');
+        else observed(in);
     }
 
     public static void main(String[] args) throws Exception {
