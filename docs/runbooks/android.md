@@ -190,6 +190,10 @@ another capture route.
   view of the active windows. A change during capture invalidates the image.
   Before binding the initial window or reading controls, the helper allows
   up to 450 ms for a 100 ms quiet period after observer registration.
+  The listener starts before the first window query. One initial addition
+  on the primary display must match the verified application window ID if
+  reported. Other changes, repeated additions and all additions after
+  binding invalidate the operation.
   At startup Android may still be registering the game's accessibility
   window. For one second the helper can refresh window metadata if the
   first application window ID is absent. Android can take longer to answer

@@ -85,6 +85,7 @@ public final class SeekerPlay extends WindowInfosListener
     private UiAutomation ui;
     private static final int NO_APP = -1, INVALID_WINDOW = -2;
     private int gameWindow = NO_APP;
+    private int initialAddition = NO_APP;
     private int nodeCount;
     // Only the calling thread sets these fixed checkpoints. Never include a
     // window, node, exception message or any other device-supplied string.
@@ -102,12 +103,28 @@ public final class SeekerPlay extends WindowInfosListener
     }
 
     @Override
-    public void onAccessibilityEvent(AccessibilityEvent event) {
-        // Never read a notification or an event's contents.
+    public synchronized void onAccessibilityEvent(AccessibilityEvent event) {
+        // Android can publish the initial app window while we await its
+        // ID. Record at most one addition for comparison with the full
+        // metadata check. Never read a source node, notification or text.
+        if (gameWindow == NO_APP && initialAddition == NO_APP
+                && event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                && event.getWindowChanges() == AccessibilityEvent.WINDOWS_CHANGE_ADDED
+                && event.getDisplayId() == 0 && event.getWindowId() >= 0) {
+            initialAddition = event.getWindowId();
+            return;
+        }
         if ((event.getEventType() & GameObserver.CHANGES) != 0) {
             observerChanged = true;
             windowsChanged = true;
         }
+    }
+
+    private synchronized boolean bindInitialWindow(int selected) {
+        if (!unchanged()) return false;
+        if (initialAddition != NO_APP && initialAddition != selected) return refuse("observer_changed");
+        gameWindow = selected;
+        return true;
     }
 
     private void number(int value) {
@@ -331,10 +348,7 @@ public final class SeekerPlay extends WindowInfosListener
             captureCheck = "window_changed";
             if (!focused()) return false;
             if (!unchanged()) return false;
-            if (selected >= 0) {
-                gameWindow = selected;
-                return true;
-            }
+            if (selected >= 0) return bindInitialWindow(selected);
             long remaining = deadline - SystemClock.elapsedRealtime();
             if (remaining <= 0) break;
             SystemClock.sleep(Math.min(50, remaining));
@@ -418,8 +432,16 @@ public final class SeekerPlay extends WindowInfosListener
             digest.update(geometry);
         }
         nodeCount = 0;
+        // Binder calls can be slow. Revalidate after the window query,
+        // before consuming any root nodes, and again before capture.
+        captureCheck = "window_changed";
+        if (!focused() || !unchanged()) return null;
         captureCheck = "controls_root";
-        if (!controls(ui.getRootInActiveWindow(), digest, 0) || !unchanged()) return null;
+        AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+        captureCheck = "window_changed";
+        if (!focused() || !unchanged()) return null;
+        captureCheck = "controls_root";
+        if (!controls(root, digest, 0) || !unchanged()) return null;
         captureCheck = "controls_changed";
         return digest.digest();
     }
@@ -443,6 +465,8 @@ public final class SeekerPlay extends WindowInfosListener
 
     private void screen(byte[] controls) throws Exception {
         // Fresh, task-only capture. Do not update the recents cache or touch disk.
+        captureCheck = "window_changed";
+        if (!focused() || !unchanged()) return;
         long until = SystemClock.elapsedRealtime() + 30000;
         captureCheck = "snapshot_request";
         TaskSnapshot image = tasks.takeTaskSnapshot(task, false);
@@ -456,7 +480,9 @@ public final class SeekerPlay extends WindowInfosListener
             captureCheck = "snapshot_identity";
             if (!matches(image.getTopActivityComponent())
                     || image.getRotation() != rotation || size == null || size.x != width
-                    || size.y != height || !focused()) return;
+                    || size.y != height) return;
+            captureCheck = "window_changed";
+            if (!focused() || !unchanged()) return;
             captureCheck = "snapshot_format";
             // RGB-only task buffers can have lost the original alpha even
             // when Android marks them opaque. Require RGBA at the source.

@@ -210,6 +210,14 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert events.isEmpty() && captures == 0 && signals == 0;
     }
 
+    private static AccessibilityEvent addition(int id) {
+        AccessibilityEvent event = new AccessibilityEvent();
+        event.type = AccessibilityEvent.TYPE_WINDOWS_CHANGED;
+        event.changes = AccessibilityEvent.WINDOWS_CHANGE_ADDED;
+        event.windowId = id;
+        return event;
+    }
+
     private static void testInitialWindows() throws Exception {
         for (boolean landscape : new boolean[]{false, true}) {
             for (int action = 1; action <= 4; action++) {
@@ -217,7 +225,10 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 AccessibilityWindowInfo game = UiAutomation.windows.remove(0);
                 UiAutomation.onQuery = () -> {
                     if (UiAutomation.queries <= 3) assert UiAutomation.rootReads == 0;
-                    if (UiAutomation.queries == 3) UiAutomation.windows.add(game);
+                    if (UiAutomation.queries == 3) {
+                        UiAutomation.listener.onAccessibilityEvent(addition(game.getId()));
+                        UiAutomation.windows.add(game);
+                    }
                 };
                 delayed.check(action, (landscape ? "1" : "0") + (action == 1 ? "PNG" : "K"));
                 assert delayed.captures == (action == 1 ? 1 : 0);
@@ -225,6 +236,27 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 assert delayed.events.stream().filter(e -> e.action == 0).count()
                         == (action == 2 || action == 3 ? 1 : 0);
             }
+        }
+        for (int cause = 0; cause < 6; cause++) {
+            VerifyPlay unsafe = new VerifyPlay(false);
+            AccessibilityEvent event = addition(UiAutomation.windows.get(0).getId());
+            int trigger = cause == 5 ? 2 : 1;
+            boolean twice = cause == 4;
+            switch (cause) {
+                case 0 -> event.windowId++;
+                case 1 -> event.displayId++;
+                case 2 -> event.changes |= 2;
+                case 3 -> event.windowId = -1;
+            }
+            UiAutomation.onQuery = () -> {
+                if (UiAutomation.queries == trigger) {
+                    UiAutomation.listener.onAccessibilityEvent(event);
+                    if (twice) UiAutomation.listener.onAccessibilityEvent(event);
+                }
+            };
+            unsafe.check(1, "0!observer_changed");
+            assert UiAutomation.rootReads == 0;
+            unsafe.noEffects();
         }
         VerifyPlay never = new VerifyPlay(false);
         UiAutomation.windows.clear();
@@ -336,6 +368,24 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         UiAutomation.onIdle = () -> SystemClock.sleep(100);
         slow.check(2, "0");
         slow.noEffects();
+
+        VerifyPlay loseBeforeRoot = new VerifyPlay(false);
+        UiAutomation.onQuery = () -> {
+            if (UiAutomation.queries == 2) loseBeforeRoot.top.topActivity = OTHER;
+        };
+        loseBeforeRoot.check(1, "0!window_changed");
+        assert UiAutomation.rootReads == 0;
+        loseBeforeRoot.noEffects();
+        VerifyPlay loseAfterRoot = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> loseAfterRoot.locked = true;
+        loseAfterRoot.check(1, "0!window_changed");
+        assert UiAutomation.rootReads == 1;
+        loseAfterRoot.noEffects();
+        VerifyPlay loseBeforeSnapshot = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> loseBeforeSnapshot.checksUntilFocusLoss = 2;
+        loseBeforeSnapshot.check(1, "0!window_changed");
+        assert UiAutomation.rootReads == 1 && loseBeforeSnapshot.checksUntilFocusLoss == 0;
+        loseBeforeSnapshot.noEffects();
     }
 
     private static void testTaskIsolation() throws Exception {
@@ -556,6 +606,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             }
             play.check(1, switch (cause) {
                 case 0, 5, 6, 7 -> "0!snapshot_policy";
+                case 4 -> "0!window_changed";
                 default -> "0!snapshot_identity";
             });
             assert play.image.buffer == null || play.image.buffer.closed;
@@ -821,9 +872,9 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         VerifyPlay changedFocus = new VerifyPlay(false);
         // Keep focus through snapshot validation and the second controls
         // read, then lose it at the very last check before writing the PNG.
-        changedFocus.onScreen = () -> changedFocus.checksUntilFocusLoss = 3;
+        changedFocus.onScreen = () -> changedFocus.checksUntilFocusLoss = 6;
         changedFocus.check(1, "0!window_changed");
-        assert changedFocus.image.buffer.closed;
+        assert changedFocus.image.buffer.closed && UiAutomation.rootReads == 2;
         for (long hold : new long[]{-1, 0, 900000}) {
             VerifyPlay delayed = new VerifyPlay(false);
             delayed.holdMs = hold;

@@ -16,7 +16,7 @@ public final class UiAutomation {
     public static AccessibilityNodeInfo root;
     public static boolean connected, rejectFlags, cache;
     public static boolean timeout, busy;
-    public static Runnable onIdle;
+    public static Runnable onIdle, onRoot;
     public static int queries, rootReads, clears;
     public static Runnable onQuery;
     private final IUiAutomationConnection connection;
@@ -33,6 +33,7 @@ public final class UiAutomation {
         timeout = false;
         busy = false;
         onIdle = () -> {};
+        onRoot = () -> {};
         cache = true;
         queries = rootReads = clears = 0;
         onQuery = () -> {};
@@ -70,6 +71,7 @@ public final class UiAutomation {
     public AccessibilityNodeInfo getRootInActiveWindow() {
         assert connected && listener != null;
         rootReads++;
+        onRoot.run();
         return root;
     }
 }
