@@ -1,0 +1,384 @@
+"""Short-lived, package-scoped operations over the existing authenticated bridge."""
+
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import android_mcp as bridge
+
+YUU = "com.yuurewards.app"
+SERVICE_ID = YUU + ":id/serviceNameTextView"
+# The current bridge rejects any input outside this portrait viewport.
+WIDTH, HEIGHT = 720, 1280
+BOUNDS = re.compile(r"\[(\d{1,4}),(\d{1,4})\]\[(\d{1,4}),(\d{1,4})\]", re.ASCII)
+PRIVATE = re.compile(
+    r"password|passcode|sign[ _-]?in|log[ _-]?in|verification code|one.time|"
+    r"(?:^|[^a-z])(?:otp|pin)(?:$|[^a-z])|credential|密碼|驗證碼|验证码|登入|登录|一次性密",
+    re.IGNORECASE,
+)
+# Snapshot text is opt-in by vocabulary. Never dump a hierarchy, even on errors.
+LABELS = {
+    "主頁",
+    "任務",
+    "探索",
+    "最新優惠",
+    "yuu 玩樂",
+    "Playtime",
+    "應用程式",
+    "進行中",
+    "幫助",
+    "打開目錄",
+    "關閉",
+    "返回",
+    "取消",
+    "更多",
+    "設定",
+    "全部",
+    "為你推薦",
+    "Settings",
+    "Help",
+    "Home",
+    "Back",
+    "Close",
+    "Cancel",
+    "Apps",
+    "Active",
+    "Next",
+    "Search",
+    "yuu",
+    "常見問題 & 支援",
+}
+
+
+class Failure(Exception):
+    """Only fixed, non-personal reason codes cross the CLI boundary."""
+
+
+@dataclass(frozen=True)
+class Node:
+    text: str
+    desc: str
+    rid: str
+    bounds: tuple[int, int, int, int]
+    enabled: bool
+    clickable: bool
+
+    def matches(self, text: str | None, rid: str | None) -> bool:
+        return (text is None or text in (self.text, self.desc)) and (
+            rid is None or self.rid == rid
+        )
+
+    def summary(self, app: str) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "bounds": self.bounds,
+            "enabled": self.enabled,
+            "clickable": self.clickable,
+        }
+        label = next((s for s in (self.text, self.desc) if s in LABELS), None)
+        if label:
+            data["text"] = label
+        if re.fullmatch(
+            re.escape(app) + r":id/[a-zA-Z_]{1,48}|simple-tab-[012]", self.rid
+        ):
+            data["id"] = self.rid
+        return data
+
+
+@dataclass
+class Screen:
+    nodes: list[Node]
+    truncated: bool
+
+    def has(self, text: str | None, rid: str | None = None) -> bool:
+        return any(n.matches(text, rid) for n in self.nodes)
+
+    def target(self, text: str | None, rid: str | None) -> Node:
+        if self.truncated:
+            raise Failure("truncated_ui")
+        matches = [n for n in self.nodes if n.matches(text, rid)]
+        if not matches:
+            raise Failure("not_found")
+        if len(matches) > 1:
+            raise Failure("ambiguous")
+        node = matches[0]
+        if not node.enabled:
+            raise Failure("disabled")
+        # yuu exposes the service tile's TextView, not its clickable container.
+        tile = node.matches("yuu 玩樂", SERVICE_ID) and self.has("主頁")
+        if node.bounds == (0, 0, WIDTH, HEIGHT) or not (node.clickable or tile):
+            raise Failure("not_actionable")
+        return node
+
+
+def parse_screen(raw: Any, app: str) -> Screen:
+    if not isinstance(raw, list) or len(raw) > 150:
+        raise Failure("invalid_ui")
+    visible = []
+    for row in raw:
+        if not isinstance(row, dict) or row.get("package") != app:
+            raise Failure("wrong_app")
+        fields: list[str] = []
+        for name in ("text", "content-desc", "resource-id", "bounds"):
+            field = row.get(name)
+            if not isinstance(field, str) or len(field) > 160:
+                raise Failure("invalid_ui")
+            fields.append(field)
+        text, desc, rid, bounds = fields
+        if PRIVATE.search(f"{text} {desc} {rid}"):
+            raise Failure("private_screen")
+        match = BOUNDS.fullmatch(bounds)
+        if not match:
+            raise Failure("invalid_bounds")
+        left, top, right, bottom = map(int, match.groups())
+        if not (left < right and top < bottom):
+            continue  # Android also includes clipped and off-screen nodes.
+        if right > WIDTH or bottom > HEIGHT:
+            raise Failure("unsupported_viewport")
+        visible.append(
+            Node(
+                text,
+                desc,
+                rid,
+                (left, top, right, bottom),
+                row.get("enabled") == "true",
+                row.get("clickable") == "true",
+            )
+        )
+    return Screen(visible, len(raw) == 150)
+
+
+def read(action: str) -> Any:
+    try:
+        value = bridge.command(action)
+    except bridge.ToolError as err:
+        message = str(err)
+        if message.startswith("Private mode."):
+            raise Failure("private") from None
+        if message.startswith(("Sign-in window.", "Password field visible.")):
+            raise Failure("private_screen") from None
+        if message in (
+            "Cannot verify the foreground window.",
+            "Could not read the UI hierarchy.",
+        ):
+            raise Failure("transition") from None
+        if message.startswith("yuu is not responding."):
+            raise Failure("not_responding") from None
+        raise Failure("bridge_unavailable") from None
+    except (KeyError, TypeError, ValueError):
+        raise Failure("invalid_reply") from None
+    return value
+
+
+def diagnostics(action: str) -> dict[str, Any]:
+    """Keep unknown server fields and error strings out of agent output."""
+    data = read(action)
+    if not isinstance(data, dict):
+        raise Failure("invalid_reply")
+    extra: dict[str, Any] = {}
+    flags: tuple[str, ...]
+    if action == "status":
+        if data.get("private") is True:
+            return {"private": True}
+        flags = ("private", "setup_required", "booted", "play_store", "yuu")
+        if data.get("private") is not False:
+            raise Failure("invalid_reply")
+        if "android_version" in data:
+            version = data["android_version"]
+            if not isinstance(version, str) or not re.fullmatch(
+                r"[0-9]{1,2}(?:\.[0-9]{1,2})?", version
+            ):
+                raise Failure("invalid_reply")
+            extra["android_version"] = version
+    else:
+        flags = ("display_asleep", "yuu_foreground", "yuu_anr_dialog")
+        for key in ("uptime_s", "load_1m", "available_mib"):
+            value = data.get(key)
+            if value is not None and (
+                type(value) not in (int, float) or not 0 <= value < 1e12
+            ):
+                raise Failure("invalid_reply")
+            extra[key] = value
+        for key, choices in (
+            ("yuu_usage_mode", ("allow", "ignore", "deny", "default", "foreground")),
+            ("yuu_installer", ("unrecorded", "play", "shell")),
+        ):
+            value = data.get(key)
+            if value is not None and value not in choices:
+                raise Failure("invalid_reply")
+            extra[key] = value
+    for key in flags:
+        if key not in data or (
+            data[key] is not None and not isinstance(data[key], bool)
+        ):
+            raise Failure("invalid_reply")
+        extra[key] = data[key]
+    return extra
+
+
+class Phone:
+    def __init__(self, app: str = YUU, timeout: int = 20):
+        self.app = app
+        self.timeout = timeout
+        self.effect: str | None = None
+
+    def ready(self, *, wake: bool = False, launch: bool = False) -> dict[str, Any]:
+        status = diagnostics("status")
+        if status.get("private") is not False:
+            raise Failure("private")
+        if (
+            status.get("setup_required") is not False
+            or status.get("booted") is not True
+            or status.get("play_store") is not True
+        ):
+            raise Failure("not_ready")
+        if self.app == YUU and status.get("yuu") is not True:
+            raise Failure("not_installed")
+        health = diagnostics("health")
+        if health.get("yuu_anr_dialog") is True:
+            raise Failure("not_responding")
+        if wake:
+            if health.get("display_asleep") is not True:
+                raise Failure("sleep_unconfirmed")
+        elif health.get("display_asleep") is not False:
+            raise Failure("check_display")
+        elif health.get("yuu_anr_dialog") is not False:
+            raise Failure("check_foreground")
+        elif (
+            self.app == YUU and not launch and health.get("yuu_foreground") is not True
+        ):
+            raise Failure("wrong_app")
+        return health
+
+    def screen(self) -> Screen:
+        return parse_screen(read("ui"), self.app)
+
+    def wait(self, test: Callable[[Screen], bool]) -> Screen:
+        # Poll only reads. Each individual RPC has its own bridge timeout.
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                screen = self.screen()
+                if test(screen):
+                    return screen
+            except Failure as err:
+                if str(err) != "transition":
+                    raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Failure("timeout")
+            time.sleep(min(0.5, remaining))
+
+    def send(self, action: str, *args: int) -> None:
+        self.effect = "unknown"
+        try:
+            result = bridge.command(action, *args)
+        except (bridge.ToolError, KeyError, TypeError, ValueError):
+            raise Failure("check_before_retry") from None
+        if not isinstance(result, dict):
+            raise Failure("check_before_retry")
+        if action == "yuu":
+            if result.get("requested") != "yuu" or result.get("foreground") not in (
+                YUU,
+                "unknown",
+            ):
+                raise Failure("launch_unverified")
+        elif result.get("ok") is not True or len(result) != 1:
+            raise Failure("check_before_retry")
+        self.effect = "acknowledged"
+
+    def tap(
+        self,
+        before: Screen,
+        text: str | None,
+        rid: str | None,
+        *,
+        dry_run: bool = False,
+    ) -> Node:
+        target = before.target(text, rid)
+        if not dry_run:
+            # Narrow the UI race without assuming an old index still means the same thing.
+            fresh = self.screen()
+            if fresh.target(text, rid) != target or playtime(before) != playtime(fresh):
+                raise Failure("changed_target")
+            left, top, right, bottom = target.bounds
+            self.send("tap", (left + right) // 2, (top + bottom) // 2)
+        return target
+
+    def open_yuu(self) -> Screen:
+        health = self.ready(launch=True)
+        if health.get("yuu_foreground") is not True:
+            if health.get("yuu_foreground") is not False:
+                raise Failure("check_foreground")
+            uptime, load = health.get("uptime_s"), health.get("load_1m")
+            if uptime is None or load is None or (uptime < 300 and load > 2):
+                raise Failure("boot_busy")
+            self.send("yuu")
+        return self.wait(lambda s: bool(s.nodes))
+
+    def games(self, active: bool) -> dict[str, Any]:
+        screen = self.open_yuu()
+        # A cold start can surface a splash screen before the home tile appears.
+        if self.effect and not (yuu_home(screen) or screen.has("Playtime")):
+            screen = self.wait(lambda s: yuu_home(s) or s.has("Playtime"))
+        if yuu_home(screen):
+            self.tap(screen, "yuu 玩樂", SERVICE_ID)
+            screen = self.wait(playtime)
+        elif screen.has("Playtime") and not playtime(screen):
+            screen = self.wait(playtime)
+        if not playtime(screen):
+            raise Failure("need_yuu_home")
+        tab = "active" if active else "catalog"
+        if empty_tab(screen) != tab:
+            title, rid = (
+                ("進行中", "simple-tab-1") if active else ("應用程式", "simple-tab-0")
+            )
+            self.tap(screen, title, rid)
+            screen = self.wait(
+                lambda s: (
+                    playtime(s)
+                    and (empty_tab(s) == tab or (not empty_tab(s) and content(s)))
+                )
+            )
+        if empty_tab(screen) == tab:
+            return {"tab": tab, "state": "empty"}
+        # No verified game-card schema yet. Never infer eligibility from a missing banner.
+        return {"tab": tab, "state": "inspect"}
+
+
+def yuu_home(screen: Screen) -> bool:
+    return screen.has("主頁") and screen.has("yuu 玩樂", SERVICE_ID)
+
+
+def playtime(screen: Screen) -> bool:
+    return (
+        screen.has("Playtime")
+        and screen.has("應用程式", "simple-tab-0")
+        and screen.has("進行中", "simple-tab-1")
+    )
+
+
+def empty_tab(screen: Screen) -> str | None:
+    catalog = screen.has("noCampaignsImage") and any(
+        n.text.startswith("目前沒有符合您玩的遊戲") for n in screen.nodes
+    )
+    active = screen.has("準備好賺取了嗎？") and screen.has("打開目錄")
+    if screen.truncated or (catalog and active):
+        raise Failure("unverified_playtime")
+    if catalog:
+        return "catalog"
+    if active:
+        return "active"
+    return None
+
+
+def content(screen: Screen) -> bool:
+    return any(
+        n.clickable
+        and n.enabled
+        and (n.text or n.desc)
+        and not n.rid.startswith("simple-tab-")
+        and n.text not in ("關閉", "Playtime")
+        for n in screen.nodes
+    )

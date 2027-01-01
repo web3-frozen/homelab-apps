@@ -283,6 +283,50 @@ phone="$HOME/.local/share/t3-android"
   to kubelet's device plugin directory. The admission policy reserves its
   extended resource for this namespace. Do not grant the emulator privileged mode.
 
+## Android CLI for recurring agent tasks
+
+The [CLI](../../scripts/cli-anything-android) shares the installed Python
+environment, client identity and control bridge with MCP. It needs no local
+ADB, new listener or Android deployment. For agent use, put `--json` before
+the verb and request the narrowest result that answers the question.
+
+```bash
+cli-anything-android --json status
+cli-anything-android --json health
+cli-anything-android --json yuu open
+cli-anything-android --json yuu games
+cli-anything-android --json yuu games --active
+```
+
+The last three commands may open yuu or switch views. The games commands
+recognize the Traditional Chinese home tile and Playtime tabs. They report
+`empty` only on a recognized empty view. `inspect` needs a closer look.
+Neither establishes why a game is unavailable. Checking a tab never installs,
+launches or plays a game. Leave sign-in and Play confirmation to the operator.
+
+Use `--help` for commands or `repl` for an interactive terminal. The default
+package is yuu. Use `--app` for another already-open app. The CLI filters
+snapshot labels and IDs, omits free text, and keeps no UI history. For example,
+check the Active tab without tapping it.
+
+```bash
+cli-anything-android --json --timeout 5 wait --id simple-tab-1
+cli-anything-android --json tap --text '進行中' --id simple-tab-1 --dry-run
+```
+
+Remove `--dry-run` only for an intended tap. The selector must resolve to one
+enabled, actionable target on two reads. `--expect` verifies text visibility
+after a tap. Choose text unique to the next view. Each wait has a polling
+budget of 0–60 seconds. A final bridge call can finish later. Exit codes
+are 0 for a result, 1 for a refused or unverified operation and 2 for usage.
+Check the result fields even on success, including `private` and `state`.
+
+The input lock covers this installation only. Avoid simultaneous MCP or
+viewer gestures. The window can still change between a read and input.
+An error with `effect=unknown` means the last action may have reached Android.
+`effect=acknowledged` means Android accepted an action and a later check failed.
+Read the current state before doing anything else. Never retry a write blindly.
+
 ## Diagnose and stop
 
 If the private URL returns HTTP 503 with `no available server`, check
@@ -447,6 +491,31 @@ uv pip sync --python "$phone/venv/bin/python" --only-binary :all: scripts/androi
 uv pip check --python "$phone/venv/bin/python"
 install -m 0600 scripts/android_mcp.py "$phone/android_mcp.py"
 openssl x509 -in workloads/android/client.crt -noout -dates
+```
+
+To add or refresh the CLI in that environment, install reviewed copies with
+no gestures in flight. Click is already pinned in the client lock. Keep the
+[Android skill](../../skills/cli-anything-android/SKILL.md) in the shared
+T3 skills directory. The following links are for the initial installation.
+When updating, verify existing links instead of replacing unrelated files.
+
+```bash
+set -euo pipefail
+phone="$HOME/.local/share/t3-android"
+install -m 0600 scripts/android_cli.py scripts/android_ui.py "$phone/"
+install -m 0700 scripts/cli-anything-android "$phone/cli-anything-android"
+skill="$HOME/.agents/skills/cli-anything-android"
+install -D -m 0600 skills/cli-anything-android/SKILL.md "$skill/SKILL.md"
+for bin in "$HOME/.local/bin" "$HOME/.local/share/t3-harness/bin"; do
+  mkdir -p "$bin"
+  entry="$bin/cli-anything-android"
+  if [[ -L "$entry" ]]; then
+    test "$entry" -ef "$phone/cli-anything-android"
+  else
+    ln -sT "$phone/cli-anything-android" "$entry"
+  fi
+done
+cli-anything-android --json status
 ```
 
 Before expiry, pause the bridge and generate a replacement on the T3 host

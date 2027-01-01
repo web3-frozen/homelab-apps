@@ -1,0 +1,264 @@
+"""CLI-Anything style entry point for the T3 Android bridge."""
+
+import fcntl
+import json
+import re
+import shlex
+import sys
+from pathlib import Path
+from typing import Any
+
+import click
+
+if __name__ == "__main__":
+    # -I ignores PYTHONPATH and the working directory. Load the reviewed siblings.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from android_ui import PRIVATE, YUU, Failure, Phone, diagnostics
+
+
+@click.group(
+    invoke_without_command=True,
+    context_settings={"help_option_names": ["-h", "--help"]},
+)
+@click.option("--json", "compact", is_flag=True, help="Emit one compact JSON object.")
+@click.option(
+    "--app",
+    default=YUU,
+    show_default=True,
+    help="Require this foreground package for UI commands.",
+)
+@click.option(
+    "--timeout",
+    type=click.IntRange(0, 60),
+    default=20,
+    show_default=True,
+    help="Seconds to poll for a state, excluding a final in-flight read.",
+)
+@click.pass_context
+def cli(ctx: click.Context, compact: bool, app: str, timeout: int) -> Any:
+    """Operate the T3 Android test phone. Never supply secrets or sign-in data."""
+    if (
+        not re.fullmatch(r"[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+", app, re.ASCII)
+        or len(app) > 128
+    ):
+        raise Failure("invalid_app")
+    if app in ("com.android.vending", "com.google.android.gms", "com.android.systemui"):
+        raise Failure("protected_app")
+    if ctx.invoked_subcommand == "yuu" and app != YUU:
+        raise Failure("wrong_app")
+    ctx.obj.app = app
+    ctx.obj.timeout = timeout
+    if ctx.invoked_subcommand in ("yuu", "tap", "swipe", "key"):
+        # Serialize compound gestures from this install without persisting UI state.
+        lock = ctx.with_resource(Path(__file__).open("rb"))  # noqa: SIM115 - Click owns the context
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failure("cli_busy") from None
+    if ctx.invoked_subcommand is None:
+        if compact:
+            return {"commands": sorted(cli.commands)}
+        click.echo(ctx.get_help())
+    return None
+
+
+@cli.command()
+def status() -> Any:
+    """Check private mode, boot, Play Store and yuu availability."""
+    return diagnostics("status")
+
+
+@cli.command()
+def health() -> Any:
+    """Read bounded device diagnostics without capturing the screen."""
+    return diagnostics("health")
+
+
+@cli.command()
+@click.pass_obj
+def snapshot(phone: Phone) -> Any:
+    """Show controls, stable IDs and known navigation labels. Omit free text."""
+    phone.ready()
+    screen = phone.screen()
+    items = []
+    for node in screen.nodes:
+        item = node.summary(phone.app)
+        if node.clickable or "id" in item or "text" in item:
+            items.append(item)
+    return {
+        "app": phone.app,
+        "truncated": screen.truncated,
+        "elements": items,
+    }
+
+
+def selector(text: str | None, rid: str | None) -> None:
+    if not (text or rid) or any(
+        s is not None
+        and (
+            not 0 < len(s) < 160
+            or not s.isprintable()
+            or PRIVATE.search(s)
+            or re.search(r"@|://|\d{4,}", s)
+        )
+        for s in (text, rid)
+    ):
+        raise Failure("invalid_selector")
+
+
+@cli.command()
+@click.option("--text", help="Exact text or accessibility description.")
+@click.option(
+    "--id", "rid", help="Exact resource ID. Combine with --text to narrow matches."
+)
+@click.pass_obj
+def wait(phone: Phone, text: str | None, rid: str | None) -> Any:
+    """Wait for a visible match. Only read the screen."""
+    selector(text, rid)
+    phone.ready()
+    screen = phone.wait(lambda s: s.has(text, rid))
+    return {
+        "matches": sum(n.matches(text, rid) for n in screen.nodes),
+        "truncated": screen.truncated,
+    }
+
+
+@cli.command()
+@click.option("--text", help="Exact visible text or accessibility description.")
+@click.option("--id", "rid", help="Exact resource ID.")
+@click.option("--expect", help="Wait for exact text after tapping once.")
+@click.option(
+    "--dry-run", is_flag=True, help="Resolve and show the target without touching it."
+)
+@click.pass_obj
+def tap(
+    phone: Phone, text: str | None, rid: str | None, expect: str | None, dry_run: bool
+) -> Any:
+    """Tap a unique, enabled target after checking it again."""
+    selector(text, rid)
+    if expect is not None:
+        selector(expect, None)
+    phone.ready()
+    target = phone.tap(phone.screen(), text, rid, dry_run=dry_run)
+    if dry_run:
+        return {"dry_run": True, "target": target.summary(phone.app)}
+    if expect is not None:
+        phone.wait(lambda s: s.has(expect))
+    return {"tapped": True, "verified": expect is not None}
+
+
+@cli.command()
+@click.argument("direction", type=click.Choice(["up", "down", "left", "right"]))
+@click.pass_obj
+def swipe(phone: Phone, direction: str) -> Any:
+    """Swipe once inside the current portrait viewport."""
+    phone.ready()
+    screen = phone.screen()
+    if not screen.nodes or screen.truncated:
+        raise Failure("check_screen")
+    x1, y1, x2, y2 = (
+        (360, 990, 360, 350) if direction in ("up", "down") else (590, 640, 130, 640)
+    )
+    if direction in ("down", "right"):
+        x1, y1, x2, y2 = x2, y2, x1, y1
+    phone.send("swipe", x1, y1, x2, y2, 500)
+    return {"swiped": direction}
+
+
+@cli.command()
+@click.argument("name", type=click.Choice(["back", "home", "wake"]))
+@click.pass_obj
+def key(phone: Phone, name: str) -> Any:
+    """Navigate once or wake a confirmed sleeping display. Never unlock."""
+    phone.ready(wake=name == "wake")
+    if name != "wake" and not phone.screen().nodes:
+        raise Failure("check_screen")
+    phone.send(name)
+    return {"key": name}
+
+
+@cli.group()
+def yuu() -> None:
+    """Navigate the installed yuu app without installing or playing a game."""
+
+
+@yuu.command("open")
+@click.pass_obj
+def open_app(phone: Phone) -> Any:
+    """Open yuu if necessary and verify its UI."""
+    phone.open_yuu()
+    return {"app": YUU}
+
+
+@yuu.command()
+@click.option(
+    "--active", is_flag=True, help="Inspect the Active tab instead of the catalogue."
+)
+@click.pass_obj
+def games(phone: Phone, active: bool) -> Any:
+    """Check yuu Play from the Traditional Chinese home screen or Playtime."""
+    return phone.games(active)
+
+
+@cli.command()
+@click.pass_context
+def repl(ctx: click.Context) -> None:
+    """Interactive mode with no persistent history. Type help or exit."""
+    if not sys.stdin.isatty():
+        raise Failure("terminal_required")
+    defaults = ["--app", ctx.obj.app, "--timeout", str(ctx.obj.timeout)]
+    if ctx.find_root().params["compact"]:
+        defaults.append("--json")
+    while True:
+        try:
+            args = shlex.split(input("android> "))
+        except EOFError:
+            break
+        except ValueError:
+            click.echo("Invalid quoting.")
+            continue
+        if args in (["exit"], ["quit"]):
+            break
+        if args and "repl" not in args:
+            main(["--help"] if args == ["help"] else [*defaults, *args])
+
+
+def main(argv: list[str]) -> int:
+    if not argv and sys.stdin.isatty():
+        argv = ["repl"]
+    phone = Phone()
+    code = 0
+    try:
+        result = cli.main(
+            args=argv,
+            prog_name="cli-anything-android",
+            standalone_mode=False,
+            obj=phone,
+        )
+        if not isinstance(result, dict):
+            return 0
+        body = {"ok": True, **result}
+    except (click.ClickException, click.Abort):
+        body, code = (
+            {"ok": False, "error": "usage", "hint": "cli-anything-android --help"},
+            2,
+        )
+    except Failure as err:
+        body, code = {"ok": False, "error": str(err)}, 1
+    if code and phone.effect:
+        body["effect"] = phone.effect
+    compact = "--json" in argv
+    click.echo(
+        json.dumps(
+            body,
+            ensure_ascii=False,
+            indent=None if compact else 2,
+            separators=(",", ":") if compact else None,
+        )
+    )
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
