@@ -15,6 +15,21 @@ SIZE = b"Physical size: 1200x2670\n"
 HOME = "example.launcher"
 
 
+def window(
+    index=0, package=APP, title=None, frame="[0,0][1200,2670]", kind="BASE_APPLICATION"
+):
+    title = title or package + "/.Main"
+    return (
+        f"  Window #{index} Window{{beef u0 {title}}}:\n"
+        "    mDisplayId=0 rootTaskId=7\n"
+        f"    mOwnerUid=10378 showForAllUsers=false package={package} appop=NONE\n"
+        f"    mAttrs={{ty={kind} fmt=RGBX_8888}}\n"
+        "    mHasSurface=true isReadyForDisplay()=true\n"
+        f"    Frames: parent=[0,0][1200,2670] display=[0,0][1200,2670] frame={frame} last={frame}\n"
+        "    isOnScreen=true\n    isVisible=true\n"
+    ).encode()
+
+
 def element(label, rid="", *, package=APP, extra="", bounds="[100,100][300,200]"):
     return (
         f'<node package="{package}" text="{label}" resource-id="{rid}" '
@@ -45,6 +60,7 @@ def device(tmp_path, monkeypatch):
         ("getprop", "sys.boot_completed"): b"1\n",
         ("wm", "size"): SIZE,
         ("dumpsys", "window", "policy"): POLICY,
+        ("dumpsys", "window", "windows"): window(),
         ("dumpsys", "window", "displays"): DISPLAY + FOCUS,
         ("pm", "list", "packages", APP): ("package:" + APP + "\n").encode(),
         ("pm", "list", "packages", control.STORE): (
@@ -177,10 +193,15 @@ def test_no_arbitrary_actions_or_offscreen_input(device, command):
 def test_launch_is_explicit_and_never_discloses_other_apps(device):
     phone, replies = device
     replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
-        APP.encode(), HOME.encode()
+        APP.encode() + b"/.Main", HOME.encode() + b"/.Launcher"
     )
-    assert phone.physical_home(HOME)
-    assert not phone.physical_home("com.android.launcher3")
+    replies["dumpsys", "window", "windows"] = window(
+        package=HOME, title=HOME + "/.Launcher"
+    )
+    assert phone.physical_home(HOME + "/.Launcher")
+    assert phone.physical_home(HOME + "/" + HOME + ".Launcher")
+    assert not phone.physical_home(HOME + "/.Other")
+    assert not phone.physical_home("com.android.launcher3/.Launcher")
     assert phone.dispatch(["yuu"]) == {"requested": "yuu", "foreground": "unknown"}
     assert len([c for c in phone.adb.call_args_list if "start" in c.args]) == 1
     assert not inputs(phone)
@@ -237,3 +258,79 @@ def test_changed_focus_while_reading_never_injects_input(device, monkeypatch):
     with pytest.raises(phone.Refused):
         phone.dispatch(["tap", 200, 150])
     assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        window(frame="[0,0][600,2670]"),
+        window() + window(1, "example.foreign"),
+        window(package="example.overlay", title="Overlay") + window(1),
+        window(
+            package="com.android.systemui",
+            title="NotificationShade",
+            kind="NOTIFICATION_SHADE",
+        )
+        + window(1),
+        window(package="example.overlay", title=APP + "/.Main"),
+        window().replace(b"mDisplayId=0", b"mDisplayId=1"),
+        window().replace(b"mHasSurface=true", b"mHasSurface=false"),
+        window().replace(b"isVisible=true", b"isVisible=false"),
+        window().replace(b"Window #0", b"Window #1"),
+    ],
+)
+def test_multitasking_and_obscured_surfaces_block_capture_and_input(device, data):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = data
+    with pytest.raises(phone.Refused):
+        phone.require_operator_screen()
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["tap", 200, 150])
+    assert not inputs(phone)
+
+
+def test_system_bars_never_receive_touches(device):
+    phone, replies = device
+    status = window(
+        package="com.android.systemui",
+        title="StatusBar",
+        frame="[0,0][1200,100]",
+        kind="STATUS_BAR",
+    )
+    navigation = window(
+        1,
+        package="com.android.systemui",
+        title="NavigationBar0",
+        frame="[0,2580][1200,2670]",
+        kind="NAVIGATION_BAR",
+    )
+    replies["dumpsys", "window", "windows"] = status + navigation + window(2)
+    assert phone.require_operator_screen() == APP + "/.Main"
+    assert phone.dispatch(["tap", 200, 150]) == {"ok": True}
+    for cmd in ([200, 50], [400, 2600]):
+        with pytest.raises(phone.Refused):
+            phone.gesture("tap", cmd)
+    assert inputs(phone) == [call("shell", "input", "tap", "200", "150")]
+
+
+def test_non_navigation_page_cannot_receive_keys_or_swipes(device):
+    phone, replies = device
+    replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
+        element("unrelated-user-value")
+    )
+    for cmd in (["home"], ["back"], ["swipe", 600, 2065, 600, 730, 500]):
+        with pytest.raises(phone.Refused):
+            phone.dispatch(cmd)
+    assert not inputs(phone)
+
+
+def test_no_physical_desktop_resume_without_owner(device):
+    phone, _ = device
+    marker = phone.STATE / "private"
+    marker.touch()
+    for action in ("resume", "begin-login", "end-login"):
+        with pytest.raises(SystemExit, match="authenticated viewer"):
+            phone.private_mode(action)
+        assert marker.exists()
+    phone.adb.assert_not_called()

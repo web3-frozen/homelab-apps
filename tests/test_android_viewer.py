@@ -1377,7 +1377,7 @@ def test_https_identity_boundary_frame_stream_and_revocation(
 def physical_mode(view, monkeypatch):
     monkeypatch.setattr(view.phone, "PHYSICAL", True)
     guard = Mock(return_value="com.yuurewards.app/.Main")
-    home = Mock(side_effect=lambda package: package == "test.launcher")
+    home = Mock(side_effect=lambda window: window == "test.launcher/.Home")
     monkeypatch.setattr(view.phone, "require_operator_screen", guard)
     monkeypatch.setattr(view.phone, "physical_home", home)
     return guard, home
@@ -1586,8 +1586,8 @@ def test_physical_actions_route_guard_home_and_no_device_settings(view, monkeypa
     monkeypatch.setattr(view.time, "sleep", Mock())
     assert view.session.action(owner, TAB, command) == {"private": False}
     assert physical_home.call_args_list == [
-        call("com.android.launcher3"),
-        call("test.launcher"),
+        call("com.android.launcher3/.Launcher"),
+        call("test.launcher/.Home"),
     ]
     gesture.assert_called_once_with("home", [])
     assert not (phone.STATE / "private").exists()
@@ -1608,6 +1608,7 @@ def test_physical_page_static_config_and_no_sideload_ui(view, https, monkeypatch
     assert '<body class="physical" data-backend="seeker">' in html
     assert "aspect-ratio: 400 / 890" in html
     assert "SEEKER" in html and "Android 16" not in html
+    assert 'data-action="wake"' not in html and "篩選後" in html
     assert 'id="install"' not in html and "yuu-apk" not in html
     assert "Aptoide" not in html and "APK" not in html
     assert '<script src="/viewer.js" defer></script>' in html
@@ -1623,3 +1624,28 @@ def test_physical_page_static_config_and_no_sideload_ui(view, https, monkeypatch
     assert 'data-backend="emulator"' in emulator
     assert "ANDROID 16" in emulator and 'id="install"' in emulator
     assert "{{" not in emulator and "{{" not in html
+
+
+def test_slow_physical_check_cannot_release_expired_frame(view, monkeypatch):
+    guard, _ = physical_mode(view, monkeypatch)
+    owner = grant(view, monkeypatch)
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.connection = Mock()
+    viewer.wfile = Mock()
+    start = time.monotonic()
+    now = start
+
+    def slow_check():
+        nonlocal now
+        now = start + 10
+        return "com.yuurewards.app/.Main"
+
+    monkeypatch.setattr(view.time, "monotonic", lambda: now)
+    guard.side_effect = slow_check
+    assert viewer.send_event(owner, b"data:frame", until=start + 2) is False
+    viewer.wfile.write.assert_not_called()
+    now = start
+    view.session.idle = start + 1
+    with pytest.raises(view.Denied):
+        viewer.send_event(owner, b"data:frame", until=start + 60)
+    viewer.wfile.write.assert_not_called()

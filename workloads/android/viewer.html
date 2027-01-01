@@ -81,7 +81,7 @@
         <div class="buttons">
           <button data-action="back">返回</button>
           <button data-action="home">主畫面</button>
-          <button data-action="wake">喚醒</button>
+          {{WAKE_CONTROL}}
         </div>
       </div>
       <p id="status" role="status" aria-live="polite">可直接交給 Agent，毋須開啟 yuu 或手機畫面。要自行登入或操作，請選擇「顯示手機畫面」。</p>
@@ -90,7 +90,7 @@
         <button id="resume">交給 Agent</button>
         <button id="start" class="primary">顯示手機畫面</button>
         <div id="confirm" hidden>
-          <p id="warning">確認後，手機會返回 Android 主畫面。Agent 將可以查看和操作手機，包括 App 顯示的個人資料。請先完成登入及驗證。</p>
+          <p id="warning">{{HANDOFF_WARNING}}</p>
           <div class="buttons"><button id="cancel">取消</button><button id="allow" aria-describedby="warning" class="primary" disabled>確認恢復</button></div>
         </div>
         <button id="close">結束操作，保持暫停</button>

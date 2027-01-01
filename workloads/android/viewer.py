@@ -482,7 +482,7 @@ class Session:
                 )
                 package = window.partition("/")[0]
                 at_home = (
-                    phone.physical_home(package)
+                    phone.physical_home(window)
                     if physical()
                     else package
                     in {
@@ -521,6 +521,8 @@ def render_page() -> bytes:
             "TOUCH_HEIGHT": str(PHYSICAL_HEIGHT),
             "INTRO": "請先在 Seeker 解鎖，保持直向並返回主畫面。用下方按鈕開啟 yuu 或商店頁，只有這兩個應用程式可接收點按和滑動。",
             "PACKAGE_CONTROLS": "",
+            "WAKE_CONTROL": "",
+            "HANDOFF_WARNING": "確認後，Seeker 會返回主畫面。Agent 可查看裝置狀態、開啟 yuu，並按篩選後的選項前往「yuu 玩樂」。請先在手機完成登入及驗證。",
         }
     else:
         values = {
@@ -532,6 +534,8 @@ def render_page() -> bytes:
             "CANVAS_HEIGHT": str(HEIGHT),
             "TOUCH_WIDTH": "720",
             "TOUCH_HEIGHT": "1280",
+            "WAKE_CONTROL": '<button data-action="wake">喚醒</button>',
+            "HANDOFF_WARNING": "確認後，手機會返回 Android 主畫面。Agent 將可以查看和操作手機，包括 App 顯示的個人資料。請先完成登入及驗證。",
             "INTRO": "點按或滑動手機畫面。可直接安裝已核對發行商簽名的 yuu HK &amp; Macau，或使用 Google Play。",
             "PACKAGE_CONTROLS": (
                 '        <div class="buttons" id="package" hidden>\n'
@@ -762,6 +766,11 @@ class Viewer(BaseHTTPRequestHandler):
                 return False
             if physical() and event.startswith(b"data:"):
                 require_operator_screen()
+                # The device check can outlast either deadline.
+                session.check(cookie)
+                require(session.tab)
+                if until is not None and time.monotonic() >= until:
+                    return False
             timeout = self.connection.gettimeout()
             try:
                 self.connection.settimeout(WRITE_TIMEOUT)
