@@ -336,6 +336,23 @@ def test_no_physical_desktop_resume_without_owner(device):
     phone.adb.assert_not_called()
 
 
+def test_only_owner_can_go_back_from_painted_yuu_login(device):
+    phone, replies = device
+    title = APP + "/.LoginActivity"
+    replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+        b".Main", b".LoginActivity"
+    )
+    replies["dumpsys", "window", "windows"] = window(title=title)
+    surface = phone.require_operator_screen()
+    with pytest.raises(phone.Refused, match="Sign-in window"):
+        phone.dispatch(["back"])
+    with pytest.raises(phone.Refused):
+        phone.gesture("back", [], expected=(title, b"old"))
+    assert not inputs(phone)
+    phone.gesture("back", [], expected=surface)
+    assert inputs(phone) == [call("shell", "input", "keyevent", "KEYCODE_BACK")]
+
+
 @pytest.mark.parametrize(
     "cmd",
     [

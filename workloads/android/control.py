@@ -966,7 +966,13 @@ def gesture(
 ) -> dict[str, bool]:
     """The operator page sends only bounded touches and fixed navigation keys."""
     if action in KEYS and not args:
-        if PHYSICAL and expected is not None and require_yuu_window() != expected:
+        # Agent navigation filters sign-in activities before supplying a
+        # surface. The owner can also go Back from their painted yuu login.
+        if (
+            PHYSICAL
+            and expected is not None
+            and (expected[0].partition("/")[0] != YUU or unlocked_window() != expected)
+        ):
             raise Refused(OFF_SCREEN)
         code = {"wake": "WAKEUP", "delete": "DEL"}.get(action, action.upper())
         check_deadline(until)
