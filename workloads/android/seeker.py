@@ -13,7 +13,9 @@ from pathlib import Path
 ADB = "/opt/android/platform-tools/adb"
 HOME = Path("/data/usb")
 NODES = Path("/dev/bus/usb")
-SOCKET = "tcp:127.0.0.1:5037"
+# ADB's listener parser recognises the literal "localhost" as loopback.
+# A numeric host is valid for clients but rejected by the server's -L option.
+SOCKET = "tcp:localhost:5037"
 PRODUCT = ("0e8d", "201d")
 
 
