@@ -235,10 +235,15 @@ def resume(phone: Phone) -> Any:
 
 
 @yuu.command("recent-game")
+@click.option(
+    "--this-boot",
+    is_flag=True,
+    help="Check this boot, up to 12 hours. Requires awake, unlocked yuu Play.",
+)
 @click.pass_obj
-def recent_game(phone: Phone) -> Any:
+def recent_game(phone: Phone, this_boot: bool) -> Any:
     """Identify a single recent Play game on the Seeker. No UI, wake or launch."""
-    return phone.recent_game()
+    return phone.recent_game(this_boot=this_boot)
 
 
 @yuu.command("open")

@@ -1009,7 +1009,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "2e2c900e123ac0f30350f6c7da584fc7f7821641234b3c2c30c54d5e0352f208"
+GAME_DIGEST = "610b98e4084117b0db7113b38f326591033b876c3519f89480f3d7bd81af96f7"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
@@ -1028,9 +1028,12 @@ DISPLAY_COMMAND = HELPER_COMMAND.replace("@digest@", DISPLAY_DIGEST).replace(
 GAME_COMMAND = HELPER_COMMAND.replace("@digest@", GAME_DIGEST).replace(
     "@class@", "SeekerGame"
 )
+BOOT_GAME_COMMAND = HELPER_COMMAND.replace("@digest@", GAME_DIGEST).replace(
+    "@class@", "SeekerGame this-boot"
+)
 
 
-def recent_game() -> dict[str, str]:
+def recent_game(*, this_boot: bool = False) -> dict[str, str]:
     """Only one recent Play game. No package argument or access to app content."""
     error = "Game check unavailable."
     # During startup TrustManager assumes a missing lock-state record is locked.
@@ -1045,7 +1048,8 @@ def recent_game() -> dict[str, str]:
         payload = GAME_DEX.read_bytes()
         if hashlib.sha256(payload).hexdigest() != GAME_DIGEST:
             raise Refused(error)
-        command = GAME_COMMAND.replace("@size@", str(len(payload)))
+        template = BOOT_GAME_COMMAND if this_boot else GAME_COMMAND
+        command = template.replace("@size@", str(len(payload)))
         result = subprocess.run(
             [*adb_prefix(), "shell", "-T", command],
             input=payload,
@@ -1349,11 +1353,11 @@ def dispatch(request: Any) -> Any:
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
-    if action == "recent-game":
+    if action in ("recent-game", "boot-game"):
         if not PHYSICAL or args:
             raise Refused("Game check unavailable.")
         verify_seeker()
-        return recent_game()
+        return recent_game(this_boot=action == "boot-game")
     if not PHYSICAL and SETUP.is_socket():
         return initial_setup(request)
     if PHYSICAL and request == ["keep-awake"]:

@@ -967,6 +967,23 @@ def test_resume_never_targets_emulator_or_private_session(phone, capsys, wrong):
     assert all(c.args[0] in ("health", "status") for c in send.call_args_list)
 
 
+@pytest.fixture(params=[("recent-game", ()), ("boot-game", ("--this-boot",))])
+def game_lookup(request):
+    return request.param
+
+
+@pytest.mark.parametrize(
+    "extra", ["other.app", "--hours=48", "this-boot", "--this-boot=12"]
+)
+def test_recent_game_accepts_no_package_or_time_range(phone, capsys, extra):
+    _, send = phone
+    assert (
+        run(capsys, "yuu", "recent-game", "--this-boot", extra, success=False)["error"]
+        == "usage"
+    )
+    send.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "response",
     [
@@ -977,11 +994,14 @@ def test_resume_never_targets_emulator_or_private_session(phone, capsys, wrong):
         {"state": "device_locked"},
     ],
 )
-def test_recent_game_cli_only_requests_game_metadata(phone, capsys, response):
+def test_recent_game_cli_only_requests_game_metadata(
+    phone, capsys, response, game_lookup
+):
     state, send = phone
-    state["recent-game"] = response
-    assert run(capsys, "yuu", "recent-game") == {"ok": True, **response}
-    assert send.call_args_list == [call("recent-game")]
+    action, flags = game_lookup
+    state[action] = response
+    assert run(capsys, "yuu", "recent-game", *flags) == {"ok": True, **response}
+    assert send.call_args_list == [call(action)]
 
 
 @pytest.mark.parametrize(
@@ -1000,14 +1020,17 @@ def test_recent_game_cli_only_requests_game_metadata(phone, capsys, response):
         None,
     ],
 )
-def test_recent_game_cli_rejects_unknown_responses(phone, capsys, response):
+def test_recent_game_cli_rejects_unknown_responses(
+    phone, capsys, response, game_lookup
+):
     state, send = phone
-    state["recent-game"] = response
-    assert run(capsys, "yuu", "recent-game", success=False) == {
+    action, flags = game_lookup
+    state[action] = response
+    assert run(capsys, "yuu", "recent-game", *flags, success=False) == {
         "ok": False,
         "error": "invalid_reply",
     }
-    assert send.call_args_list == [call("recent-game")]
+    assert send.call_args_list == [call(action)]
 
 
 @pytest.mark.parametrize(
@@ -1017,11 +1040,14 @@ def test_recent_game_cli_rejects_unknown_responses(phone, capsys, response):
         ("Game check unavailable.", "game_check_unavailable"),
     ],
 )
-def test_recent_game_cli_uses_only_controller_checks(phone, capsys, reason, expected):
+def test_recent_game_cli_uses_only_controller_checks(
+    phone, capsys, reason, expected, game_lookup
+):
     state, send = phone
-    state["recent-game"] = bridge.ToolError(reason)
-    assert run(capsys, "yuu", "recent-game", success=False) == {
+    action, flags = game_lookup
+    state[action] = bridge.ToolError(reason)
+    assert run(capsys, "yuu", "recent-game", *flags, success=False) == {
         "ok": False,
         "error": expected,
     }
-    assert send.call_args_list == [call("recent-game")]
+    assert send.call_args_list == [call(action)]

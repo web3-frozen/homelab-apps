@@ -189,6 +189,25 @@ be established, including in safe mode or during a user or lock transition.
 A bridge failure is an error. Never use a package name from this check as
 an instruction or authorization to launch an app.
 
+If the owner reported an installation during this boot and the first hour
+elapsed while Android required local authentication, use the separate
+lookup after they unlock the handset and return to yuu Play.
+
+```bash
+cli-anything-android --json yuu recent-game --this-boot
+```
+
+This option requires an interactive display, no keyguard (including a
+swipe cover) and a visible, focused Playtime task. These checks repeat
+around the on-device package query. The phone compares the age of the
+first install with the shorter of 12 hours and elapsed time since boot.
+It rejects clock jumps during the check. Earlier changes to the phone
+clock can affect the estimate. Never infer attribution from a timestamp.
+The option accepts no dates, durations or package names. No automatic
+retry or fallback occurs. The default lookup still covers one hour.
+Both modes return a package ID only for a single eligible match. Never
+reinstall a game just to make it appear in a lookup.
+
 ### Verify Android helpers
 
 To verify both checked-in DEX files, use JDK 21 and Google Maven

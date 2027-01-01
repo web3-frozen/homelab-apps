@@ -11,6 +11,8 @@ When asked to identify a game the owner just installed on the Seeker, use `cli-a
 
 If `recent-game` returns `device_locked`, Android requires local authentication. Do not wake the display or attempt input. No task or package lookup was made. An `unavailable` result alone cannot confirm a lock.
 
+If the owner reported installing the game during this boot and over an hour passed while waiting for local authentication, use `cli-anything-android --json yuu recent-game --this-boot` after they return to yuu Play. This checks up to 12 hours of the current boot and requires an awake display, no keyguard and visible Playtime. Do not use it to explore other installed apps. Never reinstall a game to refresh its timestamp.
+
 For general phone use, follow these steps.
 
 1. Check `cli-anything-android --json status`. Stop on private mode, setup, incomplete boot or unavailable Play Store. Keep logins, codes and Play confirmations in the private operator session. Never request, read or supply secrets.
