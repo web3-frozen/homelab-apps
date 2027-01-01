@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "affc64ad51f272e94e362697cb8277a1fa501f721c16c3f90acd0f9dbfa6da7b"
+DIGEST = "018b800a4995d68d80423d810d831516dac6e40b6d52b5a77b3fdb8fa4ea4273"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -29,6 +29,7 @@ MAX_PNG = 3_500_000
 ACTIONS = ("game-status", "game-screen", "game-tap", "game-swipe", "game-activity")
 CAPTURE_CHECKS = frozenset(
     {
+        "task_isolation",
         "input_permission",
         "input_register",
         "input_timeout",
@@ -53,6 +54,8 @@ CAPTURE_CHECKS = frozenset(
         "snapshot_request",
         "snapshot_policy",
         "snapshot_identity",
+        "snapshot_format",
+        "snapshot_alpha",
         "snapshot_bitmap",
         "snapshot_encode",
     }
@@ -174,7 +177,7 @@ def main_window(body: bytes, app: str, activity: str) -> tuple[int, bytes]:
         check="app_secondary" if kind == b"APPLICATION" else "app_type",
     )
     flags = single(rb"^[ \t]*fl=([^\r\n]+)", params, "app_flags")
-    require(not re.search(rb"\bSECURE\b", flags), "sensitive")
+    require(not re.search(rb"\b(?:SECURE|SHOW_WALLPAPER)\b", flags), "sensitive")
     require(
         not re.search(
             rb"\b(?:NOT_TOUCHABLE|NOT_FOCUSABLE|NOT_TOUCH_MODAL|WATCH_OUTSIDE_TOUCH|SHOW_WHEN_LOCKED)\b",

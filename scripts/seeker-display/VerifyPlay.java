@@ -13,6 +13,7 @@ import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
 import android.hardware.input.IInputManager;
 import android.os.IBinder;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IPowerManager;
 import android.os.ServiceManager;
@@ -32,6 +33,9 @@ import java.io.*;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputManager,
         IPowerManager, ITrustManager, IPackageManager, IWindowManager, IAccessibilityManager {
@@ -44,11 +48,14 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private final TaskSnapshot image = new TaskSnapshot();
     private final List<MotionEvent> events = new ArrayList<>();
     private boolean interactive = true, locked, keyguard, safe, shared;
+    private boolean nullSnapshot;
     private int rotation, captures, signals, reads;
     private Runnable onDown = () -> {}, onScreen = () -> {}, onRelease = () -> {};
     private Runnable onDetach = () -> {};
     private int failKind = -1;
     private int syncs, coverAt, checksUntilFocusLoss;
+    private int checksUntilQueuedChange;
+    private Runnable queuedChange = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
     private long holdMs = 30000;
     private long frameMs = 30000, registrationDelay;
     private static byte[] controlSignature = new byte[32];
@@ -83,6 +90,9 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     public ActivityTaskManager.RootTaskInfo getFocusedRootTaskInfo() {
         assert interactive && !locked && !keyguard && !safe && ActivityManager.user == 0;
         if (checksUntilFocusLoss > 0 && --checksUntilFocusLoss == 0) return null;
+        if (checksUntilQueuedChange > 0 && --checksUntilQueuedChange == 0) {
+            Handler.pending = queuedChange;
+        }
         return top;
     }
     public void userActivity(int id, long t, int event, int flags) {
@@ -93,7 +103,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert id == 41 && !update && !locked && interactive;
         captures++;
         onScreen.run();
-        return image;
+        return nullSnapshot ? null : image;
     }
     public boolean injectInputEventToTarget(InputEvent input, int mode, int uid) {
         MotionEvent event = (MotionEvent) input;
@@ -133,7 +143,8 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             ServiceManager.services.put(service, this);
         }
         ActivityTaskManager.service = this;
-        top.isRunning = top.isVisible = true;
+        top.isRunning = top.isVisible = top.isFocused = top.isVisibleRequested = true;
+        top.numActivities = 1;
         top.taskId = 41;
         top.mode = 1;
         top.topActivity = top.baseActivity = image.activity = MAIN;
@@ -147,6 +158,8 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         rotation = image.rotation = landscape ? 1 : 0;
         image.size.x = landscape ? 2670 : 1200;
         image.size.y = landscape ? 1200 : 2670;
+        image.buffer.width = image.size.x;
+        image.buffer.height = image.size.y;
         WindowInfosListener.screen.mLogicalSize.width = WindowInfosListener.foreground.frame.right = image.size.x;
         WindowInfosListener.screen.mLogicalSize.height = WindowInfosListener.foreground.frame.bottom = image.size.y;
     }
@@ -207,6 +220,14 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert events.isEmpty() && captures == 0 && signals == 0;
     }
 
+    private static AccessibilityEvent addition(int id) {
+        AccessibilityEvent event = new AccessibilityEvent();
+        event.type = AccessibilityEvent.TYPE_WINDOWS_CHANGED;
+        event.changes = AccessibilityEvent.WINDOWS_CHANGE_ADDED;
+        event.windowId = id;
+        return event;
+    }
+
     private static void testInitialWindows() throws Exception {
         for (boolean landscape : new boolean[]{false, true}) {
             for (int action = 1; action <= 4; action++) {
@@ -214,7 +235,10 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 AccessibilityWindowInfo game = UiAutomation.windows.remove(0);
                 UiAutomation.onQuery = () -> {
                     if (UiAutomation.queries <= 3) assert UiAutomation.rootReads == 0;
-                    if (UiAutomation.queries == 3) UiAutomation.windows.add(game);
+                    if (UiAutomation.queries == 3) {
+                        UiAutomation.listener.onAccessibilityEvent(addition(game.getId()));
+                        UiAutomation.windows.add(game);
+                    }
                 };
                 delayed.check(action, (landscape ? "1" : "0") + (action == 1 ? "PNG" : "K"));
                 assert delayed.captures == (action == 1 ? 1 : 0);
@@ -222,6 +246,27 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 assert delayed.events.stream().filter(e -> e.action == 0).count()
                         == (action == 2 || action == 3 ? 1 : 0);
             }
+        }
+        for (int cause = 0; cause < 6; cause++) {
+            VerifyPlay unsafe = new VerifyPlay(false);
+            AccessibilityEvent event = addition(UiAutomation.windows.get(0).getId());
+            int trigger = cause == 5 ? 2 : 1;
+            boolean twice = cause == 4;
+            switch (cause) {
+                case 0 -> event.windowId++;
+                case 1 -> event.displayId++;
+                case 2 -> event.changes |= 2;
+                case 3 -> event.windowId = -1;
+            }
+            UiAutomation.onQuery = () -> {
+                if (UiAutomation.queries == trigger) {
+                    UiAutomation.listener.onAccessibilityEvent(event);
+                    if (twice) UiAutomation.listener.onAccessibilityEvent(event);
+                }
+            };
+            unsafe.check(1, "0!observer_changed");
+            assert UiAutomation.rootReads == 0;
+            unsafe.noEffects();
         }
         VerifyPlay never = new VerifyPlay(false);
         UiAutomation.windows.clear();
@@ -304,8 +349,296 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         }
     }
 
+    private static void testObserverIdle() throws Exception {
+        for (int action = 1; action <= 4; action++) {
+            VerifyPlay busy = new VerifyPlay(false);
+            UiAutomation.busy = true;
+            busy.check(action, action == 1 ? "0!observer_changed" : "0");
+            assert UiAutomation.queries == 0 && UiAutomation.rootReads == 0;
+            busy.noEffects();
+
+            VerifyPlay switched = new VerifyPlay(false);
+            UiAutomation.onIdle = () -> switched.locked = true;
+            switched.check(action, action == 1 ? "0!window_changed" : "0");
+            assert UiAutomation.queries == 0 && UiAutomation.rootReads == 0;
+            switched.noEffects();
+
+            VerifyPlay duringQuery = new VerifyPlay(false);
+            UiAutomation.onQuery = () -> {
+                if (UiAutomation.queries == 1 && UiAutomation.listener != null) {
+                    UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+                }
+            };
+            duringQuery.check(action, action == 1 ? "0!observer_changed" : "0");
+            assert UiAutomation.queries == 1 && UiAutomation.rootReads == 0;
+            duringQuery.noEffects();
+        }
+        VerifyPlay slow = new VerifyPlay(false);
+        slow.frameMs = 100;
+        UiAutomation.onIdle = () -> SystemClock.sleep(100);
+        slow.check(2, "0");
+        slow.noEffects();
+
+        VerifyPlay loseBeforeRoot = new VerifyPlay(false);
+        UiAutomation.onQuery = () -> {
+            if (UiAutomation.queries == 2) loseBeforeRoot.top.topActivity = OTHER;
+        };
+        loseBeforeRoot.check(1, "0!window_changed");
+        assert UiAutomation.rootReads == 0;
+        loseBeforeRoot.noEffects();
+        VerifyPlay loseAfterRoot = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> loseAfterRoot.locked = true;
+        loseAfterRoot.check(1, "0!window_changed");
+        assert UiAutomation.rootReads == 1;
+        loseAfterRoot.noEffects();
+        VerifyPlay loseBeforeSnapshot = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> loseBeforeSnapshot.checksUntilFocusLoss = 2;
+        loseBeforeSnapshot.check(1, "0!window_changed");
+        assert UiAutomation.rootReads == 1 && loseBeforeSnapshot.checksUntilFocusLoss == 0;
+        loseBeforeSnapshot.noEffects();
+    }
+
+    private static void testQueuedChanges() throws Exception {
+        Runnable change = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+        VerifyPlay published = new VerifyPlay(false);
+        UiAutomation.onQuery = () -> {
+            if (UiAutomation.queries == 1) {
+                int id = UiAutomation.windows.get(0).getId();
+                Handler.pending = () -> UiAutomation.listener.onAccessibilityEvent(addition(id));
+            }
+        };
+        published.check(1, "0PNG");
+        assert Handler.pending == null;
+
+        VerifyPlay duringCapture = new VerifyPlay(false);
+        duringCapture.onScreen = () -> Handler.pending = change;
+        duringCapture.check(1, "0!observer_changed");
+        assert duringCapture.image.buffer.closed && Handler.pending == null;
+        VerifyPlay beforeOutput = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> {
+            if (UiAutomation.rootReads == 2) Handler.pending = change;
+        };
+        beforeOutput.check(1, "0!observer_changed");
+        assert beforeOutput.image.buffer.closed && Handler.pending == null;
+        VerifyPlay lastCheck = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> {
+            // Post-root focus and the two final checks before PNG output.
+            if (UiAutomation.rootReads == 2) lastCheck.checksUntilQueuedChange = 3;
+        };
+        lastCheck.check(1, "0!observer_changed");
+        assert lastCheck.checksUntilQueuedChange == 0 && Handler.pending == null;
+        assert lastCheck.image.buffer.closed;
+        for (int action : new int[]{2, 3, 4}) {
+            VerifyPlay pending = new VerifyPlay(false);
+            UiAutomation.onRoot = () -> Handler.pending = change;
+            pending.check(action, "0");
+            pending.noEffects();
+            VerifyPlay finalFocus = new VerifyPlay(false);
+            if (action == 4) {
+                UiAutomation.onRoot = () -> finalFocus.checksUntilQueuedChange = 2;
+            } else {
+                UiAutomation.onQuery = () -> {
+                    if (UiAutomation.queries == 3) finalFocus.checksUntilQueuedChange = 2;
+                };
+            }
+            finalFocus.check(action, "0");
+            assert finalFocus.checksUntilQueuedChange == 0 && Handler.pending == null;
+            finalFocus.noEffects();
+            if (action == 4) continue;
+            VerifyPlay atPress = new VerifyPlay(false);
+            UiAutomation.onQuery = () -> {
+                if (UiAutomation.queries == 3) Handler.pending = change;
+            };
+            atPress.check(action, "0");
+            assert UiAutomation.queries == 3 && Handler.pending == null;
+            atPress.noEffects();
+            VerifyPlay afterPress = new VerifyPlay(false);
+            afterPress.onDown = () -> Handler.pending = change;
+            afterPress.check(action, "0");
+            assert afterPress.events.size() == 2 && afterPress.events.get(1).action == MotionEvent.ACTION_CANCEL;
+        }
+        for (boolean rejected : new boolean[]{true, false}) {
+            VerifyPlay stalled = new VerifyPlay(false);
+            Handler.reject = rejected;
+            Handler.blocked = !rejected;
+            stalled.check(1, "0!observer_changed");
+            stalled.noEffects();
+            assert UiAutomation.rootReads == 0;
+        }
+        for (boolean lock : new boolean[]{true, false}) {
+            VerifyPlay empty = new VerifyPlay(false);
+            empty.nullSnapshot = true;
+            empty.onScreen = () -> empty.locked = lock;
+            empty.check(1, lock ? "0!window_changed" : "0!snapshot_request");
+            assert empty.captures == 1;
+        }
+        VerifyPlay lockOnDrain = new VerifyPlay(false);
+        lockOnDrain.nullSnapshot = true;
+        lockOnDrain.onScreen = () -> Handler.pending = () -> lockOnDrain.locked = true;
+        lockOnDrain.check(1, "0!window_changed");
+        assert lockOnDrain.captures == 1 && lockOnDrain.locked;
+        VerifyPlay changedEmpty = new VerifyPlay(false);
+        changedEmpty.nullSnapshot = true;
+        changedEmpty.onScreen = () -> changedEmpty.checksUntilQueuedChange = 2;
+        changedEmpty.check(1, "0!observer_changed");
+        assert changedEmpty.captures == 1 && Handler.pending == null;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(3, TimeUnit.SECONDS)) throw new AssertionError("Missing callback");
+        } catch (InterruptedException interrupted) {
+            throw new AssertionError(interrupted);
+        }
+    }
+
+    private static void testInFlightReport() throws Exception {
+        for (int action : new int[]{1, 2, 3}) {
+            VerifyPlay play = new VerifyPlay(false);
+            CountDownLatch processing = new CountDownLatch(1), resume = new CountDownLatch(1);
+            // Hold a changed input report inside the transform read while
+            // the accessibility queue finishes processing its own marker.
+            Thread report = new Thread(WindowInfosListener::report);
+            play.queuedChange = () -> {
+                WindowInfosListener.foreground.transform = new android.graphics.Matrix() {
+                    public void getValues(float[] values) {
+                        processing.countDown();
+                        await(resume);
+                        super.getValues(values);
+                        values[2]++;
+                    }
+                };
+                report.start();
+                await(processing);
+            };
+            if (action == 1) {
+                UiAutomation.onRoot = () -> {
+                    if (UiAutomation.rootReads == 2) play.checksUntilQueuedChange = 3;
+                };
+            } else {
+                UiAutomation.onQuery = () -> {
+                    if (UiAutomation.queries == 3) play.checksUntilQueuedChange = 2;
+                };
+            }
+            FutureTask<Void> result = new FutureTask<>(() -> {
+                play.check(action, action == 1 ? "0!input_changed" : "0");
+                return null;
+            });
+            Thread request = new Thread(result);
+            request.start();
+            try {
+                await(processing);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                while (!result.isDone() && request.getState() != Thread.State.BLOCKED
+                        && System.nanoTime() < deadline) Thread.sleep(1);
+            } finally {
+                resume.countDown();
+            }
+            result.get(3, TimeUnit.SECONDS);
+            report.join(3000);
+            assert !report.isAlive() && play.events.isEmpty();
+        }
+    }
+
+    private static void testTaskIsolation() throws Exception {
+        for (int cause = 0; cause < 7; cause++) {
+            VerifyPlay play = new VerifyPlay(false);
+            switch (cause) {
+                case 0 -> play.top.numActivities = 2;
+                case 1 -> play.top.isTopActivityTransparent = true;
+                case 2 -> play.top.isActivityStackTransparent = true;
+                case 3 -> play.top.isFocused = false;
+                case 4 -> play.top.isVisibleRequested = false;
+                case 5 -> play.top.baseActivity = new ComponentName(APP, "OtherActivity");
+                case 6 -> play.top.numActivities = 0;
+            }
+            play.check(0, "0K"); // identity only
+            play.check(1, "!task_isolation");
+            play.check(2, "");
+            play.check(3, "");
+            play.noEffects();
+        }
+        for (int flag : new int[]{0x2000, 0x100000}) {
+            VerifyPlay play = new VerifyPlay(false);
+            WindowInfosListener.foreground.layoutParamsFlags = flag;
+            play.check(1, "!input_geometry");
+            play.check(2, "");
+            play.noEffects();
+        }
+        for (int stage = 0; stage < 3; stage++) {
+            VerifyPlay changed = new VerifyPlay(false);
+            Runnable split = () -> changed.top.numActivities = 2;
+            if (stage == 0) UiAutomation.onIdle = split;
+            else {
+                if (stage == 2) UiAutomation.windows.clear();
+                UiAutomation.onQuery = split;
+            }
+            changed.check(1, "0!task_isolation");
+            assert UiAutomation.rootReads == 0;
+            changed.noEffects();
+        }
+        VerifyPlay stack = new VerifyPlay(false);
+        stack.onScreen = () -> stack.top.numActivities++;
+        stack.check(1, "0!task_isolation");
+        assert stack.image.buffer.closed && stack.image.buffer.scaled == 0;
+        VerifyPlay changed = new VerifyPlay(false);
+        changed.check(1, "0PNG");
+        changed.onDown = () -> changed.top.isTopActivityTransparent = true;
+        changed.check(3, "0");
+        assert changed.events.size() == 2 && changed.events.get(1).action == MotionEvent.ACTION_CANCEL;
+    }
+
+    private static void testSnapshotOpacity() throws Exception {
+        for (boolean landscape : new boolean[]{false, true}) {
+            VerifyPlay solid = new VerifyPlay(landscape);
+            solid.image.translucent = true;
+            solid.image.buffer.width /= 2;
+            solid.image.buffer.height /= 2;
+            solid.check(1, landscape ? "1PNG" : "0PNG");
+            assert solid.image.buffer.closed && solid.image.buffer.scaled == 1;
+            for (boolean flagged : new boolean[]{true, false}) {
+                int size = 1200 * 2670;
+                for (int index : new int[]{0, size / 2 + 11, size - 1}) {
+                    VerifyPlay hole = new VerifyPlay(landscape);
+                    hole.image.translucent = flagged;
+                    hole.image.buffer.transparentPixel = index;
+                    hole.image.buffer.alpha = index == 0 ? 0 : 254;
+                    hole.check(1, landscape ? "1!snapshot_alpha" : "0!snapshot_alpha");
+                    assert hole.image.buffer.closed && hole.image.buffer.scaled == 0;
+                }
+            }
+        }
+        for (int format : new int[]{HardwareBuffer.RGB_565, HardwareBuffer.RGBX_8888}) {
+            VerifyPlay rgb = new VerifyPlay(false);
+            rgb.image.buffer.format = format;
+            rgb.check(1, "0!snapshot_format");
+            assert rgb.image.buffer.closed && rgb.image.buffer.rows == 0 && rgb.image.buffer.scaled == 0;
+        }
+        for (int cause = 0; cause < 7; cause++) {
+            VerifyPlay invalid = new VerifyPlay(false);
+            invalid.image.translucent = true;
+            HardwareBuffer b = invalid.image.buffer;
+            switch (cause) {
+                case 0 -> b.lostAlpha = true;
+                case 1 -> b.droppedOnCopy = true;
+                case 2 -> b.format = HardwareBuffer.RGB_565;
+                case 3 -> b.width = 0;
+                case 4 -> b.height = Integer.MAX_VALUE;
+                case 5 -> b.width /= 2;
+                case 6 -> b.format = 99;
+            }
+            invalid.check(1, "0!snapshot_format");
+            assert b.closed && b.scaled == 0 && b.rows == 0;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testInitialWindows();
+        testObserverIdle();
+        testInFlightReport();
+        testQueuedChanges();
+        testTaskIsolation();
+        testSnapshotOpacity();
         VerifyPlay device = new VerifyPlay(false);
         device.check(0, "0K");
         device.safe = true;
@@ -423,10 +756,11 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 case 4 -> play.onScreen = () -> play.keyguard = true;
                 case 5 -> play.image.buffer = null;
                 case 6 -> play.image.ime = true;
-                case 7 -> play.image.translucent = true;
+                case 7 -> play.image.buffer.usage = HardwareBuffer.USAGE_PROTECTED_CONTENT;
             }
             play.check(1, switch (cause) {
                 case 0, 5, 6, 7 -> "0!snapshot_policy";
+                case 4 -> "0!window_changed";
                 default -> "0!snapshot_identity";
             });
             assert play.image.buffer == null || play.image.buffer.closed;
@@ -692,9 +1026,9 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         VerifyPlay changedFocus = new VerifyPlay(false);
         // Keep focus through snapshot validation and the second controls
         // read, then lose it at the very last check before writing the PNG.
-        changedFocus.onScreen = () -> changedFocus.checksUntilFocusLoss = 3;
+        changedFocus.onScreen = () -> changedFocus.checksUntilFocusLoss = 7;
         changedFocus.check(1, "0!window_changed");
-        assert changedFocus.image.buffer.closed;
+        assert changedFocus.image.buffer.closed && UiAutomation.rootReads == 2;
         for (long hold : new long[]{-1, 0, 900000}) {
             VerifyPlay delayed = new VerifyPlay(false);
             delayed.holdMs = hold;

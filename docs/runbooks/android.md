@@ -183,9 +183,20 @@ request may include a fixed `check` code. A missing code leaves the cause
 unknown. The CLI writes no PNG on a refusal. Do not retry a gesture or use
 another capture route.
 
+- `task_isolation` means the game could not be verified as the only activity
+  filling its task. Stop without requesting another image.
 - `input_*` concerns Android's input geometry or its availability.
 - `observer_*` and `window_*` concern the temporary UI observer and its
   view of the active windows. A change during capture invalidates the image.
+  Before binding the initial window or reading controls, the helper allows
+  up to 450 ms for a 100 ms quiet period after observer registration.
+  The listener starts before the first window query. One initial addition
+  on the primary display must match the verified application window ID if
+  reported. The helper allows 75 ms for that notification after the ID
+  arrives. Other changes, repeated additions and all additions after
+  binding invalidate the operation. Before releasing an image or sending
+  input it checks that queued listener callbacks have run. If a callback
+  queue check takes longer than 250 ms, the operation stops.
   At startup Android may still be registering the game's accessibility
   window. For one second the helper can refresh window metadata if the
   first application window ID is absent. Android can take longer to answer
@@ -196,7 +207,8 @@ another capture route.
 - `controls_*` means the game controls could not be verified or changed.
   Stop on `controls_policy` as the screen may contain sensitive content.
 - `snapshot_*` concerns the task image, its identity, or encoding. Stop on
-  `snapshot_policy` as Android did not provide a suitable game-only snapshot.
+  `snapshot_policy` for an unsuitable or protected image, `snapshot_format`
+  if opacity cannot be verified or `snapshot_alpha` for a non-opaque pixel.
 
 The code discloses no UI labels, package names, image bytes, exception
 messages or frame references. It requires no additional command or input.
@@ -238,8 +250,17 @@ initiated by Google Play, with an exclusive UID and Android's game category
 or game flag. Games with missing Play metadata, nonstandard windows,
 unsupported firmware, a sensitive form, a WebView, or an overlay may be
 unavailable. The helper requests a fresh task snapshot without updating
-Recents. It rejects translucent snapshots and those containing a keyboard
-surface. There is no full-display fallback. Input is targeted to the verified
+Recents. The game must occupy a single focused, visible, opaque activity
+throughout capture and input. Secure windows, wallpaper, protected buffers
+and snapshots containing a keyboard surface are rejected.
+
+Android 16's [task snapshot metadata](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-16.0.0_r1/services/core/java/com/android/server/wm/AbsAppSnapshotController.java#L342-L355)
+can flag an opaque game as potentially translucent based on its window
+format. RGB-only formats can lose transparency information. Every snapshot
+requires an RGBA_8888 buffer with a preserved alpha channel. The handset
+checks every source pixel before resizing, even when the flag is absent.
+Any alpha below 255 blocks the entire frame.
+There is no full-display fallback. Input is targeted to the verified
 UID. Generic screen capture, arbitrary applications, text, install and
 operator permissions are unchanged.
 

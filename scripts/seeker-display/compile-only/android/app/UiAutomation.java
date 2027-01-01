@@ -15,12 +15,14 @@ public final class UiAutomation {
     public static List<AccessibilityWindowInfo> windows;
     public static AccessibilityNodeInfo root;
     public static boolean connected, rejectFlags, cache;
-    public static boolean timeout;
+    public static boolean timeout, busy;
+    public static Runnable onIdle, onRoot;
     public static int queries, rootReads, clears;
     public static Runnable onQuery;
     private final IUiAutomationConnection connection;
     public static void reset(boolean landscape) {
         assert !connected && listener == null;
+        android.os.Handler.reset();
         service = new AccessibilityServiceInfo();
         windows = new ArrayList<>();
         AccessibilityWindowInfo main = new AccessibilityWindowInfo();
@@ -30,12 +32,16 @@ public final class UiAutomation {
         root = new AccessibilityNodeInfo();
         rejectFlags = false;
         timeout = false;
+        busy = false;
+        onIdle = () -> {};
+        onRoot = () -> {};
         cache = true;
         queries = rootReads = clears = 0;
         onQuery = () -> {};
     }
     public UiAutomation(Looper l, IUiAutomationConnection c) {
         assert l != null && c != null;
+        android.os.Handler.observer = l;
         connection = c;
     }
     public void connectWithTimeout(int flags, long ms) throws Exception {
@@ -51,6 +57,11 @@ public final class UiAutomation {
         listener = null;
     }
     public boolean clearCache() { assert connected; clears++; return cache; }
+    public void waitForIdle(long idle, long deadline) throws java.util.concurrent.TimeoutException {
+        assert connected && listener == null && idle == 100 && deadline == 450;
+        onIdle.run();
+        if (busy) throw new java.util.concurrent.TimeoutException();
+    }
     public void setOnAccessibilityEventListener(OnAccessibilityEventListener l) { listener = l; }
     public AccessibilityServiceInfo getServiceInfo() { assert connected; return service; }
     public List<AccessibilityWindowInfo> getWindows() {
@@ -62,6 +73,7 @@ public final class UiAutomation {
     public AccessibilityNodeInfo getRootInActiveWindow() {
         assert connected && listener != null;
         rootReads++;
+        onRoot.run();
         return root;
     }
 }
