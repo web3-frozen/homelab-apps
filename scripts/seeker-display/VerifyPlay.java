@@ -207,7 +207,105 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert events.isEmpty() && captures == 0 && signals == 0;
     }
 
+    private static void testInitialWindows() throws Exception {
+        for (boolean landscape : new boolean[]{false, true}) {
+            for (int action = 1; action <= 4; action++) {
+                VerifyPlay delayed = new VerifyPlay(landscape);
+                AccessibilityWindowInfo game = UiAutomation.windows.remove(0);
+                UiAutomation.onQuery = () -> {
+                    if (UiAutomation.queries <= 3) assert UiAutomation.rootReads == 0;
+                    if (UiAutomation.queries == 3) UiAutomation.windows.add(game);
+                };
+                delayed.check(action, (landscape ? "1" : "0") + (action == 1 ? "PNG" : "K"));
+                assert delayed.captures == (action == 1 ? 1 : 0);
+                assert delayed.signals == (action == 4 ? 1 : 0);
+                assert delayed.events.stream().filter(e -> e.action == 0).count()
+                        == (action == 2 || action == 3 ? 1 : 0);
+            }
+        }
+        VerifyPlay never = new VerifyPlay(false);
+        UiAutomation.windows.clear();
+        long start = SystemClock.elapsedRealtime();
+        never.check(1, "0!window_empty");
+        long elapsed = SystemClock.elapsedRealtime() - start;
+        assert elapsed == 1000 && UiAutomation.queries <= 20 && UiAutomation.rootReads == 0;
+        never.noEffects();
+
+        VerifyPlay slow = new VerifyPlay(false);
+        UiAutomation.onQuery = () -> {
+            if (UiAutomation.queries == 1) SystemClock.elapsed += 1100;
+        };
+        slow.check(1, "0PNG");
+        assert slow.captures == 1 && UiAutomation.rootReads == 2;
+
+        for (boolean lock : new boolean[]{true, false}) {
+            VerifyPlay finalQuery = new VerifyPlay(false);
+            UiAutomation.windows.clear();
+            UiAutomation.onQuery = () -> {
+                SystemClock.elapsed += 1100;
+                finalQuery.locked = lock;
+            };
+            finalQuery.check(1, lock ? "0!window_changed" : "0!window_empty");
+            assert UiAutomation.queries == 1 && UiAutomation.rootReads == 0;
+            finalQuery.noEffects();
+        }
+
+        VerifyPlay shifted = new VerifyPlay(false);
+        UiAutomation.windows.clear();
+        UiAutomation.onQuery = WindowInfosListener::changed;
+        shifted.check(1, "0!input_changed");
+        assert UiAutomation.queries == 1 && UiAutomation.rootReads == 0;
+        shifted.noEffects();
+
+        VerifyPlay lost = new VerifyPlay(false);
+        UiAutomation.windows.clear();
+        UiAutomation.onQuery = () -> lost.locked = true;
+        lost.check(1, "0!window_changed");
+        assert UiAutomation.queries == 1 && UiAutomation.rootReads == 0;
+        lost.noEffects();
+
+        VerifyPlay obstructed = new VerifyPlay(false);
+        UiAutomation.windows.clear();
+        UiAutomation.onQuery = () -> {
+            if (UiAutomation.queries == 2) {
+                AccessibilityWindowInfo overlay = new AccessibilityWindowInfo();
+                overlay.type = AccessibilityWindowInfo.TYPE_SYSTEM;
+                UiAutomation.windows.add(overlay);
+            }
+        };
+        obstructed.check(1, "0!window_system");
+        assert UiAutomation.queries == 2 && UiAutomation.rootReads == 0;
+        obstructed.noEffects();
+
+        VerifyPlay vanished = new VerifyPlay(false);
+        UiAutomation.onQuery = () -> {
+            if (UiAutomation.queries == 2) UiAutomation.windows.clear();
+        };
+        vanished.check(1, "0!window_changed");
+        assert UiAutomation.queries == 2 && UiAutomation.rootReads == 0;
+        vanished.noEffects();
+
+        new VerifyPlay(false).check(1, "0PNG");
+        for (int action : new int[]{2, 3}) {
+            VerifyPlay expired = new VerifyPlay(false);
+            expired.frameMs = 50;
+            AccessibilityWindowInfo game = UiAutomation.windows.remove(0);
+            UiAutomation.onQuery = () -> {
+                if (UiAutomation.queries == 2) UiAutomation.windows.add(game);
+            };
+            expired.check(action, "0");
+            expired.noEffects();
+
+            VerifyPlay goneAfterDown = new VerifyPlay(false);
+            goneAfterDown.onDown = () -> UiAutomation.windows.clear();
+            goneAfterDown.check(action, "0");
+            assert goneAfterDown.events.size() == 2 && goneAfterDown.events.get(1).action == 3;
+            assert UiAutomation.queries == 4;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        testInitialWindows();
         VerifyPlay device = new VerifyPlay(false);
         device.check(0, "0K");
         device.safe = true;
