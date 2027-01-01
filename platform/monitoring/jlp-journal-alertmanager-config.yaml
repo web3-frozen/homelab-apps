@@ -23,8 +23,9 @@ spec:
   receivers:
     - name: telegram-jlp-journal
       telegramConfigs:
-        # Kustomize supplies chatID from the existing infrastructure receiver.
-        - botToken:
+        # Replaced by Kustomize from the existing infrastructure receiver.
+        - chatID: 0
+          botToken:
             name: alertmanager-telegram
             key: token
           sendResolved: true

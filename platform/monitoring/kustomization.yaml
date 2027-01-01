@@ -78,5 +78,3 @@ replacements:
           name: jlp-journal-continuity-telegram
         fieldPaths:
           - spec.receivers.[name=telegram-jlp-journal].telegramConfigs.0.chatID
-        options:
-          create: true
