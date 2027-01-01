@@ -15,11 +15,6 @@ configMapGenerator:
     namespace: android
     files:
       - seeker.py
-  - name: android-boot
-    namespace: android
-    files:
-      - boot.py
-      - system_image.py
   - name: android-control
     namespace: android
     files:
@@ -36,3 +31,40 @@ configMapGenerator:
       - viewer.js
 generatorOptions:
   immutable: true
+
+# Switch only after owner authorization. Release the exclusive USB resource
+# before moving the endpoint and reusing its identity on the same worker.
+patches:
+  - path: seeker-active.yaml
+  - target:
+      kind: Deployment
+      name: android-seeker-pair
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 0
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "-1"
+replacements:
+  - source:
+      kind: Deployment
+      name: android-seeker-pair
+      fieldPath: spec.template.spec.initContainers.[name=seeker-identity]
+    targets:
+      - select:
+          kind: Deployment
+          name: android
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=prepare-image]
+  - source:
+      kind: Deployment
+      name: android-seeker-pair
+      fieldPath: spec.template.spec.containers.[name=usb]
+    targets:
+      - select:
+          kind: Deployment
+          name: android
+        fieldPaths:
+          - spec.template.spec.containers.[name=emulator]

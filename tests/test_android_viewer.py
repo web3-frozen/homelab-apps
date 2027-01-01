@@ -1376,7 +1376,7 @@ def test_https_identity_boundary_frame_stream_and_revocation(
 
 def physical_mode(view, monkeypatch):
     monkeypatch.setattr(view.phone, "PHYSICAL", True)
-    guard = Mock(return_value="com.yuurewards.app/.Main")
+    guard = Mock(return_value=("com.yuurewards.app/.Main", b"first"))
     home = Mock(side_effect=lambda window: window == "test.launcher/.Home")
     monkeypatch.setattr(view.phone, "require_operator_screen", guard)
     monkeypatch.setattr(view.phone, "physical_home", home)
@@ -1507,6 +1507,7 @@ def test_physical_snapshots_stream_scaled_frames_and_recheck_frames(
             yield proc
 
     monkeypatch.setattr(viewer, "capture", capture)
+    viewer.capture_focus = guard.return_value
     viewer.snapshots(owner, 5.0)
     assert calls == ["screencap"]
     events = [call.args[0] for call in viewer.wfile.write.call_args_list]
@@ -1560,7 +1561,7 @@ def test_physical_actions_route_guard_home_and_no_device_settings(view, monkeypa
         view.session.action(owner, TAB, ["yuu-status"])
     install.assert_not_called()
 
-    guard.return_value = "test.launcher/.Home"
+    guard.return_value = ("test.launcher/.Home", b"home")
     for action in (
         ["wake"],
         ["enter"],
@@ -1571,7 +1572,11 @@ def test_physical_actions_route_guard_home_and_no_device_settings(view, monkeypa
         with pytest.raises(view.Denied):
             view.session.action(owner, TAB, action)
     gesture.assert_not_called()
-    guard.return_value = "com.yuurewards.app/.Main"
+    guard.return_value = (phone.STORE + "/.Listing", b"play")
+    with pytest.raises(view.Denied):
+        view.session.action(owner, TAB, ["tap", 10, 11])
+    gesture.assert_not_called()
+    guard.return_value = ("com.yuurewards.app/.Main", b"first")
     assert view.session.action(owner, TAB, ["home"]) == {"ok": True}
     gesture.assert_called_once_with("home", [])
     physical_home.assert_not_called()
@@ -1579,9 +1584,9 @@ def test_physical_actions_route_guard_home_and_no_device_settings(view, monkeypa
     gesture.reset_mock()
     command = prepare_handoff(view, owner)
     guard.side_effect = [
-        "com.yuurewards.app/.Main",
-        "com.android.launcher3/.Launcher",
-        "test.launcher/.Home",
+        ("com.yuurewards.app/.Main", b"first"),
+        ("com.android.launcher3/.Launcher", b"other"),
+        ("test.launcher/.Home", b"home"),
     ]
     monkeypatch.setattr(view.time, "sleep", Mock())
     assert view.session.action(owner, TAB, command) == {"private": False}
@@ -1638,7 +1643,7 @@ def test_slow_physical_check_cannot_release_expired_frame(view, monkeypatch):
     def slow_check():
         nonlocal now
         now = start + 10
-        return "com.yuurewards.app/.Main"
+        return ("com.yuurewards.app/.Main", b"first")
 
     monkeypatch.setattr(view.time, "monotonic", lambda: now)
     guard.side_effect = slow_check
@@ -1649,3 +1654,15 @@ def test_slow_physical_check_cannot_release_expired_frame(view, monkeypatch):
     with pytest.raises(view.Denied):
         viewer.send_event(owner, b"data:frame", until=start + 60)
     viewer.wfile.write.assert_not_called()
+
+
+def test_replaced_window_frame_is_discarded_even_for_same_component(view, monkeypatch):
+    guard, _ = physical_mode(view, monkeypatch)
+    owner = grant(view, monkeypatch)
+    viewer = view.Viewer.__new__(view.Viewer)
+    viewer.connection = Mock()
+    viewer.wfile = Mock()
+    viewer.capture_focus = guard.return_value
+    guard.return_value = (viewer.capture_focus[0], b"replacement")
+    assert viewer.send_event(owner, b"data:stale")
+    viewer.wfile.write.assert_called_once_with(b": view changed\n\n")

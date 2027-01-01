@@ -27,3 +27,18 @@ spec:
   resources:
     requests:
       storage: 16Gi
+---
+# Keep the operator's durable pause separate from ADB keys and emulator data.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: android-seeker-state
+  namespace: android
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 128Mi

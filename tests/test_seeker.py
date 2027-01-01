@@ -205,12 +205,23 @@ def test_usb_allocation_and_pairing_are_isolated():
         "pods/proxy",
         "pods/ephemeralcontainers",
     }
-    assert (
-        sessions["validations"][0]["expression"]
-        == "request.namespace != 'android' || !request.name.startsWith('android-seeker-')"
+    sessions_guard = sessions["validations"][0]["expression"]
+    assert "request.namespace != 'android'" in sessions_guard
+    assert "!request.name.startsWith('android-seeker-')" in sessions_guard
+    assert "!request.name.matches('^android-[a-z0-9]+-[a-z0-9]+$')" in sessions_guard
+    assert all(
+        value in expr
+        for value in (
+            "!variables.otherClaim",
+            "variables.hasSession",
+            "android-seeker-state",
+            "['usb','control','viewer']",
+        )
     )
+    assert "c.name != 'usb'" in resources["otherClaim"]
     workloads = objects["ValidatingAdmissionPolicy", "android-seeker-workloads"]
-    assert "android-seeker-home" in workloads["matchConditions"][0]["expression"]
+    for claim in ("android-seeker-home", "android-seeker-state"):
+        assert claim in workloads["matchConditions"][0]["expression"]
     assert all(
         value in workloads["validations"][0]["expression"]
         for value in (
@@ -228,6 +239,13 @@ def test_usb_allocation_and_pairing_are_isolated():
         "groups": [{"count": 1, "usb": [{"vendor": "0e8d", "product": "201d"}]}],
     }
     deployment = objects["Deployment", "android-seeker-pair"]
+    assert deployment["replicas"] == 0
+    pair = next(
+        o
+        for o in rendered
+        if o["kind"] == "Deployment" and o["metadata"]["name"] == "android-seeker-pair"
+    )
+    assert pair["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "-1"
     assert deployment["strategy"]["type"] == "Recreate"
     pod = deployment["template"]["spec"]
     for spec in (plugin, pod):
@@ -281,3 +299,91 @@ def test_keygen_interruption_does_not_publish_a_partial_identity(handset):
         handset.identity()
     assert not (handset.HOME / ".android").exists()
     assert not list(handset.HOME.iterdir())
+
+
+def test_real_endpoint_reuses_trusted_usb_and_retains_emulator_data():
+    if not shutil.which("kubectl"):
+        pytest.skip("Install kubectl to render Kustomize")
+    docs = list(
+        yaml.safe_load_all(
+            subprocess.check_output(["kubectl", "kustomize", str(ROOT)], text=True)
+        )
+    )
+    deployments = {
+        o["metadata"]["name"]: o["spec"] for o in docs if o["kind"] == "Deployment"
+    }
+    assert {k: d["replicas"] for k, d in deployments.items()} == {
+        "android": 1,
+        "android-seeker-pair": 0,
+    }
+    active = deployments["android"]["template"]
+    pod = active["spec"]
+    pair = deployments["android-seeker-pair"]["template"]["spec"]
+    assert active["metadata"]["labels"]["app"] == "android"
+    assert pod["nodeSelector"] == pair["nodeSelector"]
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["enableServiceLinks"] is False
+    assert not any(
+        pod.get(key)
+        for key in ("hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace")
+    )
+    containers = {c["name"]: c for c in pod["containers"]}
+    init = {c["name"]: c for c in pod["initContainers"]}
+    assert set(containers) == {"usb", "control", "viewer"}
+    assert set(init) == {"seeker-identity", "prepare-home"}
+    assert containers["usb"] == pair["containers"][0]
+    assert init["seeker-identity"] == pair["initContainers"][0]
+    assert [
+        c["name"]
+        for c in pod["containers"] + pod["initContainers"]
+        if DEVICE in c["resources"]["limits"] or DEVICE in c["resources"]["requests"]
+    ] == ["usb"]
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert pod["securityContext"]["runAsUser"] == 1300
+    assert pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert not any("hostPath" in v for v in pod["volumes"])
+    assert {
+        n: v["persistentVolumeClaim"]["claimName"]
+        for n, v in volumes.items()
+        if "persistentVolumeClaim" in v
+    } == {"data": "android-seeker-home", "session-state": "android-seeker-state"}
+    assert init["prepare-home"]["command"] == [
+        "/usr/bin/mkdir",
+        "-p",
+        "-m",
+        "0700",
+        "/data/control",
+    ]
+    assert init["prepare-home"]["volumeMounts"] == [
+        {"name": "session-state", "mountPath": "/data"}
+    ]
+    for c in (containers["usb"], init["seeker-identity"]):
+        assert c["securityContext"]["runAsNonRoot"] is False
+        assert {v["name"] for v in c["volumeMounts"]} == {"data", "tmp", "code"}
+        assert c["securityContext"]["capabilities"] == {"drop": ["ALL"]}
+    for name, port, cert in (("control", 8443, "tls"), ("viewer", 8444, "viewer-tls")):
+        c = containers[name]
+        assert [x.get("value") for x in c["env"] if x["name"] == "ANDROID_BACKEND"] == [
+            "seeker"
+        ]
+        assert [p["containerPort"] for p in c["ports"]] == [port]
+        assert "runAsUser" not in c["securityContext"]
+        assert c["securityContext"]["capabilities"] == {"drop": ["ALL"]}
+        mounts = {v["name"]: v for v in c["volumeMounts"]}
+        assert set(mounts) == {
+            name,
+            cert,
+            "session-state",
+            "handoff",
+            name + "-tmp",
+            name + "-packages",
+        }
+        assert mounts[cert]["readOnly"] and mounts[name]["readOnly"]
+        assert mounts["session-state"]["mountPath"] == "/state"
+        assert mounts["session-state"]["subPath"] == "control"
+    assert all(
+        o["spec"]["selector"] == {"app": "android"}
+        for o in docs
+        if o["kind"] == "Service"
+    )

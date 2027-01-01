@@ -77,11 +77,15 @@ def physical() -> bool:
     return bool(phone.PHYSICAL)
 
 
-def require_operator_screen() -> None:
+def require_operator_screen() -> phone.Surface | None:
     # The physical device guard is required under the same lock as capture and
     # every frame write. Missing/false guards fail closed.
-    if physical() and not phone.require_operator_screen():
+    if not physical():
+        return None
+    surface = phone.require_operator_screen()
+    if not surface:
         raise phone.Refused("Operator screen is not available.")
+    return surface
 
 
 def home() -> None:
@@ -462,8 +466,8 @@ class Session:
             require(args[0] in ("tap", "swipe", "back"))
             # Launch only through one of the two fixed actions above. Don't
             # let input on the launcher open arbitrary apps or device settings.
-            package = phone.require_operator_screen().partition("/")[0]
-            require(package in (phone.YUU, phone.STORE))
+            package = phone.require_operator_screen()[0].partition("/")[0]
+            require(package == phone.YUU)
         return phone.gesture(args[0], args[1:])
 
     def resume(self, cookie: str, expires: float) -> dict[str, bool]:
@@ -476,7 +480,7 @@ class Session:
             require(time.monotonic() < deadline)
             try:
                 window = (
-                    phone.require_operator_screen()
+                    phone.require_operator_screen()[0]
                     if physical()
                     else phone.foreground()
                 )
@@ -519,7 +523,7 @@ def render_page() -> bytes:
             "CANVAS_HEIGHT": str(PHYSICAL_STREAM_HEIGHT),
             "TOUCH_WIDTH": str(PHYSICAL_WIDTH),
             "TOUCH_HEIGHT": str(PHYSICAL_HEIGHT),
-            "INTRO": "請先在 Seeker 解鎖，保持直向並返回主畫面。用下方按鈕開啟 yuu 或商店頁，只有這兩個應用程式可接收點按和滑動。",
+            "INTRO": "請先在 Seeker 解鎖，保持直向並返回主畫面。用下方按鈕開啟 yuu 或商店頁，只可在 yuu 點按和滑動。請在手機上確認商店操作。",
             "PACKAGE_CONTROLS": "",
             "WAKE_CONTROL": "",
             "HANDOFF_WARNING": "確認後，Seeker 會返回主畫面。Agent 可查看裝置狀態、開啟 yuu，並按篩選後的選項前往「yuu 玩樂」。請先在手機完成登入及驗證。",
@@ -560,6 +564,8 @@ def snapshot_delay(sent: float, size: int) -> float:
 
 
 class Viewer(BaseHTTPRequestHandler):
+    capture_focus: phone.Surface | None = None
+
     def log_message(self, format: str, *args: Any) -> None:
         # BaseHTTPRequestHandler logs the request line, including any query.
         return
@@ -765,7 +771,11 @@ class Viewer(BaseHTTPRequestHandler):
             if until is not None and time.monotonic() >= until:
                 return False
             if physical() and event.startswith(b"data:"):
-                require_operator_screen()
+                current = require_operator_screen()
+                # Never deliver the old frame across a launch or activity
+                # change. Retain the stream for the next authorized frame.
+                if current != self.capture_focus:
+                    event = b": view changed\n\n"
                 # The device check can outlast either deadline.
                 session.check(cookie)
                 require(session.tab)
@@ -786,7 +796,7 @@ class Viewer(BaseHTTPRequestHandler):
         with phone.locked():
             session.check(cookie)
             require(session.tab)
-            require_operator_screen()
+            self.capture_focus = require_operator_screen()
             proc = subprocess.Popen(
                 [
                     *phone.adb_prefix(),

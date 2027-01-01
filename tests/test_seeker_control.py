@@ -306,7 +306,7 @@ def test_system_bars_never_receive_touches(device):
         kind="NAVIGATION_BAR",
     )
     replies["dumpsys", "window", "windows"] = status + navigation + window(2)
-    assert phone.require_operator_screen() == APP + "/.Main"
+    assert phone.require_operator_screen()[0] == APP + "/.Main"
     assert phone.dispatch(["tap", 200, 150]) == {"ok": True}
     for cmd in ([200, 50], [400, 2600]):
         with pytest.raises(phone.Refused):
@@ -334,3 +334,24 @@ def test_no_physical_desktop_resume_without_owner(device):
             phone.private_mode(action)
         assert marker.exists()
     phone.adb.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["back"],
+        ["home"],
+        ["tap", 200, 150],
+        ["swipe", 600, 2065, 600, 730, 500],
+    ],
+)
+def test_replaced_window_after_approved_hierarchy_blocks_input(
+    device, monkeypatch, cmd
+):
+    phone, _ = device
+    old = (APP + "/.Main", b"first")
+    new = (APP + "/.Main", b"replacement")
+    monkeypatch.setattr(phone, "unlocked_window", Mock(side_effect=[old, old, new]))
+    with pytest.raises(phone.Refused):
+        phone.dispatch(cmd)
+    assert not inputs(phone)

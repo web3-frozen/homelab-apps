@@ -233,7 +233,12 @@ def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
         raise Refused(OFF_SCREEN)
 
 
-def unlocked_window(touch: tuple[int, ...] = ()) -> str:
+# Retain the native window token only in memory to catch activity replacement
+# even when the new activity has the same package and class.
+Surface = tuple[str, bytes]
+
+
+def unlocked_window(touch: tuple[int, ...] = ()) -> Surface:
     """Never use key events to unlock, change settings or guess at ambiguous focus."""
     verify_seeker()
     policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
@@ -253,22 +258,22 @@ def unlocked_window(touch: tuple[int, ...] = ()) -> str:
     ):
         raise Refused(LOCKED)
     visible_surface(focus[0].strip(), touch)
-    return focused_component(displays)
+    return focused_component(displays), focus[0].strip()
 
 
-def require_operator_screen() -> str:
+def require_operator_screen() -> Surface:
     """Permit private viewing of the approved phone surfaces only."""
-    window = unlocked_window()
+    window, identity = unlocked_window()
     package = window.partition("/")[0]
     if package not in {YUU, STORE} and not physical_home(window):
         raise Refused(OFF_SCREEN)
-    return window
+    return window, identity
 
 
 def require_phone_launch() -> None:
     # Debugging approval often leaves the handset in Developer options.
     # A fixed app launch is the only allowed operation there.
-    window = unlocked_window()
+    window, _ = unlocked_window()
     package = window.partition("/")[0]
     if package not in {YUU, STORE, "com.android.settings"} and not physical_home(
         window
@@ -276,15 +281,15 @@ def require_phone_launch() -> None:
         raise Refused(OFF_SCREEN)
 
 
-def require_yuu_window() -> str:
-    window = unlocked_window()
+def require_yuu_window(touch: tuple[int, ...] = ()) -> Surface:
+    window, identity = unlocked_window(touch)
     if not window.startswith(YUU + "/"):
         raise Refused(OFF_SCREEN)
     if re.search(
         r"auth|credential|signin|login|password|account|otp", window, re.IGNORECASE
     ):
         raise Refused("Sign-in window. Use private mode.")
-    return window
+    return window, identity
 
 
 def installed(package: str) -> bool:
@@ -605,7 +610,7 @@ def play_label(value: str) -> str:
     return value if value in PLAY_LABELS else ""
 
 
-def phone_navigation() -> list[dict[str, str]]:
+def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
     window = require_yuu_window()
     tree = hierarchy()
     if tree.get("rotation") != "0":
@@ -649,7 +654,7 @@ def phone_navigation() -> list[dict[str, str]]:
         )
     if require_yuu_window() != window:
         raise Refused("Cannot verify the foreground window.")
-    return controls
+    return window, controls
 
 
 def labelled(item: dict[str, str], text: str) -> bool:
@@ -696,9 +701,10 @@ def physical_request(request: list[Any]) -> Any:
     if request == ["wake"] and display_asleep() is True:
         return gesture("wake", [])
     if request == ["ui"]:
-        return phone_navigation()
+        return phone_navigation()[1]
     if action == "tap":
-        verify_play_target(phone_navigation(), args)
+        expected, items = phone_navigation()
+        verify_play_target(items, args)
     elif action == "swipe":
         # A zero-length swipe is a tap. Accept only the four central
         # navigation gestures produced by the CLI, away from system edges.
@@ -709,12 +715,14 @@ def physical_request(request: list[Any]) -> Any:
             [217, 1335, 983, 1335, 500],
         ):
             raise Refused("Use a supported yuu navigation swipe.")
-        on_play_tab(phone_navigation())
+        expected, items = phone_navigation()
+        on_play_tab(items)
     elif request in (["back"], ["home"]):
-        on_play_tab(phone_navigation())
+        expected, items = phone_navigation()
+        on_play_tab(items)
     else:
         raise Refused("Use the Seeker directly for private or Google Play actions.")
-    return gesture(action, args)
+    return gesture(action, args, expected=expected)
 
 
 def launch(action: str) -> dict[str, str]:
@@ -943,9 +951,13 @@ def dispatch(request: Any) -> Any:
     return gesture(action, args)
 
 
-def gesture(action: str, args: list[Any]) -> dict[str, bool]:
+def gesture(
+    action: str, args: list[Any], *, expected: Surface | None = None
+) -> dict[str, bool]:
     """The operator page sends only bounded touches and fixed navigation keys."""
     if action in KEYS and not args:
+        if PHYSICAL and expected is not None and require_yuu_window() != expected:
+            raise Refused(OFF_SCREEN)
         code = {"wake": "WAKEUP", "delete": "DEL"}.get(action, action.upper())
         adb("shell", "input", "keyevent", "KEYCODE_" + code)
     elif action in {"tap", "swipe"}:
@@ -958,11 +970,9 @@ def gesture(action: str, args: list[Any]) -> dict[str, bool]:
         ):
             raise Refused("Coordinates or duration out of range.")
         if PHYSICAL:
-            package = unlocked_window(tuple(args)).partition("/")[0]
-            if package != YUU and not (
-                package == STORE
-                and (STATE / "private").exists()
-                and (WEB / "active").exists()
+            current = unlocked_window(tuple(args))
+            if current[0].partition("/")[0] != YUU or (
+                expected is not None and current != expected
             ):
                 raise Refused(OFF_SCREEN)
         adb("shell", "input", action, *map(str, args))
