@@ -480,6 +480,22 @@ def test_repl_options_alone_do_not_start_a_nested_prompt(phone, capsys, monkeypa
     send.assert_not_called()
 
 
+def test_repl_accepts_command_names_as_values_and_rejects_recursion(
+    phone, capsys, monkeypatch
+):
+    state, send = phone
+    state["ui"] = [node("repl")]
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    lines = iter(["wait --text repl", "--timeout 1 repl", "exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(lines))
+    assert cli.main(["--json", "repl"]) == 0
+    assert [json.loads(s) for s in capsys.readouterr().out.splitlines()] == [
+        {"ok": True, "matches": 1, "truncated": False},
+        {"ok": False, "error": "nested_repl"},
+    ]
+    assert send.call_args_list == [call("status"), call("health"), call("ui")]
+
+
 def test_installed_entry_point_does_not_import_from_cwd(tmp_path):
     root = Path(cli.__file__).parent
     install = tmp_path / ".local/share/t3-android"

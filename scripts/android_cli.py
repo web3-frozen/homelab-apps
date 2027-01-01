@@ -38,6 +38,9 @@ from android_ui import PACKAGE, PRIVATE, YUU, Failure, Phone, diagnostics
 @click.pass_context
 def cli(ctx: click.Context, compact: bool, app: str, timeout: int) -> Any:
     """Operate the T3 Android test phone. Never supply secrets or sign-in data."""
+    ctx.obj, in_repl = ctx.obj
+    if in_repl and ctx.invoked_subcommand == "repl":
+        raise Failure("nested_repl")
     if len(app) > 128 or not PACKAGE.fullmatch(app):
         raise Failure("invalid_app")
     if app in ("com.android.vending", "com.google.android.gms", "com.android.systemui"):
@@ -215,11 +218,11 @@ def repl(ctx: click.Context) -> None:
             continue
         if args in (["exit"], ["quit"]):
             break
-        if args and "repl" not in args:
-            main(["--help"] if args == ["help"] else [*defaults, *args])
+        if args:
+            main(["--help"] if args == ["help"] else [*defaults, *args], in_repl=True)
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, in_repl: bool = False) -> int:
     if not argv and sys.stdin.isatty():
         argv = ["repl"]
     phone = Phone()
@@ -229,7 +232,7 @@ def main(argv: list[str]) -> int:
             args=argv,
             prog_name="cli-anything-android",
             standalone_mode=False,
-            obj=phone,
+            obj=(phone, in_repl),
         )
         if not isinstance(result, dict):
             return 0
