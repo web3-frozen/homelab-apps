@@ -33,6 +33,36 @@ GAME_STATES = frozenset(
     )
 )
 GAME_SIZES = frozenset(((600, 1335), (1335, 600)))
+CAPTURE_CHECKS = frozenset(
+    {
+        "input_permission",
+        "input_register",
+        "input_timeout",
+        "input_geometry",
+        "input_changed",
+        "observer_start",
+        "observer_connect",
+        "observer_flags",
+        "observer_windows",
+        "observer_changed",
+        "window_cache",
+        "window_empty",
+        "window_game",
+        "window_bounds",
+        "window_system",
+        "window_changed",
+        "controls_root",
+        "controls_child",
+        "controls_owner",
+        "controls_policy",
+        "controls_changed",
+        "snapshot_request",
+        "snapshot_policy",
+        "snapshot_identity",
+        "snapshot_bitmap",
+        "snapshot_encode",
+    }
+)
 GAME_CHECKS = frozenset(
     [
         "ready",
@@ -140,6 +170,12 @@ LABELS = {
 
 class Failure(Exception):
     """Only fixed, non-personal reason codes cross the CLI boundary."""
+
+
+class CaptureRefused(Failure):
+    def __init__(self, check: str):
+        super().__init__("game_frame_unavailable")
+        self.check = check
 
 
 @dataclass(frozen=True)
@@ -262,6 +298,10 @@ def read(action: str, *args: str | int) -> Any:
             raise Failure("private") from None
         if message == "Game check unavailable.":
             raise Failure("game_check_unavailable") from None
+        if action == "game-screen" and message.startswith("Game capture failed. "):
+            check = message.removeprefix("Game capture failed. ")
+            if check in CAPTURE_CHECKS:
+                raise CaptureRefused(check) from None
         if (
             message
             == "Game operation unavailable. Check the game and request a new frame."

@@ -92,6 +92,7 @@ class USB:
         self.expiry = struct.pack(">q", 101000)
         self.controls = hashlib.sha256(b"Play").digest()
         self.denied = None
+        self.capture_error = None
         self.last_check = lambda: None
         self.before = lambda: None
         self.after = lambda: None
@@ -153,6 +154,8 @@ class USB:
                 transport.released.append(values[0])
                 self.returncode = transport.result
                 transport.after()
+                if values[0] == 1 and transport.capture_error is not None:
+                    return transport.capture_error, None
                 if transport.denied == values[0]:
                     return b"", None
                 return (
@@ -196,6 +199,50 @@ def device(tmp_path, monkeypatch):
 
 def capture(control):
     return control.dispatch(["game-screen", GAME])
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_capture_stage_is_reported_without_releasing_an_early_refusal(device, early):
+    c, g, u = device
+    capture(c)
+    if early:
+        u.first = b"!input_timeout"
+    else:
+        u.capture_error = b"!controls_policy"
+    with pytest.raises(c.Refused) as exc:
+        capture(c)
+    reason = "input_timeout" if early else "controls_policy"
+    assert str(exc.value) == "Game capture failed. " + reason
+    assert u.released == ([1] if early else [1, 1])
+    assert g._frame is None
+
+
+@pytest.mark.parametrize("early", [True, False])
+@pytest.mark.parametrize(
+    "output",
+    [
+        b"!",
+        b"!controls_policy\n",
+        b"!wrong.package",
+        b"!\xff",
+        b"!ready",
+        b"!" + b"x" * 100,
+    ],
+)
+def test_capture_diagnostics_discard_unexpected_output(device, output, early):
+    c, g, u = device
+    if early:
+        u.first = output
+    else:
+        u.capture_error = output
+    with pytest.raises(c.Refused) as exc:
+        capture(c)
+    assert (
+        str(exc.value)
+        == "Game operation unavailable. Check the game and request a new frame."
+    )
+    assert g._frame is None
+    assert u.released == ([] if early else [1])
 
 
 def test_diagnostics_only_run_status_and_discard_previous_frame(device):

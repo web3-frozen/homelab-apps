@@ -73,6 +73,7 @@ public final class SeekerPlay extends WindowInfosListener
     private final String app, activity;
     private int rotation;
     private volatile boolean windowsChanged;
+    private volatile boolean observerChanged;
     private final CountDownLatch firstReport = new CountDownLatch(1);
     private final MessageDigest inputDigest;
     private ArrayList<IBinder> windowTokens;
@@ -82,10 +83,22 @@ public final class SeekerPlay extends WindowInfosListener
     private UiAutomation ui;
     private int gameWindow = -1;
     private int nodeCount;
+    // Only the calling thread sets these fixed checkpoints. Never include a
+    // window, node, exception message or any other device-supplied string.
+    private String captureCheck;
+
+    private boolean refuse(String check) {
+        captureCheck = check;
+        return false;
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         // Never read a notification or an event's contents.
-        if ((event.getEventType() & GameObserver.CHANGES) != 0) windowsChanged = true;
+        if ((event.getEventType() & GameObserver.CHANGES) != 0) {
+            windowsChanged = true;
+            observerChanged = true;
+        }
     }
 
     private void number(int value) {
@@ -253,7 +266,9 @@ public final class SeekerPlay extends WindowInfosListener
     // Also require a connected Android accessibility observer and synchronously
     // check the interactive windows. Never read a different window's tree.
     private boolean clearWindow() {
+        captureCheck = "window_cache";
         if (windowsChanged || !ui.clearCache()) return false;
+        captureCheck = "observer_windows";
         int selected = -1;
         Rect bounds = new Rect();
         for (AccessibilityWindowInfo window : ui.getWindows()) {
@@ -261,21 +276,23 @@ public final class SeekerPlay extends WindowInfosListener
             window.getBoundsInScreen(bounds);
             if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
                 if (selected != -1 || !window.isActive() || !window.isFocused()
-                        || window.getId() < 0 || bounds.left != 0 || bounds.top != 0
-                        || bounds.right != width || bounds.bottom != height) return false;
+                        || window.getId() < 0) return refuse("window_game");
+                if (bounds.left != 0 || bounds.top != 0 || bounds.right != width
+                        || bounds.bottom != height) return refuse("window_bounds");
                 selected = window.getId();
             } else {
                 if (window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM
                         || window.isFocused() || window.isActive() || bounds.isEmpty()
                         || bounds.left < 0 || bounds.top < 0 || bounds.right > width
                         || bounds.bottom > height || (bounds.bottom > 180 && bounds.right > 220
-                            && bounds.top < height - 220 && bounds.left < width - 220)) return false;
+                            && bounds.top < height - 220 && bounds.left < width - 220)) return refuse("window_system");
                 if (action != SCREEN && bounds.left <= Math.max(x, endX)
                         && bounds.top <= Math.max(y, endY) && bounds.right > Math.min(x, endX)
                         && bounds.bottom > Math.min(y, endY)) return false;
             }
         }
-        if (selected == -1 || (gameWindow != -1 && gameWindow != selected)) return false;
+        if (selected == -1) return refuse("window_empty");
+        if (gameWindow != -1 && gameWindow != selected) return refuse("window_changed");
         gameWindow = selected;
         return !windowsChanged;
     }
@@ -294,9 +311,11 @@ public final class SeekerPlay extends WindowInfosListener
     }
 
     private boolean controls(AccessibilityNodeInfo node, MessageDigest digest, int depth) {
-        if (node == null || node.getWindowId() != gameWindow || node.getPackageName() == null
-                || !app.contentEquals(node.getPackageName()) || node.isPassword()
-                || node.isEditable() || node.isTextEntryKey() || node.isAccessibilityDataSensitive()
+        if (node == null) return refuse(depth == 0 ? "controls_root" : "controls_child");
+        if (node.getWindowId() != gameWindow || node.getPackageName() == null
+                || !app.contentEquals(node.getPackageName())) return refuse("controls_owner");
+        captureCheck = "controls_policy";
+        if (node.isPassword() || node.isEditable() || node.isTextEntryKey() || node.isAccessibilityDataSensitive()
                 || ++nodeCount > 1024 || depth > 64 || windowsChanged) return false;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
@@ -336,6 +355,7 @@ public final class SeekerPlay extends WindowInfosListener
     }
 
     private byte[] currentControls() throws Exception {
+        captureCheck = "window_changed";
         if (!focused() || !clearWindow()) return null;
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         if (action != ACTIVITY) {
@@ -343,30 +363,39 @@ public final class SeekerPlay extends WindowInfosListener
             digest.update(geometry);
         }
         nodeCount = 0;
+        captureCheck = "controls_root";
         if (!controls(ui.getRootInActiveWindow(), digest, 0) || windowsChanged) return null;
+        captureCheck = "controls_changed";
         return digest.digest();
     }
 
     private void screen(byte[] controls) throws Exception {
         // Fresh, task-only capture. Do not update the recents cache or touch disk.
         long until = SystemClock.elapsedRealtime() + 30000;
+        captureCheck = "snapshot_request";
         TaskSnapshot image = tasks.takeTaskSnapshot(task, false);
         if (image == null) return;
         ByteArrayOutputStream png = new ByteArrayOutputStream();
         try (HardwareBuffer buffer = image.getHardwareBuffer()) {
             Point size = image.getTaskSize();
+            captureCheck = "snapshot_policy";
             if (buffer == null || !image.isRealSnapshot() || image.hasImeSurface()
-                    || image.isTranslucent() || !matches(image.getTopActivityComponent())
+                    || image.isTranslucent()) return;
+            captureCheck = "snapshot_identity";
+            if (!matches(image.getTopActivityComponent())
                     || image.getRotation() != rotation || size == null || size.x != width
                     || size.y != height || !focused()) return;
+            captureCheck = "snapshot_bitmap";
             Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, image.getColorSpace());
             if (hardware == null) return;
             Bitmap copy = hardware.copy(Bitmap.Config.ARGB_8888, false);
             if (copy == null) return;
+            captureCheck = "snapshot_encode";
             Bitmap preview = Bitmap.createScaledBitmap(copy, width / 2, height / 2, true);
             if (!preview.compress(Bitmap.CompressFormat.PNG, 100, png) || png.size() > 3500000) return;
         }
         if (MessageDigest.isEqual(controls, currentControls()) && focused() && !windowsChanged) {
+            captureCheck = null;
             new DataOutputStream(System.out).writeLong(until);
             System.out.write(controls);
             png.writeTo(System.out);
@@ -427,6 +456,7 @@ public final class SeekerPlay extends WindowInfosListener
     }
 
     private void observed(DataInputStream in) throws Exception {
+        captureCheck = "observer_start";
         byte[] expected = new byte[32];
         long holdUntil = action == ACTIVITY ? in.readLong() : 0;
         if (action == TAP || action == SWIPE) {
@@ -440,8 +470,10 @@ public final class SeekerPlay extends WindowInfosListener
             GameObserver observer = new GameObserver();
             ui = new UiAutomation(callbacks.getLooper(), observer);
             try {
+                captureCheck = "observer_connect";
                 ui.connectWithTimeout(GameObserver.OPTIONS, 1500);
                 try {
+                    captureCheck = "observer_flags";
                     AccessibilityServiceInfo info = ui.getServiceInfo();
                     if (info == null || (info.flags & AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0
                             || (info.eventTypes & GameObserver.CHANGES) != GameObserver.CHANGES
@@ -482,13 +514,21 @@ public final class SeekerPlay extends WindowInfosListener
         }
         boolean needsGeometry = action == SCREEN || action == TAP || action == SWIPE;
         if (needsGeometry) {
+            captureCheck = "input_permission";
             if (ActivityManager.checkUidPermission("android.permission.ACCESS_SURFACE_FLINGER",
                     2000 /* shell */) != 0) return;
+            captureCheck = "input_register";
             register();
         }
         try {
-            if (!needsGeometry || (firstReport.await(1200, TimeUnit.MILLISECONDS)
-                    && !windowsChanged && geometry != null)) release(in);
+            if (needsGeometry) {
+                captureCheck = "input_timeout";
+                if (!firstReport.await(1200, TimeUnit.MILLISECONDS)) return;
+                captureCheck = "input_geometry";
+                if (windowsChanged || geometry == null) return;
+            }
+            captureCheck = null;
+            release(in);
         } finally {
             if (needsGeometry) unregister();
         }
@@ -507,7 +547,20 @@ public final class SeekerPlay extends WindowInfosListener
     public static void main(String[] args) throws Exception {
         if (args.length != 0) return;
         DataInputStream in = new DataInputStream(System.in);
-        new SeekerPlay(in).run(in);
-        System.out.flush();
+        SeekerPlay play = new SeekerPlay(in);
+        try {
+            play.run(in);
+        } finally {
+            // A denial is disjoint from the rotation byte and frame proof.
+            // Never append to an image, or diagnose a gesture or status call.
+            if (play.action == SCREEN && play.captureCheck != null) {
+                String check = play.captureCheck;
+                if (play.windowsChanged && play.geometry != null) {
+                    check = play.observerChanged ? "observer_changed" : "input_changed";
+                }
+                System.out.print("!" + check);
+            }
+            System.out.flush();
+        }
     }
 }
