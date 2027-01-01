@@ -57,6 +57,22 @@ TABS = [
 ]
 EMPTY = TABS + [node("noCampaignsImage"), node("目前沒有符合您玩的遊戲。明天再來！")]
 ACTIVE = TABS + [node("準備好賺取了嗎？"), node("打開目錄")]
+SEEKER_STATUS = {**STATUS, "viewport": [1200, 2670]}
+SEEKER_HOME = [
+    node("主頁"),
+    node("yuu 玩樂", YUU + ":id/serviceNameTextView", "[643,2017][852,2094]"),
+]
+SEEKER_TABS = [
+    node("Playtime", bounds="[0,0][1200,2670]"),
+    node("應用程式", "simple-tab-0", "[0,2378][400,2670]"),
+    node("進行中", "simple-tab-1", "[400,2378][800,2670]"),
+    node("幫助", "simple-tab-2", "[800,2378][1200,2670]"),
+]
+SEEKER_EMPTY = SEEKER_TABS + [
+    node("noCampaignsImage"),
+    node("目前沒有符合您玩的遊戲。明天再來！"),
+]
+SEEKER_ACTIVE = SEEKER_TABS + [node("準備好賺取了嗎？"), node("打開目錄")]
 
 
 @pytest.fixture
@@ -316,6 +332,25 @@ def test_close_description_is_not_loaded_content(phone, capsys, monkeypatch):
             "private_screen",
         ),
         ("ui", bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
+        (
+            "ui",
+            bridge.ToolError(
+                "Unlock the Seeker locally and keep it in portrait orientation."
+            ),
+            "check_unlock_and_portrait",
+        ),
+        (
+            "ui",
+            bridge.ToolError(
+                "Use the dedicated Seeker with yuu or the home screen visible."
+            ),
+            "check_foreground",
+        ),
+        (
+            "status",
+            bridge.ToolError("Unverified Seeker model or display size."),
+            "unsupported_device",
+        ),
     ],
 )
 def test_blockers_prevent_writes(phone, capsys, key, value, error):
@@ -537,3 +572,205 @@ def test_installed_entry_point_does_not_import_from_cwd(tmp_path):
         check=True,
     )
     assert not proc.stderr and json.loads(proc.stdout) == {"ok": True, "private": True}
+
+
+def test_missing_viewport_stays_legacy_without_inferring_geometry(phone, capsys):
+    state, send = phone
+    assert "viewport" not in run(capsys, "status")
+    state["status"] = {**STATUS, "viewport": [720, 1280]}
+    assert run(capsys, "status")["viewport"] == [720, 1280]
+    state["status"] = STATUS
+    state["ui"] = [node("Next", bounds="[0,0][1200,2670]")]
+    result = run(capsys, "wait", "--text", "Next", success=False)
+    assert result == {"ok": False, "error": "unsupported_viewport"}
+    assert all(c.args[0] in ("status", "health", "ui") for c in send.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "viewport",
+    [
+        None,
+        True,
+        1200,
+        [],
+        [1200],
+        [720, 1280, 1],
+        [1200.0, 2670],
+        [1200, 2670.0],
+        [True, 1280],
+        [720, False],
+        ["1200", 2670],
+        (1200, 2670),
+        {"width": 1200, "height": 2670},
+        [2670, 1200],
+        [1280, 720],
+        [1201, 2670],
+        [1200, 2671],
+        [0, 1280],
+    ],
+)
+def test_invalid_status_viewport_fails_closed(phone, capsys, viewport):
+    state, send = phone
+    state["status"] = {**STATUS, "viewport": viewport}
+    assert run(capsys, "status", success=False) == {
+        "ok": False,
+        "error": "invalid_reply",
+    }
+    assert run(capsys, "wait", "--text", "主頁", success=False) == {
+        "ok": False,
+        "error": "invalid_reply",
+    }
+    assert all(c.args[0] == "status" for c in send.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "viewport", [[1200, 2670], [720, 1280], [1200.0, 2670], [True, 2670]]
+)
+def test_private_status_keeps_masking_viewport_details(phone, capsys, viewport):
+    state, send = phone
+    state["status"] = {
+        "private": True,
+        "viewport": viewport,
+        "unexpected": "private diagnostic",
+    }
+    result = run(capsys, "status")
+    assert result == {"ok": True, "private": True}
+    assert "private diagnostic" not in str(result)
+    assert "2670" not in str(result)
+    send.assert_called_once_with("status")
+
+
+def test_seeker_snapshot_wait_and_tap_use_native_geometry(phone, capsys):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["ui"] = [
+        node("Next", YUU + ":id/next", "[1000,2500][1199,2669]"),
+    ]
+    result = run(capsys, "snapshot")
+    assert result["elements"] == [
+        {
+            "bounds": [1000, 2500, 1199, 2669],
+            "enabled": True,
+            "clickable": True,
+            "text": "Next",
+            "id": YUU + ":id/next",
+        }
+    ]
+    assert run(capsys, "wait", "--text", "Next")["matches"] == 1
+    assert run(capsys, "tap", "--text", "Next") == {
+        "ok": True,
+        "tapped": True,
+        "verified": False,
+    }
+    assert call("tap", 1099, 2584) in send.call_args_list
+    assert run(capsys, "status")["viewport"] == [1200, 2670]
+
+
+def test_seeker_yuu_navigation_uses_native_midpoints(phone, capsys):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["ui"] = iter([SEEKER_HOME, SEEKER_HOME, SEEKER_EMPTY]).__next__
+    assert run(capsys, "yuu", "games") == {
+        "ok": True,
+        "tab": "catalog",
+        "state": "empty",
+    }
+    taps = [c for c in send.call_args_list if c.args[0] == "tap"]
+    assert taps == [call("tap", 747, 2055)]
+    state["ui"] = iter([SEEKER_EMPTY, SEEKER_EMPTY, SEEKER_ACTIVE]).__next__
+    assert run(capsys, "yuu", "games", "--active") == {
+        "ok": True,
+        "tab": "active",
+        "state": "empty",
+    }
+    taps = [c for c in send.call_args_list if c.args[0] == "tap"]
+    assert taps[-1] == call("tap", 600, 2524)
+
+
+@pytest.mark.parametrize(
+    ("viewport", "bounds"),
+    [
+        (None, "[0,0][720,1280]"),
+        ([720, 1280], "[0,0][720,1280]"),
+        ([1200, 2670], "[0,0][1200,2670]"),
+    ],
+)
+def test_full_screen_guard_uses_current_viewport(phone, capsys, viewport, bounds):
+    state, send = phone
+    if viewport is not None:
+        state["status"] = {**STATUS, "viewport": viewport}
+    state["ui"] = [node("Next", bounds=bounds)]
+    result = run(capsys, "tap", "--text", "Next", success=False)
+    assert result == {"ok": False, "error": "not_actionable"}
+    assert all(c.args[0] != "tap" for c in send.call_args_list)
+
+
+def test_seeker_tap_allows_bounds_shorter_than_native_screen(phone, capsys):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["ui"] = [node("Next", bounds="[0,0][720,1280]")]
+    result = run(capsys, "tap", "--text", "Next", "--dry-run")
+    assert result["target"]["bounds"] == [0, 0, 720, 1280]
+    assert all(c.args[0] != "tap" for c in send.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        "[0,0][1201,2670]",
+        "[0,0][1200,2671]",
+        "[10,10][1201,100]",
+        "[10,10][100,2671]",
+    ],
+)
+def test_seeker_out_of_bounds_ui_rejected(phone, capsys, bounds):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["ui"] = [node("Next", bounds=bounds)]
+    result = run(capsys, "wait", "--text", "Next", success=False)
+    assert result == {"ok": False, "error": "unsupported_viewport"}
+    assert all(c.args[0] != "tap" for c in send.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("viewport", "direction", "expected"),
+    [
+        (None, "up", (360, 990, 360, 350)),
+        (None, "down", (360, 350, 360, 990)),
+        (None, "left", (590, 640, 130, 640)),
+        (None, "right", (130, 640, 590, 640)),
+        ([720, 1280], "up", (360, 990, 360, 350)),
+        ([1200, 2670], "up", (600, 2065, 600, 730)),
+        ([1200, 2670], "down", (600, 730, 600, 2065)),
+        ([1200, 2670], "left", (983, 1335, 217, 1335)),
+        ([1200, 2670], "right", (217, 1335, 983, 1335)),
+    ],
+)
+def test_swipe_scale_preserves_legacy_points(
+    phone, capsys, viewport, direction, expected
+):
+    state, send = phone
+    state["status"] = STATUS if viewport is None else {**STATUS, "viewport": viewport}
+    assert run(capsys, "swipe", direction) == {"ok": True, "swiped": direction}
+    assert call("swipe", *expected, 500) in send.call_args_list
+
+
+def test_repl_scopes_viewport_to_each_command(phone, capsys, monkeypatch):
+    state, send = phone
+    state["status"] = iter([SEEKER_STATUS, STATUS]).__next__
+    state["ui"] = [node("Next", bounds="[1000,2500][1199,2669]")]
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    lines = iter(["wait --text Next", "wait --text Next", "exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(lines))
+    assert cli.main(["--json", "repl"]) == 0
+    assert [json.loads(s) for s in capsys.readouterr().out.splitlines()] == [
+        {"ok": True, "matches": 1, "truncated": False},
+        {"ok": False, "error": "unsupported_viewport"},
+    ]
+    assert send.call_args_list.count(call("status")) == 2
+
+
+def test_mcp_tap_description_is_device_aware():
+    description = bridge.tap.__doc__ or ""
+    assert "720 by 1280" not in description
+    assert "native portrait" in description

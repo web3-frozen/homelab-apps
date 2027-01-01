@@ -26,6 +26,10 @@ import yuu_apk
 YUU = "com.yuurewards.app"
 STORE = "com.android.vending"
 ADB = "/opt/android/platform-tools/adb"
+BACKEND = os.environ.get("ANDROID_BACKEND", "emulator")
+if BACKEND not in ("emulator", "seeker"):
+    raise RuntimeError("Unknown phone backend.")
+PHYSICAL = BACKEND == "seeker"
 STATE = Path("/state")
 WEB = Path("/handoff")  # tmpfs shared only with the browser sidecar
 OPERATOR = "android.dummysui.monster"
@@ -77,13 +81,25 @@ def operator_check() -> dict[str, bool]:
         conn.close()
 
 
+def adb_prefix() -> list[str]:
+    """Select the single USB transport or the fixed local emulator, never a fallback."""
+    return [
+        ADB,
+        "-H",
+        "127.0.0.1",
+        "-P",
+        "5037",
+        *(["-d"] if PHYSICAL else ["-s", "emulator-5554"]),
+    ]
+
+
 def adb(*args: str, timeout: int | None = None) -> bytes:
     # Explicit host and serial. Never log the arguments, output or UI.
     if timeout is None:
         slow = "uiautomator" in args or "-W" in args or "install-multiple" in args
         timeout = 45 if slow else 20
     result = subprocess.run(
-        [ADB, "-H", "127.0.0.1", "-P", "5037", "-s", "emulator-5554", *args],
+        [*adb_prefix(), *args],
         capture_output=True,
         stdin=subprocess.DEVNULL,
         check=False,
@@ -92,6 +108,188 @@ def adb(*args: str, timeout: int | None = None) -> bytes:
     if result.returncode:
         raise Refused("Device operation failed. Check boot and ADB readiness.")
     return result.stdout
+
+
+SEEKER_SIZE = (1200, 2670)
+LOCKED = "Unlock the Seeker locally and keep it in portrait orientation."
+OFF_SCREEN = "Use the dedicated Seeker with yuu or the home screen visible."
+
+
+def verify_seeker() -> None:
+    if (
+        adb("shell", "getprop", "ro.product.model", timeout=3).strip() != b"Seeker"
+        or adb("shell", "wm", "size", timeout=3).strip() != b"Physical size: 1200x2670"
+    ):
+        raise Refused("Unverified Seeker model or display size.")
+
+
+def physical_home(window: str) -> bool:
+    # Resolve the current user's launcher. Never infer it from a caller's string.
+    data = adb(
+        "shell",
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        "--user",
+        "0",
+        "-a",
+        "android.intent.action.MAIN",
+        "-c",
+        "android.intent.category.HOME",
+        timeout=3,
+    )
+    lines = data.strip().splitlines()
+
+    def component(value: str) -> tuple[str, str]:
+        match = re.fullmatch(r"([a-zA-Z][a-zA-Z0-9._]*)/([a-zA-Z0-9_.$]+)", value)
+        if not match or match[1] == "android":
+            raise Refused(OFF_SCREEN)
+        package, activity = match.groups()
+        return package, package + activity if activity.startswith(".") else activity
+
+    return bool(
+        lines and component(lines[-1].decode("ascii", "replace")) == component(window)
+    )
+
+
+def visible_surface(focus: bytes, touch: tuple[int, ...]) -> None:
+    """Check WindowManager's visible surfaces, not just the focused activity."""
+    dump = adb("shell", "dumpsys", "window", "windows", timeout=3)
+    if len(dump) > 4_000_000:
+        raise Refused(OFF_SCREEN)
+    sections = re.split(rb"(?m)^[ \t]*Window #", dump)[1:]
+    if not sections or len(sections) > 300:
+        raise Refused(OFF_SCREEN)
+    found = False
+    top_edge, bottom_edge = 0, SEEKER_SIZE[1]
+    for index, section in enumerate(sections):
+        header, _, body = section.partition(b"\n")
+        prefix = str(index).encode() + b" "
+        if not header.startswith(prefix) or not header.rstrip().endswith(b"}:"):
+            raise Refused(OFF_SCREEN)
+        name = header[len(prefix) :].rstrip()[:-1]
+        on_screen = re.findall(rb"(?m)^[ \t]*isOnScreen=([^\r\n]+)", body)
+        visible = re.findall(rb"(?m)^[ \t]*isVisible=([^\r\n]+)", body)
+        if on_screen == visible == [b"false"] and name != focus:
+            continue
+        owners = re.findall(
+            rb"(?m)^[ \t]*mOwnerUid=(\d+) [^\r\n]*?\bpackage=([\w.]+)\b", body
+        )
+        frames = re.findall(
+            rb"(?m)^[ \t]*Frames: [^\r\n]*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]",
+            body,
+        )
+        if (
+            len(owners) != 1
+            or len(frames) != 1
+            or re.findall(rb"(?m)^[ \t]*mDisplayId=(\d+)\b", body) != [b"0"]
+            or on_screen != [b"true"]
+            or visible != [b"true"]
+            or not re.search(rb"(?m)^[ \t]*mHasSurface=true\b", body)
+        ):
+            raise Refused(OFF_SCREEN)
+        uid, package = owners[0]
+        left, top, right, bottom = map(int, frames[0])
+        if name == focus:
+            if (
+                found
+                or name.split(b" ", 2)[-1].partition(b"/")[0] != package
+                or left != 0
+                or right != SEEKER_SIZE[0]
+                or not 0 <= top <= 180
+                or not 2450 <= bottom <= SEEKER_SIZE[1]
+            ):
+                raise Refused(OFF_SCREEN)
+            found = True
+        elif found and b"ty=WALLPAPER" in body and b"NOT_TOUCHABLE" in body:
+            # WindowManager reports windows top-to-bottom. Wallpaper can be
+            # visible behind the launcher but cannot receive a gesture.
+            continue
+        elif package in (b"com.android.systemui", b"android") and int(uid) < 100000:
+            if re.search(rb"\bty=STATUS_BAR\b", body) and 0 <= top < bottom <= 180:
+                top_edge = max(top_edge, bottom)
+            elif (
+                re.search(rb"\bty=NAVIGATION_BAR\b", body)
+                and 2450 <= top < bottom <= SEEKER_SIZE[1]
+            ):
+                bottom_edge = min(bottom_edge, top)
+            elif (
+                re.search(rb"\bty=DISPLAY_OVERLAY\b", body)
+                and b"NOT_TOUCHABLE" in body
+                and re.fullmatch(
+                    rb"Window\{[a-fA-F0-9]+ u0 ScreenDecorOverlay\w*\}", name
+                )
+            ):
+                continue
+            else:
+                raise Refused(OFF_SCREEN)
+            continue
+        else:
+            raise Refused(OFF_SCREEN)
+        top_edge = max(top_edge, top)
+        bottom_edge = min(bottom_edge, bottom)
+    if not found or any(not top_edge <= y < bottom_edge for y in touch[1:4:2]):
+        raise Refused(OFF_SCREEN)
+
+
+# Retain the native window token only in memory to catch activity replacement
+# even when the new activity has the same package and class.
+Surface = tuple[str, bytes]
+
+
+def unlocked_window(touch: tuple[int, ...] = ()) -> Surface:
+    """Never use key events to unlock, change settings or guess at ambiguous focus."""
+    verify_seeker()
+    policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
+    if any(
+        re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy) != [b"false"]
+        for field in (b"showing", b"inputRestricted")
+    ):
+        raise Refused(LOCKED)
+    displays = adb("shell", "dumpsys", "window", "displays", timeout=3)
+    focus = re.findall(rb"(?m)^[ \t]*mCurrentFocus=([^\r\n]+)", displays)
+    if (
+        len(focus) != 1
+        or not re.fullmatch(
+            rb"Window\{[a-fA-F0-9]+ u0 [\w.]+/[\w.$]+\}[ \t]*", focus[0]
+        )
+        or re.findall(rb"\bcur=([0-9]+x[0-9]+)\b", displays) != [b"1200x2670"]
+    ):
+        raise Refused(LOCKED)
+    visible_surface(focus[0].strip(), touch)
+    return focused_component(displays), focus[0].strip()
+
+
+def require_operator_screen() -> Surface:
+    """Permit private viewing of the approved phone surfaces only."""
+    window, identity = unlocked_window()
+    package = window.partition("/")[0]
+    if package not in {YUU, STORE} and not physical_home(window):
+        raise Refused(OFF_SCREEN)
+    return window, identity
+
+
+def require_phone_launch() -> None:
+    # Debugging approval often leaves the handset in Developer options.
+    # A fixed app launch is the only allowed operation there.
+    window, _ = unlocked_window()
+    package = window.partition("/")[0]
+    if package not in {YUU, STORE, "com.android.settings"} and not physical_home(
+        window
+    ):
+        raise Refused(OFF_SCREEN)
+
+
+def require_yuu_window(touch: tuple[int, ...] = ()) -> Surface:
+    window, identity = unlocked_window(touch)
+    if not window.startswith(YUU + "/"):
+        raise Refused(OFF_SCREEN)
+    if re.search(
+        r"auth|credential|signin|login|password|account|otp", window, re.IGNORECASE
+    ):
+        raise Refused("Sign-in window. Use private mode.")
+    return window, identity
 
 
 def installed(package: str) -> bool:
@@ -110,6 +308,8 @@ def yuu_status() -> dict[str, bool]:
 
 
 def install_yuu_apk() -> dict[str, bool]:
+    if PHYSICAL:
+        raise Refused("Use Google Play directly on the Seeker.")
     # Called only under the device lock after private and setup checks, or by
     # the current authenticated browser operator. There are no caller inputs.
     global download
@@ -380,7 +580,157 @@ def ui() -> list[dict[str, str]]:
     return elements
 
 
-def launch(action: str) -> dict[str, str]:
+# The phone may hold unrelated data even when dedicated to testing. The agent
+# only receives public navigation labels and never any account/card values,
+# arbitrary app names, URL parameters, user-entered text or pixels.
+PLAY_TILE = YUU + ":id/serviceNameTextView"
+PLAY_TABS = {"simple-tab-0": "應用程式", "simple-tab-1": "進行中"}
+PLAY_LABELS = {
+    "主頁",
+    "yuu 玩樂",
+    "Playtime",
+    "noCampaignsImage",
+    "準備好賺取了嗎？",
+    "打開目錄",
+    "返回",
+    "關閉",
+    "Close",
+    *PLAY_TABS.values(),
+}
+PRIVATE_UI = re.compile(
+    r"password|passcode|sign[ _-]?in|log[ _-]?in|verification code|one.time|"
+    r"(?:^|[^a-z])(?:otp|pin)(?:$|[^a-z])|credential|密碼|驗證碼|验证码|登入|登录|一次性密",
+    re.IGNORECASE,
+)
+
+
+def play_label(value: str) -> str:
+    if value.startswith("目前沒有符合您玩的遊戲"):
+        return "目前沒有符合您玩的遊戲"
+    return value if value in PLAY_LABELS else ""
+
+
+def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
+    window = require_yuu_window()
+    tree = hierarchy()
+    if tree.get("rotation") != "0":
+        raise Refused(LOCKED)
+    controls: list[dict[str, str]] = []
+    for node in tree.iter("node"):
+        if node.get("package") != YUU:
+            raise Refused(OFF_SCREEN)
+        text, desc, rid = (
+            node.get(field, "") for field in ("text", "content-desc", "resource-id")
+        )
+        if PRIVATE_UI.search(f"{text} {desc} {rid}"):
+            raise Refused("Sign-in window. Use private mode.")
+        label, detail = play_label(text), play_label(desc)
+        clickable = node.get("clickable") == "true"
+        # Preserve evidence of other visible controls without returning any
+        # of their content. This cannot establish that a game is available.
+        if not (label or detail or (clickable and (text or desc))):
+            continue
+        coords = node.get("bounds", "")
+        match = re.fullmatch(r"\[(\d{1,4}),(\d{1,4})\]\[(\d{1,4}),(\d{1,4})\]", coords)
+        if not match:
+            continue
+        left, top, right, bottom = map(int, match.groups())
+        if not (
+            0 <= left < right <= SEEKER_SIZE[0] and 0 <= top < bottom <= SEEKER_SIZE[1]
+        ):
+            continue
+        if len(controls) >= 149:
+            raise Refused("Too many visible items to verify.")
+        controls.append(
+            {
+                "text": label if (label or detail) else "item",
+                "content-desc": detail,
+                "package": YUU,
+                "resource-id": rid if rid in PLAY_TABS or rid == PLAY_TILE else "",
+                "bounds": coords,
+                "clickable": "true" if clickable else "false",
+                "enabled": "true" if node.get("enabled") == "true" else "false",
+            }
+        )
+    if require_yuu_window() != window:
+        raise Refused("Cannot verify the foreground window.")
+    return window, controls
+
+
+def labelled(item: dict[str, str], text: str) -> bool:
+    return text in (item["text"], item["content-desc"])
+
+
+def on_play_tab(items: list[dict[str, str]]) -> bool:
+    home = any(labelled(item, "主頁") for item in items) and any(
+        item["resource-id"] == PLAY_TILE and labelled(item, "yuu 玩樂")
+        for item in items
+    )
+    play = any(labelled(item, "Playtime") for item in items) and all(
+        any(item["resource-id"] == rid and labelled(item, text) for item in items)
+        for rid, text in PLAY_TABS.items()
+    )
+    if home == play:
+        raise Refused("Cannot verify the yuu Play tab.")
+    return play
+
+
+def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
+    play = on_play_tab(items)
+    allowed = PLAY_TABS if play else {PLAY_TILE: "yuu 玩樂"}
+    for rid, text in allowed.items():
+        matches = [
+            it for it in items if it["resource-id"] == rid and labelled(it, text)
+        ]
+        if len(matches) != 1 or matches[0]["enabled"] != "true":
+            continue
+        if play and matches[0]["clickable"] != "true":
+            continue
+        left, top, right, bottom = map(int, re.findall(r"\d+", matches[0]["bounds"]))
+        if (right - left, bottom - top) == SEEKER_SIZE:
+            continue
+        if args == [(left + right) // 2, (top + bottom) // 2]:
+            return
+    raise Refused("Verify the visible yuu Play control before tapping.")
+
+
+def physical_request(request: list[Any]) -> Any:
+    action, *args = request
+    if request == ["yuu"]:
+        return launch("yuu")
+    if request == ["wake"] and display_asleep() is True:
+        return gesture("wake", [])
+    if request == ["ui"]:
+        return phone_navigation()[1]
+    if action == "tap":
+        expected, items = phone_navigation()
+        verify_play_target(items, args)
+    elif action == "swipe":
+        # A zero-length swipe is a tap. Accept only the four central
+        # navigation gestures produced by the CLI, away from system edges.
+        if args not in (
+            [600, 2065, 600, 730, 500],
+            [600, 730, 600, 2065, 500],
+            [983, 1335, 217, 1335, 500],
+            [217, 1335, 983, 1335, 500],
+        ):
+            raise Refused("Use a supported yuu navigation swipe.")
+        expected, items = phone_navigation()
+        on_play_tab(items)
+    elif request in (["back"], ["home"]):
+        expected, items = phone_navigation()
+        on_play_tab(items)
+    else:
+        raise Refused("Use the Seeker directly for private or Google Play actions.")
+    return gesture(action, args, expected=expected)
+
+
+def check_deadline(until: float | None) -> None:
+    if until is not None and time.monotonic() >= until:
+        raise Refused("Operator authorization expired.")
+
+
+def launch(action: str, *, until: float | None = None) -> dict[str, str]:
     if action == "store":
         intent = [
             "-a",
@@ -419,6 +769,9 @@ def launch(action: str) -> dict[str, str]:
         ):
             raise Refused("Cannot find the installed yuu HK & Macau launcher.")
         intent = [*launcher, "-n", component.decode("ascii")]
+    if PHYSICAL:
+        require_phone_launch()
+        check_deadline(until)
     result = adb("shell", "am", "start", "-W", *intent)
     if b"Status: ok" not in result:
         raise Refused("Android did not confirm the launch.")
@@ -429,6 +782,8 @@ def launch(action: str) -> dict[str, str]:
             raise
         # Acknowledged, but the window may still be transitioning. Never
         # infer success or relaunch the activity from an uncertain result.
+        focused = "unknown"
+    if PHYSICAL and focused not in (YUU, STORE):
         focused = "unknown"
     return {"requested": action, "foreground": focused}
 
@@ -524,8 +879,10 @@ def dispatch(request: Any) -> Any:
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
-    if SETUP.is_socket():
+    if not PHYSICAL and SETUP.is_socket():
         return initial_setup(request)
+    if PHYSICAL:
+        verify_seeker()
     if request == ["health"]:
         return phone_health()
     if request == ["yuu-status"]:
@@ -537,6 +894,7 @@ def dispatch(request: Any) -> Any:
         if not re.fullmatch(rb"[0-9]{1,2}(?:\.[0-9]{1,2})?", release):
             raise Refused("Cannot verify Android version.")
         return {
+            **({"viewport": list(SEEKER_SIZE)} if PHYSICAL else {}),
             "private": False,
             "setup_required": False,
             "node": os.environ.get("NODE_NAME"),
@@ -545,6 +903,8 @@ def dispatch(request: Any) -> Any:
             "play_store": installed(STORE),
             "yuu": installed(YUU),
         }
+    if PHYSICAL:
+        return physical_request(request)
     if request == ["install"]:
         # Play can replace a listing within the same activity. A coordinate
         # tap cannot be bound to a package. Hand off the final action privately.
@@ -597,17 +957,42 @@ def dispatch(request: Any) -> Any:
     return gesture(action, args)
 
 
-def gesture(action: str, args: list[Any]) -> dict[str, bool]:
+def gesture(
+    action: str,
+    args: list[Any],
+    *,
+    expected: Surface | None = None,
+    until: float | None = None,
+) -> dict[str, bool]:
     """The operator page sends only bounded touches and fixed navigation keys."""
     if action in KEYS and not args:
+        # Agent navigation filters sign-in activities before supplying a
+        # surface. The owner can also go Back from their painted yuu login.
+        if (
+            PHYSICAL
+            and expected is not None
+            and (expected[0].partition("/")[0] != YUU or unlocked_window() != expected)
+        ):
+            raise Refused(OFF_SCREEN)
         code = {"wake": "WAKEUP", "delete": "DEL"}.get(action, action.upper())
+        check_deadline(until)
         adb("shell", "input", "keyevent", "KEYCODE_" + code)
     elif action in {"tap", "swipe"}:
-        limits = [720, 1280] if action == "tap" else [720, 1280, 720, 1280, 3001]
+        width, height = SEEKER_SIZE if PHYSICAL else (720, 1280)
+        limits = (
+            [width, height] if action == "tap" else [width, height, width, height, 3001]
+        )
         if len(args) != len(limits) or any(
             type(n) is not int or n < 0 or n >= limit for n, limit in zip(args, limits)
         ):
             raise Refused("Coordinates or duration out of range.")
+        if PHYSICAL:
+            current = unlocked_window(tuple(args))
+            if current[0].partition("/")[0] != YUU or (
+                expected is not None and current != expected
+            ):
+                raise Refused(OFF_SCREEN)
+        check_deadline(until)
         adb("shell", "input", action, *map(str, args))
     else:
         raise Refused("Invalid command.")
@@ -657,6 +1042,8 @@ class Handler(socketserver.BaseRequestHandler):
 
 
 def private_mode(action: str) -> None:
+    if PHYSICAL and action != "pause":
+        sys.exit("Use the authenticated viewer to resume Seeker control.")
     # Acknowledge only after any in-flight response has drained. Kept on the PVC.
     with locked():
         drain_setup_gesture()

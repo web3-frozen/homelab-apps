@@ -1,20 +1,28 @@
 // Optional integration test with an installed Playwright Firefox. All content
 // is synthetic. The loopback server has no credentials, ADB or upstream URL.
 import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
 const { firefox } = createRequire(import.meta.url)("playwright");
 const read = (file) => readFile(new URL("../workloads/android/" + file, import.meta.url), "utf8");
 
-test("Firefox sends the exact origin and renders a live touch surface", { timeout: 30000 }, async (t) => {
-  const [html, js, python] = await Promise.all(["viewer.html", "viewer.js", "viewer.py"].map(read));
+for (const backend of ["emulator", "seeker"]) {
+test(`Firefox sends the exact origin and renders a live ${backend} touch surface`, { timeout: 30000 }, async (t) => {
+  const [js, python] = await Promise.all(["viewer.js", "viewer.py"].map(read));
+  const html = execFileSync("python3", ["-I", "-B", "-S", "-c",
+    "import sys; sys.path.insert(0, sys.argv[1]); import viewer; sys.stdout.buffer.write(viewer.render_page())",
+    fileURLToPath(new URL("../workloads/android/", import.meta.url))],
+    { env: { PATH: process.env.PATH, ANDROID_BACKEND: backend } });
+  const physical = backend === "seeker";
   const policy = python.match(/"Referrer-Policy", "([^"]+)"/)[1];
   const csp = python.match(/"Content-Security-Policy",\s*"([^"]+)"/)[1];
-  const packed = deflateSync(new Uint8Array(540 * 960 * 3).fill(91)).toString("base64");
+  const packed = deflateSync(new Uint8Array((physical ? 400 * 890 : 540 * 960) * 3).fill(91)).toString("base64");
   const calls = [];
   const rejected = [];
   const confirmation = "x".repeat(32);
@@ -42,7 +50,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
     if (req.url === "/video") {
       video = res;
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-      res.write(": connected\n\ndata:" + packed + "\n\n");
+      res.write(": connected\n\ndata:" + (physical ? "0123456789abcdef," : "") + packed + "\n\n");
       return;
     }
     let body = "";
@@ -113,13 +121,20 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.locator("#phone").click();
   await page.waitForFunction(() => document.querySelector("#status").textContent.includes("已連接"));
   assert.equal(calls[1][0], "tap");
-  assert.ok(Math.abs(calls[1][1] - 360) < 4 && Math.abs(calls[1][2] - 640) < 4);
-  await page.locator("#install").click();
-  await page.getByRole("button", { name: "檢查 yuu 安裝狀態" }).click();
-  await page.locator("#package").waitFor({ state: "hidden" });
+  const [cx, cy] = physical ? [600, 1335] : [360, 640];
+  assert.ok(Math.abs(calls[1][1] - cx) < 6 && Math.abs(calls[1][2] - cy) < 6);
+  if (physical) {
+    assert.equal(await page.locator("#install").count(), 0);
+    assert.equal(calls[1][3], "0123456789abcdef");
+  } else {
+    await page.locator("#install").click();
+    await page.getByRole("button", { name: "檢查 yuu 安裝狀態" }).click();
+    await page.locator("#package").waitFor({ state: "hidden" });
+  }
   await page.locator('[data-action="yuu"]').click();
   await page.waitForFunction(() => document.querySelector("#status").textContent.includes("尚未確認 yuu 在前景"));
-  assert.deepEqual(calls.slice(2), [["yuu-apk"], ["yuu-status"], ["yuu"]]);
+  assert.deepEqual(calls.slice(2), physical ? [["yuu"]] : [["yuu-apk"], ["yuu-status"], ["yuu"]]);
+  const beforeRetry = calls.length;
   await page.setViewportSize({ width: 360, height: 640 });
   video.end();
   await page.locator("#retry").waitFor();
@@ -134,7 +149,7 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   await page.locator("#retry").click();
   await page.getByText(/正在等候重連/).waitFor();
   await page.locator("#cover").waitFor({ state: "hidden" });
-  assert.deepEqual(calls.slice(5), [["ready"], ["ready"], ["connect"]]);
+  assert.deepEqual(calls.slice(beforeRetry), [["ready"], ["ready"], ["connect"]]);
   await page.locator("#resume").click();
   await page.locator("#warning").waitFor();
   assert.equal(calls.at(-1)[0], "prepare-resume");
@@ -143,3 +158,4 @@ test("Firefox sends the exact origin and renders a live touch surface", { timeou
   assert.deepEqual(calls.at(-1), ["resume", confirmation]);
   assert.deepEqual(rejected, []);
 });
+}

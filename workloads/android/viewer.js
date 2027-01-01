@@ -4,6 +4,17 @@
 // URL, browser storage, console or a second window.
 const byId = (id) => document.getElementById(id);
 const canvas = byId("phone");
+const backend = document.body?.dataset?.backend ?? "emulator";
+const physical = backend === "seeker";
+const packages = !physical;
+function positiveInt(value, fallback) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : fallback;
+}
+const touchWidth = positiveInt(canvas.dataset?.touchWidth, physical ? 1200 : 720);
+const touchHeight = positiveInt(canvas.dataset?.touchHeight, physical ? 2670 : 1280);
+const installButton = packages ? byId("install") : null;
+const packagePanel = packages ? byId("package") : null;
 const cover = byId("cover");
 const reason = byId("reason");
 const retry = byId("retry");
@@ -19,6 +30,7 @@ let context;
 let frame;
 let stream;
 let touch;
+let paintedView;
 let activeAction = "";
 let deviceDeadline = 0;
 let finished = false;
@@ -32,6 +44,7 @@ let displayStarted = false;
 
 function conceal(message, videoEnded = false) {
   touch = undefined;
+  paintedView = undefined;
   stream?.abort();
   stream = undefined;
   frame?.data.fill(0);
@@ -39,7 +52,7 @@ function conceal(message, videoEnded = false) {
   // authenticated tab. Hiding, exiting or losing the connection does.
   if (!videoEnded) {
     installGeneration++;
-    byId("install").disabled = false;
+    if (installButton) installButton.disabled = false;
   }
   context?.clearRect(0, 0, canvas.width, canvas.height);
   reason.textContent = message;
@@ -148,8 +161,9 @@ function request(path, args, signal) {
 }
 
 function offerPackageCheck() {
+  if (!packages || !installButton) return;
   checkOnly = true;
-  byId("install").textContent = "檢查 yuu 安裝狀態";
+  installButton.textContent = "檢查 yuu 安裝狀態";
 }
 
 function connectionIssue(status) {
@@ -157,6 +171,11 @@ function connectionIssue(status) {
 }
 
 async function action(...args) {
+  if (!packages && (args[0] === "yuu-apk" || args[0] === "yuu-status")) return false;
+  if (physical && ["tap", "swipe", "back"].includes(args[0])) {
+    if (!paintedView) return false;
+    args.push(paintedView);
+  }
   const closing = args[0] === "close";
   const resuming = args[0] === "resume";
   // A confirmed handover and close are mutually exclusive decisions.
@@ -180,11 +199,11 @@ async function action(...args) {
   }
   retry.disabled = true;
   const generation = installGeneration;
-  const packageAction = args[0] === "yuu-apk" || args[0] === "yuu-status";
+  const packageAction = packages && (args[0] === "yuu-apk" || args[0] === "yuu-status");
   let checkScheduled = false;
   try {
     if (packageAction) {
-      byId("install").disabled = true;
+      if (installButton) installButton.disabled = true;
       notice.textContent = checkOnly ? "正在檢查安裝狀態。" : "正在下載和驗證 yuu，請保持此頁開啟。";
     }
     // Two package checks (20s each) and one install (45s) can share a request.
@@ -242,7 +261,7 @@ async function action(...args) {
         return true;
       }
       if (result.yuu !== true) throw new Error("Missing package confirmation");
-      byId("package").hidden = true;
+      if (packagePanel) packagePanel.hidden = true;
       notice.textContent = "yuu 已安裝，可以按「開啟 yuu」。";
     } else if (args[0] === "yuu" && result.ok !== true) {
       notice.textContent = "Android 已收到開啟要求，尚未確認 yuu 在前景。請檢查手機畫面。";
@@ -277,8 +296,8 @@ async function action(...args) {
       retry.disabled = false;
       deviceDeadline = 0;
     }
-    if (packageAction && !checkScheduled && generation === installGeneration) {
-      byId("install").disabled = false;
+    if (packageAction && !checkScheduled && generation === installGeneration && installButton) {
+      installButton.disabled = false;
     }
   }
 }
@@ -317,9 +336,17 @@ function draw(rgb) {
 function latestFrame(channel) {
   let pending;
   let decoding = false;
+  let generation = 0;
   channel.signal.addEventListener("abort", () => { pending = undefined; }, { once: true });
   return async (encoded) => {
     if (channel !== stream || channel.signal.aborted) return;
+    if (physical && encoded === null) {
+      generation++;
+      pending = touch = paintedView = undefined;
+      frame?.data.fill(0);
+      context?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
     pending = encoded;
     if (decoding) return;
     decoding = true;
@@ -328,12 +355,20 @@ function latestFrame(channel) {
       while (pending && channel === stream && !channel.signal.aborted) {
         const current = pending;
         pending = undefined;
-        const rgb = await decode(current);
+        const before = generation;
+        if (physical && !/^[0-9a-f]{16},/.test(current)) throw new Error("Missing view reference");
+        const view = physical ? current.slice(0, 16) : undefined;
+        const rgb = await decode(physical ? current.slice(17) : current);
         if (channel !== stream || channel.signal.aborted || document.hidden || finished) return;
+        if (before !== generation) continue;
         // A newer frame arrived during decompression. Skip its predecessor's
         // pixel copy and paint, but never starve a consistently slow browser.
         skipped = Boolean(pending) && !skipped;
-        if (!skipped) draw(rgb);
+        if (!skipped) {
+          if (physical && paintedView !== view) touch = undefined;
+          draw(rgb);
+          paintedView = view;
+        }
       }
     } catch {
       channel.abort();
@@ -439,9 +474,11 @@ async function connect(reconnecting = false) {
     const { yuu } = await wake.json();
     if (channel.signal.aborted || channel !== stream || document.hidden || finished) return;
     if (typeof yuu !== "boolean") return;
-    byId("package").hidden = yuu;
+    if (packagePanel) packagePanel.hidden = packages ? yuu : true;
     notice.textContent = yuu
       ? "已偵測到 yuu。可開啟 App 或返回主畫面。"
+      : !packages
+      ? "未偵測到 yuu。可使用 yuu 商店頁。"
       : checkOnly
       ? "Android 尚未確認安裝。請稍後按「檢查 yuu 安裝狀態」。"
       : "直接安裝使用 Aptoide 的發行商簽署版本，毋須登入 Google。";
@@ -470,6 +507,10 @@ async function connect(reconnecting = false) {
         const event = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         expired = event === ": capture-expired";
+        if (physical && event === ": view changed") {
+          newest = undefined;
+          void render(null);
+        }
         if (event.startsWith("data:")) newest = event.slice(5);
       }
       if (buffer.length > 3000000) throw new Error("Stream limit");
@@ -483,7 +524,7 @@ async function connect(reconnecting = false) {
     clearTimeout(watchdog);
     if (channel === stream) {
       if (!videoEnded) notice.textContent = "如連線已逾時，請在 T3 終端執行 bash scripts/android-session.sh login。";
-      else if (!byId("install").disabled) notice.textContent = "請在這個分頁重新連接畫面。";
+      else if (!installButton?.disabled) notice.textContent = "請在這個分頁重新連接畫面。";
       conceal(videoEnded ? "本次畫面串流已滿 2 分鐘。" : message, videoEnded);
     }
   }
@@ -491,13 +532,16 @@ async function connect(reconnecting = false) {
 
 function point(event) {
   const box = canvas.getBoundingClientRect();
-  const x = Math.floor((event.clientX - box.left) * 720 / box.width);
-  const y = Math.floor((event.clientY - box.top) * 1280 / box.height);
-  return [Math.max(0, Math.min(719, x)), Math.max(0, Math.min(1279, y))];
+  const x = Math.floor((event.clientX - box.left) * touchWidth / box.width);
+  const y = Math.floor((event.clientY - box.top) * touchHeight / box.height);
+  return [
+    Math.max(0, Math.min(touchWidth - 1, x)),
+    Math.max(0, Math.min(touchHeight - 1, y)),
+  ];
 }
 
 canvas.addEventListener("pointerdown", (event) => {
-  if (!event.isPrimary || event.button !== 0 || activeAction || !cover.hidden) return;
+  if (!event.isPrimary || event.button !== 0 || activeAction || !cover.hidden || (physical && !paintedView)) return;
   canvas.setPointerCapture(event.pointerId);
   touch = { id: event.pointerId, start: point(event), time: performance.now() };
 });
@@ -523,7 +567,7 @@ for (const button of document.querySelectorAll("[data-action]")) {
   button.onclick = () => action(button.dataset.action);
 }
 byId("close").onclick = () => action("close");
-byId("install").onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
+if (installButton) installButton.onclick = () => action(checkOnly ? "yuu-status" : "yuu-apk");
 // After cancelling a handoff, the previous capture may still be draining.
 start.onclick = () => connect(displayStarted);
 resume.onclick = prepareHandoff;

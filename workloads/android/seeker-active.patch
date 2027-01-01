@@ -1,0 +1,59 @@
+# Reuse the mTLS control and operator sidecars and both Service selectors.
+# The two emulator containers are replaced from the validated pairing spec.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: android
+  namespace: android
+spec:
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker-5
+      initContainers:
+        - name: prepare-home
+          command: [/usr/bin/mkdir, -p, -m, "0700", /data/control]
+          volumeMounts:
+            - name: session-state
+              mountPath: /data
+      containers:
+        - name: control
+          env:
+            - name: ANDROID_BACKEND
+              value: seeker
+          volumeMounts:
+            - name: session-state
+              mountPath: /state
+              subPath: control
+            - mountPath: /setup
+              $patch: delete
+        - name: viewer
+          env:
+            - name: ANDROID_BACKEND
+              value: seeker
+          volumeMounts:
+            - name: session-state
+              mountPath: /state
+              subPath: control
+            - mountPath: /setup
+              $patch: delete
+      volumes:
+        - name: session-state
+          persistentVolumeClaim:
+            claimName: android-seeker-state
+        - name: data
+          persistentVolumeClaim:
+            claimName: android-seeker-home
+        - name: code
+          configMap:
+            name: android-seeker
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: boot
+          $patch: delete
+        - name: setup
+          $patch: delete
+        - name: shm
+          $patch: delete

@@ -127,62 +127,26 @@ def test_rendered_phone_only_on_pve2():
     assert kinds["ValidatingAdmissionPolicyBinding"]["spec"]["validationActions"] == [
         "Deny"
     ]
-    emulator, bridge, viewer = phone["containers"]
-    probe = emulator["startupProbe"]
-    assert deployment["progressDeadlineSeconds"] > (
-        probe["periodSeconds"] * probe["failureThreshold"]
-    )
-    # The pinned base provides the emulator binary. The read-only SDK mount
-    # determines the Android release independently from the base image tag.
-    assert "emulator_playstore_14.0_" in emulator["image"]
-    volumes = {v["name"]: v for v in phone["volumes"]}
-    assert volumes["data"]["persistentVolumeClaim"]["claimName"] == "android-home-api36"
     assert {
         obj["metadata"]["name"]
         for obj in objects
         if obj["kind"] == "PersistentVolumeClaim"
-    } == {"android-home", "android-home-api36", "android-seeker-home"}
+    } == {
+        "android-home",
+        "android-home-api36",
+        "android-seeker-home",
+        "android-seeker-state",
+    }
     assert all(
         "Delete=false"
         in obj["metadata"]["annotations"]["argocd.argoproj.io/sync-options"]
         for obj in objects
         if obj["kind"] == "PersistentVolumeClaim"
     )
-    (system_mount,) = [
-        v
-        for v in emulator["volumeMounts"]
-        if v["mountPath"].startswith("/opt/android/")
-    ]
-    assert system_mount["readOnly"]
-    assert (
-        system_mount["mountPath"]
-        == "/opt/android/system-images/android-36.1/google_apis_playstore/x86_64"
-    )
-    assert system_mount["subPath"].startswith("sdk/")
-    assert {m.get("subPath") for m in phone["initContainers"][1]["volumeMounts"]} == {
-        None,
-        "sdk",
-    }
-    assert emulator["resources"]["limits"][KVM] == 1
-    assert emulator["resources"]["requests"]["memory"] == "3584Mi"
-    assert emulator["resources"]["limits"]["memory"] == "4Gi"
-    assert "tls" not in {v["name"] for v in emulator["volumeMounts"]}
-    for container in (bridge, viewer):
-        assert KVM not in container["resources"]["limits"]
-        assert all(v.get("subPath") != "home" for v in container["volumeMounts"])
-        (package_volume,) = [
-            v for v in container["volumeMounts"] if v["mountPath"] == "/packages"
-        ]
-        assert volumes[package_volume["name"]]["emptyDir"]["sizeLimit"] == "256Mi"
-        assert package_volume["name"].startswith(container["name"] + "-")
-    assert "tls" not in {v["name"] for v in viewer["volumeMounts"]}
-    assert "viewer-tls" not in {v["name"] for v in bridge["volumeMounts"]}
-    setup_mount = next(v for v in bridge["volumeMounts"] if v["name"] == "setup")
-    assert setup_mount["readOnly"]
-    assert (
-        next(v for v in phone["volumes"] if v["name"] == "setup")["emptyDir"]["medium"]
-        == "Memory"
-    )
+    assert phone["nodeSelector"]["kubernetes.io/hostname"] == "k3s-worker-5"
+    assert all(KVM not in c["resources"]["limits"] for c in phone["containers"])
+    assert {c["name"] for c in phone["containers"]} == {"usb", "control", "viewer"}
+    assert not any(v["name"] in ("boot", "setup", "shm") for v in phone["volumes"])
     configs = {o["metadata"]["name"] for o in objects if o["kind"] == "ConfigMap"}
     assert configs == {
         v["configMap"]["name"]
@@ -234,6 +198,56 @@ def test_rendered_phone_only_on_pve2():
     }
 
 
+def test_retained_emulator_base_for_rollback():
+    deployment = yaml.safe_load((ROOT / "deployment.yaml").read_text())["spec"]
+    phone = deployment["template"]["spec"]
+    emulator, bridge, viewer = phone["containers"]
+    probe = emulator["startupProbe"]
+    assert deployment["progressDeadlineSeconds"] > (
+        probe["periodSeconds"] * probe["failureThreshold"]
+    )
+    # The pinned base provides the emulator binary. The read-only SDK mount
+    # determines the Android release independently from the base image tag.
+    assert "emulator_playstore_14.0_" in emulator["image"]
+    volumes = {v["name"]: v for v in phone["volumes"]}
+    assert volumes["data"]["persistentVolumeClaim"]["claimName"] == "android-home-api36"
+    (system_mount,) = [
+        v
+        for v in emulator["volumeMounts"]
+        if v["mountPath"].startswith("/opt/android/")
+    ]
+    assert system_mount["readOnly"]
+    assert (
+        system_mount["mountPath"]
+        == "/opt/android/system-images/android-36.1/google_apis_playstore/x86_64"
+    )
+    assert system_mount["subPath"].startswith("sdk/")
+    assert {m.get("subPath") for m in phone["initContainers"][1]["volumeMounts"]} == {
+        None,
+        "sdk",
+    }
+    assert emulator["resources"]["limits"][KVM] == 1
+    assert emulator["resources"]["requests"]["memory"] == "3584Mi"
+    assert emulator["resources"]["limits"]["memory"] == "4Gi"
+    assert "tls" not in {v["name"] for v in emulator["volumeMounts"]}
+    for container in (bridge, viewer):
+        assert KVM not in container["resources"]["limits"]
+        assert all(v.get("subPath") != "home" for v in container["volumeMounts"])
+        (package_volume,) = [
+            v for v in container["volumeMounts"] if v["mountPath"] == "/packages"
+        ]
+        assert volumes[package_volume["name"]]["emptyDir"]["sizeLimit"] == "256Mi"
+        assert package_volume["name"].startswith(container["name"] + "-")
+    assert "tls" not in {v["name"] for v in viewer["volumeMounts"]}
+    assert "viewer-tls" not in {v["name"] for v in bridge["volumeMounts"]}
+    setup_mount = next(v for v in bridge["volumeMounts"] if v["name"] == "setup")
+    assert setup_mount["readOnly"]
+    assert (
+        next(v for v in phone["volumes"] if v["name"] == "setup")["emptyDir"]["medium"]
+        == "Memory"
+    )
+
+
 def test_only_control_path_is_open():
     deny, android = yaml.safe_load_all((ROOT / "network-policy.yaml").read_text())
     t3, update = yaml.safe_load_all(
@@ -270,6 +284,7 @@ def test_only_control_path_is_open():
     ]
     assert "android" not in json.dumps(update)
     dns, internet = android["spec"]["egress"]
+    assert internet["ports"] == [{"protocol": "TCP", "port": 443}]
     assert {p["port"] for p in dns["ports"]} == {53}
     assert set(internet["to"][0]["ipBlock"]["except"]) >= {
         "10.0.0.0/8",

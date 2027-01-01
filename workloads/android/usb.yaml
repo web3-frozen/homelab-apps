@@ -32,16 +32,30 @@ spec:
         request.namespace == 'android' &&
         object.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) &&
           v.persistentVolumeClaim.claimName == 'android-seeker-home')
+    - name: hasSession
+      expression: >-
+        request.namespace == 'android' &&
+        object.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) &&
+          v.persistentVolumeClaim.claimName == 'android-seeker-state')
+    - name: otherClaim
+      expression: >-
+        object.spec.containers.exists(c, c.name != 'usb' && has(c.resources) &&
+          ((has(c.resources.limits) && 'devices.homelab.local/seeker' in c.resources.limits) ||
+          (has(c.resources.requests) && 'devices.homelab.local/seeker' in c.resources.requests)))
   validations:
     - message: The Seeker USB device and identity require a managed Android pod.
       expression: >-
-        !variables.initUsesPhone && ((!variables.usesPhone && !variables.hasIdentity) ||
+        !variables.initUsesPhone && ((!variables.usesPhone && !variables.hasIdentity && !variables.hasSession) ||
         (request.namespace == 'android' && variables.usesPhone && variables.hasIdentity &&
+          !variables.otherClaim &&
           request.userInfo.username in ['system:serviceaccount:kube-system:replicaset-controller', 'system:kube-controller-manager'] &&
-          object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'ReplicaSet' &&
-            o.name.startsWith('android-seeker-pair-') && o.?controller.orValue(false)) &&
           has(object.spec.nodeSelector) && object.spec.nodeSelector['kubernetes.io/hostname'] == 'k3s-worker-5' &&
-          object.spec.containers.size() == 1 && object.spec.containers[0].name == 'usb'))
+          object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'ReplicaSet' && o.?controller.orValue(false) &&
+            ((!variables.hasSession && o.name.startsWith('android-seeker-pair-') &&
+              object.spec.containers.size() == 1 && object.spec.containers[0].name == 'usb') ||
+            (variables.hasSession && o.name.matches('^android-[a-z0-9]+$') &&
+              object.spec.containers.size() == 3 &&
+              object.spec.containers.all(c, c.name in ['usb','control','viewer']))))))
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -70,22 +84,22 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [deployments, replicasets]
   matchConditions:
-    - name: identity-volume
+    - name: protected-volumes
       expression: >-
         request.namespace == 'android' &&
         object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) &&
-          v.persistentVolumeClaim.claimName == 'android-seeker-home')
+          v.persistentVolumeClaim.claimName in ['android-seeker-home', 'android-seeker-state'])
   validations:
     - message: Only the GitOps controller and its Kubernetes controllers may manage the Seeker pod.
       expression: >-
         request.dryRun == true ||
-        (request.resource.resource == 'deployments' && object.metadata.name == 'android-seeker-pair' &&
+        (request.resource.resource == 'deployments' && object.metadata.name in ['android-seeker-pair', 'android'] &&
           request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller') ||
         (request.userInfo.username in ['system:serviceaccount:kube-system:deployment-controller', 'system:kube-controller-manager'] &&
           ((request.resource.resource == 'replicasets' &&
             object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'Deployment' &&
-              o.name == 'android-seeker-pair' && o.?controller.orValue(false))) ||
-          (request.resource.resource == 'deployments' && object.metadata.name == 'android-seeker-pair' &&
+              o.name in ['android-seeker-pair', 'android'] && o.?controller.orValue(false))) ||
+          (request.resource.resource == 'deployments' && object.metadata.name in ['android-seeker-pair', 'android'] &&
             request.operation == 'UPDATE')))
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -98,7 +112,8 @@ spec:
   policyName: android-seeker-workloads
   validationActions: [Deny]
 ---
-# No interactive Kubernetes subresource may reach the pairing or registrar pod.
+# No interactive Kubernetes subresource may reach the active phone, pairing
+# workload or USB registrar. The existing KVM registrar is unaffected.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -115,7 +130,9 @@ spec:
         resources: [pods/exec, pods/attach, pods/portforward, pods/proxy, pods/ephemeralcontainers]
   validations:
     - message: Interactive access to Seeker pods is disabled.
-      expression: request.namespace != 'android' || !request.name.startsWith('android-seeker-')
+      expression: >-
+        request.namespace != 'android' || (!request.name.startsWith('android-seeker-') &&
+          (!request.name.matches('^android-[a-z0-9]+-[a-z0-9]+$') || request.name.startsWith('android-kvm-')))
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -219,6 +236,7 @@ spec:
           image: &image budtmo/docker-android:emulator_playstore_14.0_v3.9.1-p3@sha256:af534a3f8d968e9e86a10d39dd7bbed874f4f7686f9d269389e701089eb7df70
           command: [/usr/bin/python3, -I, -S, /usb/seeker.py, identity]
           securityContext: &usb
+            runAsNonRoot: false
             runAsUser: 0
             runAsGroup: 0
             allowPrivilegeEscalation: false

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>私人手機 · Android 16</title>
+  <title>私人手機 · {{TITLE}}</title>
   <style>
     * { box-sizing: border-box }
     :root { background: #101518; color: #f0f3f5; font: 16px/1.6 system-ui, sans-serif }
@@ -15,6 +15,9 @@
     .screen { position: relative; width: min(45vw, 48dvh, 435px); margin: auto; background: #050709;
       border-radius: 12px; box-shadow: 0 0 0 6px #242b30, 0 0 0 7px #3c454c, 0 22px 52px #0006; overflow: hidden }
     canvas { width: 100%; aspect-ratio: 9/16; display: block; touch-action: none; user-select: none; cursor: pointer }
+    body.physical .screen { width: min(45vw, 38dvh, 435px) }
+    body.physical canvas { aspect-ratio: 400 / 890 }
+    body.physical #package { display: none !important }
     #cover { position: absolute; inset: 0; display: grid; place-content: safe center; gap: 16px;
       padding: clamp(10px, 3vw, 24px); text-align: center; overflow: auto;
       background: #080d10; color: #cdd7db; font-size: 15px }
@@ -46,6 +49,7 @@
       body { align-items: start; padding: 14px 14px calc(18px + env(safe-area-inset-bottom)) }
       main { width: min(100%, 430px); grid-template-columns: 1fr; gap: 15px }
       .screen { width: min(100%, 35dvh); border-radius: 8px }
+      body.physical .screen { width: min(100%, 28dvh) }
       .identity { margin: 2px 0 9px }
       h1 { display: none }
       .intro { font-size: 13px; margin-bottom: 10px }
@@ -55,23 +59,21 @@
     }
   </style>
 </head>
-<body>
+<body class="{{BODY_CLASS}}" data-backend="{{BACKEND}}">
   <main>
     <div class="screen" id="screen" hidden>
-      <canvas id="phone" width="540" height="960" aria-label="Android 手機，點按或滑動來操作"></canvas>
+      <canvas id="phone" width="{{CANVAS_WIDTH}}" height="{{CANVAS_HEIGHT}}" data-touch-width="{{TOUCH_WIDTH}}" data-touch-height="{{TOUCH_HEIGHT}}" aria-label="Android 手機，點按或滑動來操作"></canvas>
       <div id="cover">
         <span id="reason" role="status">正在連接手機…</span>
         <button id="retry" class="primary" hidden>重新連接畫面</button>
       </div>
     </div>
     <section>
-      <div class="identity"><span class="model">ANDROID 16</span><span id="badge">Agent 已暫停</span></div>
+      <div class="identity"><span class="model">{{MODEL}}</span><span id="badge">Agent 已暫停</span></div>
       <h1>私人手機</h1>
-      <p class="intro">點按或滑動手機畫面。可直接安裝已核對發行商簽名的 yuu HK &amp; Macau，或使用 Google Play。</p>
+      <p class="intro">{{INTRO}}</p>
       <div id="controls" hidden>
-        <div class="buttons" id="package" hidden>
-          <button id="install" class="primary">安裝 yuu 4.40.1 APK</button>
-        </div>
+{{PACKAGE_CONTROLS}}
         <div class="buttons">
           <button data-action="store">yuu 商店頁</button>
           <button data-action="yuu">開啟 yuu</button>
@@ -79,7 +81,7 @@
         <div class="buttons">
           <button data-action="back">返回</button>
           <button data-action="home">主畫面</button>
-          <button data-action="wake">喚醒</button>
+          {{WAKE_CONTROL}}
         </div>
       </div>
       <p id="status" role="status" aria-live="polite">可直接交給 Agent，毋須開啟 yuu 或手機畫面。要自行登入或操作，請選擇「顯示手機畫面」。</p>
@@ -88,7 +90,7 @@
         <button id="resume">交給 Agent</button>
         <button id="start" class="primary">顯示手機畫面</button>
         <div id="confirm" hidden>
-          <p id="warning">確認後，手機會返回 Android 主畫面。Agent 將可以查看和操作手機，包括 App 顯示的個人資料。請先完成登入及驗證。</p>
+          <p id="warning">{{HANDOFF_WARNING}}</p>
           <div class="buttons"><button id="cancel">取消</button><button id="allow" aria-describedby="warning" class="primary" disabled>確認恢復</button></div>
         </div>
         <button id="close">結束操作，保持暫停</button>

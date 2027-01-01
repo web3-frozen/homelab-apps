@@ -1,21 +1,26 @@
 # Android test phone
 
 The `workloads` ApplicationSet discovers [android](../../workloads/android).
-One Android 16 Google Play AVD runs in a Recreate Deployment. Both the device
-plugin and emulator require PVE2 workers `k3s-worker-5` or `k3s-worker-6` (VMs
-9125 and 9126). Recheck placement in Pulumi before moving either VM. If neither
-is eligible, the phone stays Pending. Keep the two node selectors in sync.
+The active phone is the dedicated Seeker on PVE2 worker `k3s-worker-5`
+(VM 9125). The [active patch](../../workloads/android/seeker-active.patch)
+keeps the existing mTLS agent and authenticated operator endpoints. The
+[Kustomization](../../workloads/android/kustomization.yaml) first scales
+the pairing Deployment to zero in wave -1. It then replaces the emulator
+and its image initializer with the same USB server and identity initializer.
+Only that USB container receives the allocated device. No ADB port is
+exposed. The handset uses its own Internet connection.
 
-The PVE2 VMs have an 8 GiB balloon floor and a 10 GiB ceiling each. Android
-gets 2,560 MiB of guest RAM and two vCPUs. The emulator container requests
-3,584 MiB and has a 4 GiB limit for the guest, graphics and native processes.
-Required Pod anti-affinity separates the phone from isolated CI runners in
-`actions-runner-system` on the same hostname. Only the active phone reserves
-that space. The KVM registrar on the other worker can coexist with runners.
+Keep `android-seeker-home` for the established ADB identity and
+`android-seeker-state` for the private session marker. Neither emulator
+volume is mounted. To roll back, revert the entire switch in Git, including
+the network policy, admission policies, and emulator boot ConfigMap.
+Verify that the old Android 16 PVC is reattached only to the emulator and
+that the pairing pod is the only USB claimant. Never run two instances or
+copy application sessions between devices.
 
 ## Pair the dedicated Seeker
 
-The [USB pairing pod](../../workloads/android/usb.yaml) is a separate,
+Before the first switch, the [USB pairing pod](../../workloads/android/usb.yaml) is a separate,
 isolated workload on `k3s-worker-5`. It has no Service and receives no
 emulator volume. While it is running, both existing control endpoints still
 operate the emulator. Never attach a daily-use handset or a phone that holds
@@ -35,21 +40,60 @@ wallets or recovery material.
    yuu login, Google Play or game availability. Keep the emulator active
    until the phone can be used.
 
-The admission policies restrict the identity volume and device to the
-managed pairing workload and block interactive Kubernetes access (including
+The admission policies reserve the identity, session and USB device for
+their managed workloads. They block interactive Kubernetes access (including
 exec, port forwarding and ephemeral containers) to the Seeker pods. The
 identity is generated in a staging directory and published only after both
 files match. Never regenerate an established identity to clear a readiness
 failure. Restore the original volume or re-pair with the owner on the handset.
 
 If the cable or USB mode changes, check the device assignment and pod
-readiness before acting. Recreate the pairing pod if the kernel device
+readiness before acting. Recreate the current USB pod if the kernel device
 number changed. Keep `android-seeker-home` for the established ADB identity.
 To undo pairing, stop the USB workload and revoke its debugging authorization
 on the phone before releasing the Proxmox mapping. Leave the emulator PVCs
 in place.
 
-## First use
+### Seeker controller
+
+With `ANDROID_BACKEND=seeker`, check `cli-anything-android --json status` for a
+native viewport of 1200 by 2670, a completed boot and both required apps. The
+server addresses only a single USB transport. A disconnected phone never
+falls back to the emulator. Keep the spare in portrait orientation, unlock
+it locally and return to Home before using the private viewer. Use the
+handset itself for Play installation, sign-in or an Android system prompt.
+
+Use `cli-anything-android --json yuu games` to navigate to the catalogue.
+The agent receives only filtered yuu navigation labels and bounds. Taps
+require an exact match to the currently visible Play tile or either tab.
+The viewer scales its private frames to 400 by 890 and maps touches back
+to the native display. It can launch yuu and its Play listing from Home.
+Finishing a private session requires a fresh confirmation and a verified
+return to the phone's configured launcher.
+
+Keep the device dedicated and do not switch apps during a session. The
+viewer checks the foreground window, its bounds, obstructions and its
+identity around each frame. Touches include the displayed window reference.
+An activity replacement invalidates the old reference. Android screen capture and input are separate
+operations, so the checks cannot prevent every race with a local app change.
+A locked phone stays private. Agent navigation provides no live video and
+does not install, play or claim rewards.
+
+## Emulator rollback reference
+
+The retained rollback configuration runs a single Android 16 Google Play AVD in a Recreate Deployment. Both the device
+plugin and emulator require PVE2 workers `k3s-worker-5` or `k3s-worker-6` (VMs
+9125 and 9126). Recheck placement in Pulumi before moving either VM. If neither
+is eligible, the phone stays Pending. Keep the two node selectors in sync.
+
+The PVE2 VMs have an 8 GiB balloon floor and a 10 GiB ceiling each. Android
+gets 2,560 MiB of guest RAM and two vCPUs. The emulator container requests
+3,584 MiB and has a 4 GiB limit for the guest, graphics and native processes.
+Required Pod anti-affinity separates the phone from isolated CI runners in
+`actions-runner-system` on the same hostname. Only the active phone reserves
+that space. The KVM registrar on the other worker can coexist with runners.
+
+### Emulator first use
 
 Check MCP `status` before signing in. The release image can boot with USB
 debugging off. When `setup_required=true`, only `status`, `screenshot`, `tap`
