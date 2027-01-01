@@ -92,12 +92,18 @@ public final class SeekerPlay extends WindowInfosListener
         return false;
     }
 
+    // Record a change only when it actually blocks a check. Events during
+    // teardown cannot replace an earlier refusal, especially a policy stop.
+    private boolean unchanged() {
+        return !windowsChanged || refuse(observerChanged ? "observer_changed" : "input_changed");
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         // Never read a notification or an event's contents.
         if ((event.getEventType() & GameObserver.CHANGES) != 0) {
-            windowsChanged = true;
             observerChanged = true;
+            windowsChanged = true;
         }
     }
 
@@ -267,7 +273,7 @@ public final class SeekerPlay extends WindowInfosListener
     // check the interactive windows. Never read a different window's tree.
     private boolean clearWindow() {
         captureCheck = "window_cache";
-        if (windowsChanged || !ui.clearCache()) return false;
+        if (!unchanged() || !ui.clearCache()) return false;
         captureCheck = "observer_windows";
         int selected = -1;
         Rect bounds = new Rect();
@@ -294,7 +300,7 @@ public final class SeekerPlay extends WindowInfosListener
         if (selected == -1) return refuse("window_empty");
         if (gameWindow != -1 && gameWindow != selected) return refuse("window_changed");
         gameWindow = selected;
-        return !windowsChanged;
+        return unchanged();
     }
 
     private static boolean field(MessageDigest digest, CharSequence text) {
@@ -316,7 +322,7 @@ public final class SeekerPlay extends WindowInfosListener
                 || !app.contentEquals(node.getPackageName())) return refuse("controls_owner");
         captureCheck = "controls_policy";
         if (node.isPassword() || node.isEditable() || node.isTextEntryKey() || node.isAccessibilityDataSensitive()
-                || ++nodeCount > 1024 || depth > 64 || windowsChanged) return false;
+                || ++nodeCount > 1024 || depth > 64 || !unchanged()) return false;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         int children = node.getChildCount();
@@ -364,7 +370,7 @@ public final class SeekerPlay extends WindowInfosListener
         }
         nodeCount = 0;
         captureCheck = "controls_root";
-        if (!controls(ui.getRootInActiveWindow(), digest, 0) || windowsChanged) return null;
+        if (!controls(ui.getRootInActiveWindow(), digest, 0) || !unchanged()) return null;
         captureCheck = "controls_changed";
         return digest.digest();
     }
@@ -394,7 +400,7 @@ public final class SeekerPlay extends WindowInfosListener
             Bitmap preview = Bitmap.createScaledBitmap(copy, width / 2, height / 2, true);
             if (!preview.compress(Bitmap.CompressFormat.PNG, 100, png) || png.size() > 3500000) return;
         }
-        if (MessageDigest.isEqual(controls, currentControls()) && focused() && !windowsChanged) {
+        if (MessageDigest.isEqual(controls, currentControls()) && focused() && unchanged()) {
             captureCheck = null;
             new DataOutputStream(System.out).writeLong(until);
             System.out.write(controls);
@@ -525,7 +531,7 @@ public final class SeekerPlay extends WindowInfosListener
                 captureCheck = "input_timeout";
                 if (!firstReport.await(1200, TimeUnit.MILLISECONDS)) return;
                 captureCheck = "input_geometry";
-                if (windowsChanged || geometry == null) return;
+                if (geometry == null || !unchanged()) return;
             }
             captureCheck = null;
             release(in);
@@ -554,11 +560,7 @@ public final class SeekerPlay extends WindowInfosListener
             // A denial is disjoint from the rotation byte and frame proof.
             // Never append to an image, or diagnose a gesture or status call.
             if (play.action == SCREEN && play.captureCheck != null) {
-                String check = play.captureCheck;
-                if (play.windowsChanged && play.geometry != null) {
-                    check = play.observerChanged ? "observer_changed" : "input_changed";
-                }
-                System.out.print("!" + check);
+                System.out.print("!" + play.captureCheck);
             }
             System.out.flush();
         }

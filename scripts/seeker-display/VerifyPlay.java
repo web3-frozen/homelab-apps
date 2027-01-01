@@ -46,6 +46,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private boolean interactive = true, locked, keyguard, safe, shared;
     private int rotation, captures, signals, reads;
     private Runnable onDown = () -> {}, onScreen = () -> {}, onRelease = () -> {};
+    private Runnable onDetach = () -> {};
     private int failKind = -1;
     private int syncs, coverAt;
     private long holdMs = 30000;
@@ -65,6 +66,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
 
     public void unregisterUiTestAutomationService(IAccessibilityServiceClient client) {
         assert client != null && client == observer;
+        onDetach.run();
         observer = null;
     }
 
@@ -358,6 +360,21 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         observerChange.onScreen = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
         observerChange.check(1, "0!observer_changed");
         assert observerChange.image.buffer.closed;
+        for (boolean uiEvent : new boolean[]{true, false}) {
+            Runnable notify = uiEvent
+                    ? () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent())
+                    : WindowInfosListener::changed;
+            VerifyPlay privateControl = new VerifyPlay(false);
+            UiAutomation.root.password = true;
+            privateControl.onDetach = notify;
+            privateControl.check(1, "0!controls_policy");
+            privateControl.noEffects();
+            VerifyPlay protectedImage = new VerifyPlay(false);
+            protectedImage.image.ime = true;
+            protectedImage.onDetach = notify;
+            protectedImage.check(1, "0!snapshot_policy");
+            assert protectedImage.image.buffer.closed;
+        }
         VerifyPlay deniedRead = new VerifyPlay(false);
         ActivityManager.permission = -1;
         deniedRead.check(1, "!input_permission");
