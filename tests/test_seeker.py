@@ -138,7 +138,7 @@ def test_readiness_only_uses_dedicated_local_transport(
             call(*args, "shell", "getprop", "sys.boot_completed"),
         ][: len(replies)]
     )
-    assert handset.SOCKET == "tcp:127.0.0.1:5037"
+    assert handset.SOCKET == "tcp:localhost:5037"
     assert handset.environment()["ADB_MDNS_AUTO_CONNECT"] == "0"
     assert "ADB_VENDOR_KEYS" not in handset.environment()
 
@@ -160,6 +160,13 @@ def test_usb_allocation_and_pairing_are_isolated():
     }
     policy = objects["ValidatingAdmissionPolicy", "reserve-android-seeker"]
     assert policy["failurePolicy"] == "Fail"
+    assert policy["validations"][0]["expression"].startswith(
+        "!variables.initUsesPhone && ("
+    )
+    resources = {v["name"]: v["expression"] for v in policy["variables"]}
+    for name in ("usesPhone", "initUsesPhone"):
+        assert all(term in resources[name] for term in (DEVICE, "requests", "limits"))
+    assert "initContainers" in resources["initUsesPhone"]
     expr = policy["validations"][0]["expression"] + " ".join(
         v["expression"] for v in policy["variables"]
     )
