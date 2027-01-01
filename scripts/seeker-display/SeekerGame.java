@@ -16,6 +16,7 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.ResolveInfo;
 import android.os.ServiceManager;
 import android.os.SystemClock;
+import android.view.IWindowManager;
 import java.util.HashSet;
 
 public final class SeekerGame {
@@ -81,7 +82,21 @@ public final class SeekerGame {
 
     public static void main(String[] args) throws Exception {
         if (args.length != 0) return;
+        // Android skips normal trust initialization when booting in safe mode.
+        IWindowManager windows = IWindowManager.Stub.asInterface(ServiceManager.getService("window"));
+        if (ActivityManager.getCurrentUser() != 0 || windows.isSafeModeEnabled()) {
+            System.out.println("unavailable");
+            return;
+        }
+        // Distinguish required authentication from a swipe cover or a missing
+        // Playtime task. Do not query tasks or packages on this path.
         ITrustManager trust = ITrustManager.Stub.asInterface(ServiceManager.getService("trust"));
+        if (trust.isDeviceLocked(0, 0)) {
+            boolean confirmed = ActivityManager.getCurrentUser() == 0 && windows.isKeyguardLocked()
+                    && trust.isDeviceLocked(0, 0) && ActivityManager.getCurrentUser() == 0;
+            System.out.println(confirmed ? "device_locked" : "unavailable");
+            return;
+        }
         int task = playTask(trust);
         if (task < 0) {
             System.out.println("unavailable");

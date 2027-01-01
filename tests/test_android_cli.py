@@ -974,6 +974,7 @@ def test_resume_never_targets_emulator_or_private_session(phone, capsys, wrong):
         {"state": "none"},
         {"state": "ambiguous"},
         {"state": "unavailable"},
+        {"state": "device_locked"},
     ],
 )
 def test_recent_game_cli_only_requests_game_metadata(phone, capsys, response):
@@ -993,6 +994,8 @@ def test_recent_game_cli_only_requests_game_metadata(phone, capsys, response):
         {"state": "candidate", "package": 23},
         {"state": "candidate", "package": "example.app", "extra": "data"},
         {"state": "ambiguous", "package": "example.app"},
+        {"state": "device_locked", "package": "example.game"},
+        {"state": "device_locked", "details": "private"},
         {"state": []},
         None,
     ],

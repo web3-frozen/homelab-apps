@@ -8,6 +8,7 @@ import android.content.pm.*;
 import android.os.IBinder;
 import android.os.ServiceManager;
 import android.os.SystemClock;
+import android.view.IWindowManager;
 import homelab.android.SeekerGame;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -16,18 +17,25 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public final class VerifyGame implements IBinder, ITrustManager, IPackageManager {
+public final class VerifyGame implements IBinder, ITrustManager, IPackageManager, IWindowManager {
     private final ActivityTaskManager.RootTaskInfo task = new ActivityTaskManager.RootTaskInfo();
     private final List<ResolveInfo> rows = new ArrayList<>();
     private final Map<String, PackageInfo> packages = new HashMap<>();
     private final InstallSourceInfo source = new InstallSourceInfo();
     private int queried, checked, installs;
-    private boolean locked;
+    private boolean locked, safeMode, showing;
+    private Runnable onLockRead = () -> {};
     private Runnable change = () -> {};
+
+    public boolean isSafeModeEnabled() { return safeMode; }
+    public boolean isKeyguardLocked() { return showing; }
 
     public boolean isDeviceLocked(int user, int device) {
         assert user == 0 && device == 0;
-        return locked;
+        assert !safeMode;
+        boolean result = locked;
+        onLockRead.run();
+        return result;
     }
 
     public ParceledListSlice<ResolveInfo> queryIntentActivities(Intent intent, String type, long flags, int user) {
@@ -85,7 +93,7 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
     }
 
     private void run() throws Exception {
-        for (String name : List.of("package", "trust")) ServiceManager.services.put(name, this);
+        for (String name : List.of("package", "trust", "window")) ServiceManager.services.put(name, this);
         ActivityTaskManager.service = () -> task;
         task.topActivity = new ComponentName("com.yuurewards.app", "io.adjoe.sdk.internal.AdjoeActivity");
         task.userId = task.displayId = ActivityManager.user = 0;
@@ -95,8 +103,23 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         source.installer = source.initiator = "com.android.vending";
         source.source = PackageInstaller.PACKAGE_SOURCE_STORE;
         check("", "not-an-option");
-        locked = true;
+        locked = showing = true;
+        ActivityTaskManager.service = () -> { throw new AssertionError("locked task query"); };
+        safeMode = true;
         check("unavailable\n");
+        safeMode = showing = false;
+        check("unavailable\n");
+        showing = true;
+        check("device_locked\n");
+        onLockRead = () -> locked = false;
+        check("unavailable\n");
+        locked = true;
+        onLockRead = () -> ActivityManager.user = 10;
+        check("unavailable\n");
+        onLockRead = () -> {};
+        check("unavailable\n");
+        assert queried == 0;
+        ActivityTaskManager.service = () -> task;
         locked = false;
         ActivityManager.user = 10;
         check("unavailable\n");

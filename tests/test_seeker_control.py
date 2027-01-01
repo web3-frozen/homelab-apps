@@ -1399,6 +1399,18 @@ def test_recent_game_never_queries_the_emulator(device, monkeypatch):
     run.assert_not_called()
 
 
+@pytest.mark.parametrize("boot", [b"", b"0\n", b"1\n0\n", b"true\n"])
+def test_recent_game_requires_completed_boot_before_checking_trust(
+    device, monkeypatch, boot
+):
+    phone, replies, run = game_probe(device, monkeypatch, b"device_locked\n")
+    replies["getprop", "sys.boot_completed"] = boot
+    with pytest.raises(phone.Refused, match="Game check unavailable"):
+        phone.dispatch(["recent-game"])
+    run.assert_not_called()
+    assert all(c.args[1] in ("getprop", "wm") for c in phone.adb.call_args_list)
+
+
 @pytest.mark.parametrize(
     "reply,expected",
     [
@@ -1409,6 +1421,7 @@ def test_recent_game_never_queries_the_emulator(device, monkeypatch):
         (b"none\n", {"state": "none"}),
         (b"ambiguous\n", {"state": "ambiguous"}),
         (b"unavailable\n", {"state": "unavailable"}),
+        (b"device_locked\n", {"state": "device_locked"}),
     ],
 )
 def test_one_recent_game_is_a_fixed_metadata_query(
@@ -1447,6 +1460,8 @@ def test_one_recent_game_is_a_fixed_metadata_query(
         b"",
         b"none",
         b"none\nextra\n",
+        b"device_locked example.game\n",
+        b"device_locked\ncandidate example.game\n",
         b"candidate other.app\ncandidate example.game\n",
         b"candidate bad;command\n",
         b"candidate com..example\n",

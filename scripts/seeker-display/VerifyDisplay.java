@@ -20,6 +20,7 @@ public final class VerifyDisplay implements IBinder, IPowerManager, IWindowManag
 
     public boolean isDisplayInteractive(int id) { assert id == 0; return interactive; }
     public boolean isKeyguardLocked() { return showing; }
+    public boolean isSafeModeEnabled() { throw new AssertionError("Unexpected safe mode check"); }
     public void userActivity(int id, long time, int event, int flags) {
         assert interactive && !showing && id == 0 && time == 800 && event == 0 && flags == 0;
         signals++;

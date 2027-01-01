@@ -309,7 +309,12 @@ class Phone:
         if not isinstance(response, dict):
             raise Failure("invalid_reply")
         state = response.get("state")
-        if set(response) == {"state"} and state in ("none", "ambiguous", "unavailable"):
+        if set(response) == {"state"} and state in (
+            "none",
+            "ambiguous",
+            "unavailable",
+            "device_locked",
+        ):
             return {"state": state}
         name = response.get("package")
         if (
