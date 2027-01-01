@@ -4,12 +4,17 @@ resources:
   - namespace.yaml
   - network-policy.yaml
   - kvm.yaml
+  - usb.yaml
   - storage.yaml
   - service.yaml
   - operator.yaml
   - deployment.yaml
 
 configMapGenerator:
+  - name: android-seeker
+    namespace: android
+    files:
+      - seeker.py
   - name: android-boot
     namespace: android
     files:
