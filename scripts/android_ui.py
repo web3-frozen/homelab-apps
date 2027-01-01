@@ -279,7 +279,7 @@ class Phone:
         self.effect: str | None = None
         self.viewport: tuple[int, int] | None = None
 
-    def preflight(self) -> None:
+    def preflight(self) -> dict[str, Any]:
         self.viewport = None
         status = diagnostics("status")
         if status.get("private") is not False:
@@ -297,6 +297,34 @@ class Phone:
             if "viewport" in status
             else (WIDTH, HEIGHT)
         )
+        return status
+
+    def recent_game(self) -> dict[str, str]:
+        status = self.preflight()
+        if (
+            self.app != YUU
+            or self.viewport != (1200, 2670)
+            or status.get("android_version") != "16"
+        ):
+            raise Failure("unsupported_device")
+        response = read("recent-game")
+        if not isinstance(response, dict):
+            raise Failure("invalid_reply")
+        state = response.get("state")
+        if set(response) == {"state"} and state in ("none", "ambiguous", "unavailable"):
+            return {"state": state}
+        name = response.get("package")
+        if (
+            set(response) != {"state", "package"}
+            or state != "candidate"
+            or not isinstance(name, str)
+            or len(name) > 160
+            or not re.fullmatch(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", name, re.ASCII)
+            or name in (YUU, "com.android.vending", "com.google.android.gms")
+            or name.startswith(("android.", "com.android.", "com.google.android.gms."))
+        ):
+            raise Failure("invalid_reply")
+        return {"state": "candidate", "package": name}
 
     def resume_yuu(self) -> bool:
         self.preflight()

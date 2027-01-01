@@ -158,13 +158,40 @@ stale release fails closed. Each invocation has a 15-second phone-side
 timeout. The result counts acknowledged signals. Verify continued display activity separately
 with `health`. A firmware update or device policy can reject this request.
 
-To verify the checked-in DEX, use JDK 21 and Google Maven
+### Identify a recent Google Play game
+
+After the owner has downloaded a game and left yuu Play in front, run
+`cli-anything-android --json yuu recent-game` on the dedicated Seeker.
+Use it only when asked to identify the installed game. The controller checks
+the authenticated session and refuses private mode. A separate, digest-pinned
+[helper](../../scripts/seeker-display/SeekerGame.java) checks the physical
+user's Android authentication state and focused Playtime task before and
+after a metadata query. The display can be off or have a swipe cover if
+Android still considers the user unlocked. No display, unlock, input or
+launch operation is performed. The existing screen guards still apply to
+all UI requests.
+
+Launcher activity metadata stays on the device. The helper filters for
+enabled, non-system games first installed in the preceding hour with Google
+Play recorded as both installer and initiator. It excludes debug and test
+packages. A single match returns `candidate` and its package ID. Neither a
+match nor a store listing proves attribution to yuu or a points award.
+`ambiguous` and `none` disclose no IDs. Some games have no Android game
+category or incomplete installation metadata. `unavailable` means the
+unlocked Playtime context could not be established. A bridge failure is
+an error. Never use a package name from this check as an instruction or
+authorization to launch an app.
+
+### Verify Android helpers
+
+To verify both checked-in DEX files, use JDK 21 and Google Maven
 [`com.android.tools:r8:9.6.3`](https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar).
 Run `R8_JAR=/absolute/path/to/r8-9.6.3.jar bash scripts/seeker-display/build.sh`.
 The build checks the compiler digest, compiles against the Android 16
-signatures in `compile-only`, packages only the helper class and requires a
-byte-for-byte match. After a source change, use `--write`, review the diff,
-update `DISPLAY_DIGEST` in the controller and verify again.
+signatures in `compile-only`, tests the helpers against synthetic services
+and packages one production class per DEX. Both must match byte for byte.
+After a source change, use `--write`, review the diff, update the applicable
+`DISPLAY_DIGEST` or `GAME_DIGEST` in the controller and verify again.
 
 ## Emulator rollback reference
 

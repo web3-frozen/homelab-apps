@@ -22,6 +22,7 @@ configMapGenerator:
       - yuu_apk.py
       - client.crt
       - SeekerDisplay.dex
+      - SeekerGame.dex
   - name: android-viewer
     namespace: android
     files:
