@@ -182,6 +182,28 @@ def read(action: str) -> Any:
             raise Failure("check_unlock_and_portrait") from None
         if message == "Use the dedicated Seeker with yuu or the home screen visible.":
             raise Failure("check_foreground") from None
+        if message in {
+            "window_list",
+            "window_header",
+            "window_owner",
+            "window_frame",
+            "window_display",
+            "window_visibility",
+            "window_surface",
+            "window_identity",
+            "window_bounds",
+            "window_decoration",
+            "window_decoration_input",
+            "window_decoration_trust",
+            "window_decoration_shape",
+            "window_shade",
+            "window_panel",
+            "window_system_bar",
+            "window_system_overlay",
+            "window_other_overlay",
+            "window_mixed_ui",
+        }:
+            raise Failure(message) from None
         if message == "Unverified Seeker model or display size.":
             raise Failure("unsupported_device") from None
         if message in (

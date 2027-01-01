@@ -314,6 +314,93 @@ def test_system_bars_never_receive_touches(device):
     assert inputs(phone) == [call("shell", "input", "tap", "200", "150")]
 
 
+def decor(title="ScreenDecorHwcOverlay", kind="NAVIGATION_BAR_PANEL"):
+    return window(title=title, package="com.android.systemui", kind=kind).replace(
+        b" fmt=RGBX_8888}",
+        b" fmt=TRANSLUCENT\n"
+        b"      fl=NOT_FOCUSABLE NOT_TOUCHABLE NOT_TOUCH_MODAL SLIPPERY\n"
+        b"      pfl=SHOW_FOR_ALL_USERS IS_ROUNDED_CORNERS_OVERLAY TRUSTED_OVERLAY}",
+    )
+
+
+@pytest.mark.parametrize("kind", ["NAVIGATION_BAR_PANEL", "DISPLAY_OVERLAY"])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "ScreenDecorHwcOverlay",
+        "ScreenDecorOverlay",
+        "ScreenDecorOverlayBottom",
+        "ScreenDecorOverlayLeft",
+        "ScreenDecorOverlayRight",
+    ],
+)
+def test_inert_screen_decoration_cannot_intercept_input(device, title, kind):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = decor(title, kind) + window(1)
+    assert phone.require_operator_screen()[0] == APP + "/.Main"
+    assert phone.dispatch(["tap", 200, 150]) == {"ok": True}
+    assert inputs(phone) == [call("shell", "input", "tap", "200", "150")]
+
+
+@pytest.mark.parametrize(
+    "layer,reason",
+    [
+        (decor("ScreenDecorOverlayUnrecognized"), "window_panel"),
+        (decor("NotificationShade", "NOTIFICATION_SHADE"), "window_shade"),
+        (decor("Other", "DISPLAY_OVERLAY"), "window_system_overlay"),
+        (
+            decor().replace(b"NOT_TOUCHABLE", b"FAKE_NOT_TOUCHABLE"),
+            "window_decoration_input",
+        ),
+        (decor().replace(b"NOT_FOCUSABLE", b""), "window_decoration_input"),
+        (
+            decor().replace(b"TRUSTED_OVERLAY", b"UNTRUSTED_OVERLAY"),
+            "window_decoration_trust",
+        ),
+        (
+            decor().replace(b"IS_ROUNDED_CORNERS_OVERLAY", b""),
+            "window_decoration_shape",
+        ),
+        (
+            decor().replace(b"com.android.systemui", b"unrelated.app"),
+            "window_other_overlay",
+        ),
+        (decor(kind="APPLICATION_OVERLAY"), "window_decoration"),
+        (
+            decor().replace(b"fl=NOT_FOCUSABLE", b"label=NOT_FOCUSABLE"),
+            "window_decoration_input",
+        ),
+        (
+            decor().replace(
+                b"fl=NOT_FOCUSABLE", b"fl=FOCUSABLE\n      fl=NOT_FOCUSABLE"
+            ),
+            "window_decoration_input",
+        ),
+        (decor().replace(b"u0 ", b"u10 "), "window_panel"),
+        (
+            decor(kind="DISPLAY_OVERLAY").replace(b"NOT_TOUCHABLE", b""),
+            "window_decoration_input",
+        ),
+        (
+            decor(kind="DISPLAY_OVERLAY").replace(b"TRUSTED_OVERLAY", b""),
+            "window_decoration_trust",
+        ),
+    ],
+)
+def test_similar_overlays_are_still_blocked_for_viewer_and_agent(device, layer, reason):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = layer + window(1)
+    for action in (
+        phone.require_operator_screen,
+        lambda: phone.dispatch(["tap", 200, 150]),
+    ):
+        with pytest.raises(phone.Refused) as refused:
+            action()
+        assert str(refused.value) == reason
+    assert not inputs(phone)
+    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+
+
 def test_non_navigation_page_cannot_receive_keys_or_swipes(device):
     phone, replies = device
     replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
