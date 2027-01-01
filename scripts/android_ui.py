@@ -300,12 +300,12 @@ class Phone:
             else (WIDTH, HEIGHT)
         )
 
-    def recent_game(self, *, this_boot: bool = False) -> dict[str, str]:
+    def recent_game(self) -> dict[str, str]:
         # The controller checks private mode, device and version. Do not query
         # general status here. Its Android package filters match substrings.
         if self.app != YUU:
             raise Failure("wrong_app")
-        response = read("boot-game" if this_boot else "recent-game")
+        response = read("recent-game")
         if not isinstance(response, dict):
             raise Failure("invalid_reply")
         state = response.get("state")

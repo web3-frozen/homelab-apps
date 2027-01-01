@@ -14,7 +14,6 @@ import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.ResolveInfo;
-import android.os.IPowerManager;
 import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.view.IWindowManager;
@@ -22,37 +21,25 @@ import java.util.HashSet;
 
 public final class SeekerGame {
     private static final String STORE = "com.android.vending";
-    private static final long HOUR = 3600000L;
     private static final int EXCLUDED = ApplicationInfo.FLAG_SYSTEM
             | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP | ApplicationInfo.FLAG_DEBUGGABLE
             | ApplicationInfo.FLAG_TEST_ONLY | ApplicationInfo.FLAG_SUSPENDED;
 
     private SeekerGame() {}
 
-    private static boolean ready(ITrustManager trust, IWindowManager windows, boolean thisBoot)
-            throws Exception {
-        if (thisBoot) {
-            IPowerManager power = IPowerManager.Stub.asInterface(ServiceManager.getService("power"));
-            if (!power.isDisplayInteractive(0) || windows.isKeyguardLocked()) return false;
-        }
-        return ActivityManager.getCurrentUser() == 0 && !trust.isDeviceLocked(0, 0);
-    }
-
-    private static int playTask(ITrustManager trust, IWindowManager windows, boolean thisBoot)
-            throws Exception {
+    private static int playTask(ITrustManager trust) throws Exception {
         // A trusted device can have a swipe cover. Only inspect install metadata
         // when Android says the physical user's apps require no authentication.
         // Never dismiss the cover, read pixels or query a UI hierarchy.
-        if (!ready(trust, windows, thisBoot)) return -1;
+        if (ActivityManager.getCurrentUser() != 0 || trust.isDeviceLocked(0, 0)) return -1;
         TaskInfo top = ActivityTaskManager.getService().getFocusedRootTaskInfo();
         if (top == null || !top.isRunning || top.userId != 0 || top.displayId != 0
-                || (thisBoot && !top.isVisible)
                 || top.getWindowingMode() != 1 || top.topActivity == null
                 || !"com.yuurewards.app".equals(top.topActivity.getPackageName())
                 || !"io.adjoe.sdk.internal.AdjoeActivity".equals(top.topActivity.getClassName())) {
             return -1;
         }
-        if (!ready(trust, windows, thisBoot)) return -1;
+        if (ActivityManager.getCurrentUser() != 0 || trust.isDeviceLocked(0, 0)) return -1;
         return top.taskId;
     }
 
@@ -63,7 +50,7 @@ public final class SeekerGame {
                     || (app.flags & ApplicationInfo.FLAG_IS_GAME) != 0);
     }
 
-    private static String identify(IPackageManager pm, long now, long maxAge) throws Exception {
+    private static String identify(IPackageManager pm, long now) throws Exception {
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         HashSet<String> seen = new HashSet<>();
         String match = null;
@@ -81,8 +68,7 @@ public final class SeekerGame {
             if (pkg == null || !name.equals(pkg.packageName) || !game(pkg.applicationInfo)
                     || !name.equals(pkg.applicationInfo.packageName)
                     || pkg.applicationInfo.uid != info.applicationInfo.uid
-                    || pkg.firstInstallTime <= 0 || pkg.firstInstallTime < now - maxAge
-                    || pkg.firstInstallTime > now) continue;
+                    || pkg.firstInstallTime < now - 3600000L || pkg.firstInstallTime > now) continue;
             InstallSourceInfo source = pm.getInstallSourceInfo(name, 0);
             if (source == null || !STORE.equals(source.getInstallingPackageName())
                     || !STORE.equals(source.getInitiatingPackageName())
@@ -95,8 +81,7 @@ public final class SeekerGame {
     }
 
     public static void main(String[] args) throws Exception {
-        boolean thisBoot = args.length == 1 && "this-boot".equals(args[0]);
-        if (args.length != 0 && !thisBoot) return;
+        if (args.length != 0) return;
         // Android skips normal trust initialization when booting in safe mode.
         IWindowManager windows = IWindowManager.Stub.asInterface(ServiceManager.getService("window"));
         if (ActivityManager.getCurrentUser() != 0 || windows.isSafeModeEnabled()) {
@@ -112,22 +97,15 @@ public final class SeekerGame {
             System.out.println(confirmed ? "device_locked" : "unavailable");
             return;
         }
-        int task = playTask(trust, windows, thisBoot);
+        int task = playTask(trust);
         if (task < 0) {
             System.out.println("unavailable");
             return;
         }
         long start = SystemClock.elapsedRealtime();
-        long now = System.currentTimeMillis();
-        long maxAge = thisBoot ? Math.min(start, 12 * HOUR) : HOUR;
-        if (maxAge <= 0 || now <= maxAge) return;
         IPackageManager pm = IPackageManager.Stub.asInterface(ServiceManager.getService("package"));
-        String result = identify(pm, now, maxAge);
-        if (playTask(trust, windows, thisBoot) != task) return;
-        long elapsed = SystemClock.elapsedRealtime() - start;
-        long wall = System.currentTimeMillis() - now;
-        if (elapsed >= 0 && elapsed < 8000 && wall >= 0 && wall < 8000
-                && Math.abs(elapsed - wall) < 1000) {
+        String result = identify(pm, System.currentTimeMillis());
+        if (playTask(trust) == task && SystemClock.elapsedRealtime() - start < 8000) {
             System.out.println(result);
         }
     }

@@ -1390,28 +1390,23 @@ def game_probe(device, monkeypatch, response=b"candidate example.game\n"):
     return phone, replies, run
 
 
-@pytest.fixture(params=["recent-game", "boot-game"])
-def game_action(request):
-    return request.param
-
-
-def test_recent_game_never_queries_the_emulator(device, monkeypatch, game_action):
+def test_recent_game_never_queries_the_emulator(device, monkeypatch):
     phone, _, run = game_probe(device, monkeypatch)
     monkeypatch.setattr(phone, "PHYSICAL", False)
     with pytest.raises(phone.Refused, match="Game check unavailable"):
-        phone.dispatch([game_action])
+        phone.dispatch(["recent-game"])
     phone.adb.assert_not_called()
     run.assert_not_called()
 
 
 @pytest.mark.parametrize("boot", [b"", b"0\n", b"1\n0\n", b"true\n"])
 def test_recent_game_requires_completed_boot_before_checking_trust(
-    device, monkeypatch, boot, game_action
+    device, monkeypatch, boot
 ):
     phone, replies, run = game_probe(device, monkeypatch, b"device_locked\n")
     replies["getprop", "sys.boot_completed"] = boot
     with pytest.raises(phone.Refused, match="Game check unavailable"):
-        phone.dispatch([game_action])
+        phone.dispatch(["recent-game"])
     run.assert_not_called()
     assert all(c.args[1] in ("getprop", "wm") for c in phone.adb.call_args_list)
 
@@ -1430,10 +1425,10 @@ def test_recent_game_requires_completed_boot_before_checking_trust(
     ],
 )
 def test_one_recent_game_is_a_fixed_metadata_query(
-    device, monkeypatch, reply, expected, game_action
+    device, monkeypatch, reply, expected
 ):
     phone, _, run = game_probe(device, monkeypatch, reply)
-    assert phone.dispatch([game_action]) == expected
+    assert phone.dispatch(["recent-game"]) == expected
     run.assert_called_once()
     argv = run.call_args.args[0]
     assert argv[:-1] == [*phone.adb_prefix(), "shell", "-T"]
@@ -1443,8 +1438,6 @@ def test_one_recent_game_is_a_fixed_metadata_query(
     assert run.call_args.kwargs["stderr"] == phone.subprocess.DEVNULL
     assert 0 < run.call_args.kwargs["timeout"] <= 20
     assert script.count("app_process") == 1 and "homelab.android.SeekerGame" in script
-    suffix = " this-boot" if game_action == "boot-game" else ""
-    assert script.endswith("homelab.android.SeekerGame" + suffix + "\n")
     assert phone.GAME_DIGEST in script and f"dd bs=1 count={len(dex)}" in script
     assert all(
         term not in script
@@ -1481,11 +1474,11 @@ def test_one_recent_game_is_a_fixed_metadata_query(
     ],
 )
 def test_recent_game_never_returns_malformed_or_multiple_rows(
-    device, monkeypatch, reply, game_action
+    device, monkeypatch, reply
 ):
     phone, _, run = game_probe(device, monkeypatch, reply)
     with pytest.raises(phone.Refused) as err:
-        phone.dispatch([game_action])
+        phone.dispatch(["recent-game"])
     assert str(err.value) == "Game check unavailable."
     run.assert_called_once()
     assert not inputs(phone)
@@ -1504,11 +1497,9 @@ def test_recent_game_never_returns_malformed_or_multiple_rows(
         "failure",
     ],
 )
-def test_recent_game_refuses_changes_to_fixed_operation(
-    device, monkeypatch, case, game_action
-):
+def test_recent_game_refuses_changes_to_fixed_operation(device, monkeypatch, case):
     phone, replies, run = game_probe(device, monkeypatch)
-    request = [game_action]
+    request = ["recent-game"]
     if case == "invalid":
         request.append("example.game")
     elif case in ("private", "login"):

@@ -6,7 +6,6 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.*;
 import android.os.IBinder;
-import android.os.IPowerManager;
 import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.view.IWindowManager;
@@ -18,22 +17,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public final class VerifyGame implements IBinder, ITrustManager, IPackageManager, IWindowManager, IPowerManager {
+public final class VerifyGame implements IBinder, ITrustManager, IPackageManager, IWindowManager {
     private final ActivityTaskManager.RootTaskInfo task = new ActivityTaskManager.RootTaskInfo();
     private final List<ResolveInfo> rows = new ArrayList<>();
     private final Map<String, PackageInfo> packages = new HashMap<>();
     private final InstallSourceInfo source = new InstallSourceInfo();
     private int queried, checked, installs;
-    private boolean locked, safeMode, showing, interactive;
+    private boolean locked, safeMode, showing;
     private Runnable onLockRead = () -> {};
     private Runnable change = () -> {};
 
     public boolean isSafeModeEnabled() { return safeMode; }
     public boolean isKeyguardLocked() { return showing; }
-    public boolean isDisplayInteractive(int id) { assert id == 0; return interactive; }
-    public void userActivity(int id, long time, int event, int flags) {
-        throw new AssertionError("Unexpected display input");
-    }
 
     public boolean isDeviceLocked(int user, int device) {
         assert user == 0 && device == 0;
@@ -97,55 +92,8 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         assert output.toString().equals(expected);
     }
 
-    private void checkBootLookup(PackageInfo game) throws Exception {
-        int initial = queried;
-        long stamp = game.firstInstallTime;
-        game.firstInstallTime = stamp - 7200000L;
-        SystemClock.elapsed = 10800000L;
-        // A sleeping display, swipe cover or non-visible task cannot authorize
-        // a delayed lookup, even when Android reports no authentication needed.
-        task.isVisible = true;
-        showing = false;
-        check("unavailable\n", "this-boot");
-        interactive = showing = true;
-        check("unavailable\n", "this-boot");
-        showing = task.isVisible = false;
-        check("unavailable\n", "this-boot");
-        assert queried == initial;
-        task.isVisible = true;
-        check("none\n");
-        check("candidate example.game\n", "this-boot");
-        SystemClock.elapsed = 3600000L;
-        check("none\n", "this-boot"); // install predates this boot
-        SystemClock.elapsed = 86400000L;
-        game.firstInstallTime = stamp - 43200000L;
-        check("none\n", "this-boot"); // even a long boot has a fixed limit
-        game.firstInstallTime = stamp + 3600000L;
-        check("none\n", "this-boot");
-        game.firstInstallTime = stamp - 7200000L;
-        source.initiator = "other.store";
-        check("none\n", "this-boot");
-        source.initiator = source.installer;
-        change = () -> showing = true;
-        check("", "this-boot");
-        showing = false;
-        change = () -> interactive = false;
-        check("", "this-boot");
-        interactive = true;
-        change = () -> task.isVisible = false;
-        check("", "this-boot");
-        task.isVisible = true;
-        change = () -> locked = true;
-        check("", "this-boot");
-        locked = false;
-        change = () -> task.taskId++;
-        check("", "this-boot");
-        change = () -> {};
-        game.firstInstallTime = stamp;
-    }
-
     private void run() throws Exception {
-        for (String name : List.of("package", "trust", "window", "power")) ServiceManager.services.put(name, this);
+        for (String name : List.of("package", "trust", "window")) ServiceManager.services.put(name, this);
         ActivityTaskManager.service = () -> task;
         task.topActivity = new ComponentName("com.yuurewards.app", "io.adjoe.sdk.internal.AdjoeActivity");
         task.userId = task.displayId = ActivityManager.user = 0;
@@ -155,8 +103,6 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         source.installer = source.initiator = "com.android.vending";
         source.source = PackageInstaller.PACKAGE_SOURCE_STORE;
         check("", "not-an-option");
-        check("", "this-boot", "extra");
-        check("", "this-boot;other");
         locked = showing = true;
         ActivityTaskManager.service = () -> { throw new AssertionError("locked task query"); };
         safeMode = true;
@@ -165,7 +111,6 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         check("unavailable\n");
         showing = true;
         check("device_locked\n");
-        check("device_locked\n", "this-boot");
         onLockRead = () -> locked = false;
         check("unavailable\n");
         locked = true;
@@ -187,7 +132,6 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         check("unavailable\n");
         task.topActivity = new ComponentName("other.private", play.getClassName());
         check("unavailable\n");
-        check("unavailable\n", "this-boot");
         assert queried == 0;
         task.topActivity = play;
         add("other.private", -1);
@@ -221,7 +165,6 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         game.applicationInfo.flags |= ApplicationInfo.FLAG_IS_GAME;
         source.source = PackageInstaller.PACKAGE_SOURCE_STORE;
         check("candidate example.game\n");
-        checkBootLookup(game);
         change = () -> locked = true;
         check("");
         locked = false;
@@ -241,7 +184,6 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         check("candidate example.game\n");
         add("example.second", 0);
         check("ambiguous\n");
-        check("ambiguous\n", "this-boot");
     }
 
     public static void main(String[] args) throws Exception { new VerifyGame().run(); }
