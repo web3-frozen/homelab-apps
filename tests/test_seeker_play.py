@@ -410,6 +410,30 @@ def test_unknown_layers_never_allowed(device, kind, behind):
     assert not u.released and UI not in u.calls
 
 
+@pytest.mark.parametrize(
+    "kind", ["APPLICATION", "NAVIGATION_BAR", "NAVIGATION_BAR_PANEL"]
+)
+def test_diagnostics_recognize_taskbar_type_and_owner_refusals(
+    device, monkeypatch, kind
+):
+    c, _g, u = device
+    launcher = Mock(return_value=("example.launcher", "example.launcher.Home"))
+    monkeypatch.setattr(c, "home_component", launcher)
+    u.replies[WINDOWS] = layer(
+        0,
+        b"Window{aaa u0 Taskbar}",
+        "example.unverified",
+        1010,
+        kind,
+        "[0,2480][1200,2670]",
+        flags="NOT_FOCUSABLE",
+    ) + layer(1)
+    assert c.dispatch(["game-status"]) == {"state": "unavailable"}
+    assert c.dispatch(["game-diagnose"]) == {"check": "taskbar"}
+    assert launcher.call_count == (0 if kind == "APPLICATION" else 2)
+    assert not u.packets and not u.released
+
+
 def test_system_bars_and_inert_decoration_are_not_targets(device):
     c, _g, u = device
     u.replies[WINDOWS] = (

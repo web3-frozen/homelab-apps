@@ -220,8 +220,13 @@ def window() -> Window:
             continue
         if re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 Taskbar\}", name):
             require(not taskbar, check="taskbar")
-            device.check_taskbar(body, (x1, y1, x2, y2), (width, height))
-            device.verify_taskbar_owner(package, uid)
+            try:
+                device.check_taskbar(body, (x1, y1, x2, y2), (width, height))
+                device.verify_taskbar_owner(package, uid)
+            except device.Refused:
+                # The shared checks intentionally conceal an untrusted owner
+                # as an arbitrary overlay. Only identify this validation step.
+                raise Blocked("unavailable", "taskbar") from None
             bottom = min(bottom, y1)
             taskbar = True
             continue
@@ -533,9 +538,7 @@ def dispatch(request: list[Any]) -> dict[str, Any]:
         state = str(exc)
         check = exc.check
     except device.Refused as exc:
-        if str(exc).startswith("window_taskbar_"):
-            check = "taskbar"
-        elif str(exc).startswith("window_decoration"):
+        if str(exc).startswith("window_decoration"):
             check = "decoration"
     except (
         OSError,
