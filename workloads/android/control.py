@@ -181,7 +181,7 @@ def check_taskbar(
     body: bytes,
     frame: tuple[int, int, int, int],
     size: tuple[int, int] = SEEKER_SIZE,
-) -> None:
+) -> Literal["left", "right", "bottom"]:
     """Android 16's system launcher can own the phone navigation bar."""
     # Only the current orientation's LayoutParams apply. Other rotations
     # include their own type and flag lines in a nested section.
@@ -192,11 +192,24 @@ def check_taskbar(
         # An application can choose the same title as the launcher.
         raise Refused("window_other_overlay")
     left, top, right, bottom = frame
-    if (left, right, bottom) != (0, *size) or not bottom - 220 <= top < bottom:
+    # Launcher3 can move the phone's three-button controls to either side
+    # in landscape. Only game windows use the rotated display dimensions.
+    edge: Literal["left", "right", "bottom"]
+    if (left, right, bottom) == (0, *size) and bottom - 220 <= top < bottom:
+        edge = "bottom"
+    elif size == SEEKER_SIZE[::-1] and (top, bottom) == (0, size[1]):
+        if left == 0 and 0 < right <= 220:
+            edge = "left"
+        elif right == size[0] and right - 220 <= left < right:
+            edge = "right"
+        else:
+            raise Refused("window_taskbar_bounds")
+    else:
         raise Refused("window_taskbar_bounds")
     if len(flags) != 1 or not re.search(rb"\bNOT_FOCUSABLE\b", flags[0]):
         raise Refused("window_taskbar_flags")
     check_bar_region(body, frame)
+    return edge
 
 
 def check_bar_region(body: bytes, frame: tuple[int, int, int, int]) -> None:

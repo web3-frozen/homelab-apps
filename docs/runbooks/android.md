@@ -155,6 +155,8 @@ checks the inset provider in `isVisible()` but uses separate criteria for
 verified system launcher's Taskbar can use this exception. The bar must
 be a non-focusable edge strip above the app, with matching owner, type,
 frame and touch region. The whole strip remains excluded, even when hidden.
+In landscape this includes the launcher's left or right three-button
+navigation strip. Portrait Taskbars still have to occupy the bottom edge.
 A bar reappearing invalidates the frame. The game itself must still pass
 both visibility checks. Unknown or partially hidden layers block the request.
 

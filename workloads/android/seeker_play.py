@@ -320,13 +320,18 @@ def window() -> Window:
         if re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 Taskbar\}", name):
             require(not taskbar, check="taskbar")
             try:
-                device.check_taskbar(body, (x1, y1, x2, y2), (width, height))
+                edge = device.check_taskbar(body, (x1, y1, x2, y2), (width, height))
                 device.verify_taskbar_owner(package, uid)
             except device.Refused:
                 # The shared checks intentionally conceal an untrusted owner
                 # as an arbitrary overlay. Only identify this validation step.
                 raise Blocked("unavailable", "taskbar") from None
-            bottom = min(bottom, y1)
+            if edge == "left":
+                left = max(left, x2)
+            elif edge == "right":
+                right = min(right, x1)
+            else:
+                bottom = min(bottom, y1)
             taskbar = True
             continue
         misplaced = "layer_above" if main is None else "layer_below"

@@ -534,6 +534,65 @@ def test_immersive_landscape_navigation_strip(device, bounds, edge):
 
 
 @pytest.mark.parametrize("kind", ["NAVIGATION_BAR", "NAVIGATION_BAR_PANEL"])
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize(
+    "bounds,edge,rotation",
+    [
+        ("[0,0][100,1200]", 30, b"3"),
+        ("[2570,0][2670,1200]", 1300, b"1"),
+    ],
+)
+def test_three_button_landscape_taskbar_reserves_the_correct_edge(
+    device, monkeypatch, kind, hidden, bounds, edge, rotation
+):
+    c, _g, u = device
+    launcher = "example.launcher"
+    monkeypatch.setattr(c, "home_component", lambda: (launcher, launcher + ".Home"))
+    system_uid(u, launcher)
+    u.replies[FOCUS] = u.replies[FOCUS].replace(b"cur=1200x2670", b"cur=2670x1200")
+    u.first = rotation
+    u.data = png(1335, 600)
+    bar = inset(0, "Taskbar", kind, bounds, launcher)
+    if not hidden:
+        bar = bar.replace(b"isVisible=false", b"isVisible=true")
+    app = layer(1, bounds="[0,0][2670,1200]")
+    u.replies[WINDOWS] = bar + app
+    ref = capture(c)["frame"]
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-swipe", ref, edge, 125, 675, 300, 180])
+    ref = capture(c)["frame"]
+    assert c.dispatch(["game-tap", ref, 675, 300]) == {"ok": True}
+    u.replies[WINDOWS] = (
+        bar
+        + b"    mTouchableInsets=3 mGivenInsetsPending=false\n    touchable region=SkRegion((200,0,290,100))\n"
+        + app
+    )
+    assert c.dispatch(["game-diagnose"]) == {"check": "taskbar"}
+    assert u.released == [1, 1, 2]
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        "[1,0][100,1200]",
+        "[0,0][240,1200]",
+        "[0,0][100,1199]",
+        "[2570,0][2669,1200]",
+        "[2350,0][2670,1200]",
+        "[2570,2][2670,1200]",
+    ],
+)
+def test_reject_partial_or_oversized_landscape_launcher_strip(device, bounds):
+    c, _g, u = device
+    u.replies[FOCUS] = u.replies[FOCUS].replace(b"cur=1200x2670", b"cur=2670x1200")
+    u.replies[WINDOWS] = inset(
+        0, "Taskbar", "NAVIGATION_BAR", bounds, "example.launcher"
+    ) + layer(1, bounds="[0,0][2670,1200]")
+    assert c.dispatch(["game-diagnose"]) == {"check": "taskbar"}
+    assert not u.packets
+
+
+@pytest.mark.parametrize("kind", ["NAVIGATION_BAR", "NAVIGATION_BAR_PANEL"])
 def test_immersive_launcher_taskbar_requires_system_home_and_region(
     device, monkeypatch, kind
 ):
