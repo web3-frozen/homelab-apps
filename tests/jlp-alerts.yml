@@ -232,3 +232,117 @@ tests:
       - eval_time: 4m
         alertname: JlpPacificaMarkUnavailable
         exp_alerts: []
+  - name: Older state after a delayed handover with equal funding counts
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot",pod="old"}'
+        values: '1 1 stale'
+      - series: 'jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot",pod="old"}'
+        values: '1 1 stale'
+      - series: 'jlp_bot_last_attempt_timestamp_seconds{namespace="jlp-hedge-bot",pod="old"}'
+        values: '10 40 stale'
+      - series: 'jlp_bot_operation_count{namespace="jlp-hedge-bot",pod="old"}'
+        values: '84 84 stale'
+      - series: 'jlp_bot_mark_gaps{namespace="jlp-hedge-bot",pod="old"}'
+        values: '3 3 stale'
+      - series: 'jlp_bot_funding_receipts{namespace="jlp-hedge-bot",pod="old"}'
+        values: '60 60 stale'
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot",pod="new"}'
+        values: '_x21 1x6'
+      - series: 'jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot",pod="new"}'
+        values: '_x21 1x6'
+      - series: 'jlp_bot_last_attempt_timestamp_seconds{namespace="jlp-hedge-bot",pod="new"}'
+        values: '_x21 0 690+30x5'
+      - series: 'jlp_bot_operation_count{namespace="jlp-hedge-bot",pod="new"}'
+        values: '_x21 0 79 80 85x3'
+      - series: 'jlp_bot_mark_gaps{namespace="jlp-hedge-bot",pod="new"}'
+        values: '_x22 1 2 3x3'
+      - series: 'jlp_bot_funding_receipts{namespace="jlp-hedge-bot",pod="new"}'
+        values: '_x22 60x5'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: JlpJournalRegression
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: JlpJournalRegression
+        exp_alerts: &journal_regression
+          - exp_labels: {namespace: jlp-hedge-bot, severity: critical}
+            exp_annotations:
+              summary: "JLP persisted history moved backwards"
+              description: "Compare the LIVE operation ID, funding receipts and mark gaps across restarts. Preserve the volume and check for missing history even if receipt counts have caught up."
+      - eval_time: 14m
+        alertname: JlpJournalRegression
+        exp_alerts: *journal_regression
+      - eval_time: 28m
+        alertname: JlpJournalRegression
+        exp_alerts: []
+  - name: One persisted field can regress on its own
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot"}'
+        values: '1x8'
+      - series: 'jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"}'
+        values: '1x8'
+      - series: 'jlp_bot_last_attempt_timestamp_seconds{namespace="jlp-hedge-bot"}'
+        values: '10+30x8'
+      - series: 'jlp_bot_operation_count{namespace="jlp-hedge-bot"}'
+        values: '12+1x8'
+      - series: 'jlp_bot_mark_gaps{namespace="jlp-hedge-bot"}'
+        values: '2x8'
+      - series: 'jlp_bot_funding_receipts{namespace="jlp-hedge-bot"}'
+        values: '3 3 3 2 4x4'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: JlpJournalRegression
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: JlpJournalRegression
+        exp_alerts: *journal_regression
+  - name: Omit PAPER, startup without loaded tables, process resets and signed funding drift
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot"}'
+        values: '0 1 1 1 1 1 1'
+      - series: 'jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"}'
+        values: '1 1 0 1 1 1 1'
+      - series: 'jlp_bot_last_attempt_timestamp_seconds{namespace="jlp-hedge-bot"}'
+        values: '10 40 70 0 130 160 190'
+      - series: 'jlp_bot_last_poll_timestamp_seconds{namespace="jlp-hedge-bot"}'
+        values: '10 40 70 0 0 0 190'
+      - series: 'jlp_bot_funding_receipts{namespace="jlp-hedge-bot"}'
+        values: '40 10 41 0 stale 10 12'
+      - series: 'jlp_bot_mark_gaps{namespace="jlp-hedge-bot"}'
+        values: '20 2 21 0 stale 2 2'
+      - series: 'jlp_bot_operation_count{namespace="jlp-hedge-bot"}'
+        values: '99 25 100 0 0 25 27'
+      - series: 'jlp_bot_funding_diff_net_micro{namespace="jlp-hedge-bot"}'
+        values: '0 1 2 0 stale 1 -1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JlpJournalRegression
+        exp_alerts: []
+  - name: Gap history alone can identify an older journal
+    interval: 30s
+    input_series:
+      - series: 'jlp_bot_live_mode{namespace="jlp-hedge-bot"}'
+        values: '1x5'
+      - series: 'jlp_bot_pacifica_plan_b{namespace="jlp-hedge-bot"}'
+        values: '1x5'
+      - series: 'jlp_bot_last_attempt_timestamp_seconds{namespace="jlp-hedge-bot"}'
+        values: '10+30x5'
+      - series: 'jlp_bot_funding_receipts{namespace="jlp-hedge-bot"}'
+        values: '6x5'
+      - series: 'jlp_bot_mark_gaps{namespace="jlp-hedge-bot"}'
+        values: '3 3 2 3 3 3'
+      - series: 'jlp_bot_mark_last_gap_end_timestamp_seconds{namespace="jlp-hedge-bot"}'
+        values: '9 9 1 101 101 101'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: JlpJournalRegression
+        exp_alerts: *journal_regression
+    promql_expr_test:
+      - expr: jlp_bot:live_journal_min{journal_field="mark_last_gap_end_timestamp_seconds"}
+        eval_time: 1m
+        exp_samples:
+          - labels: 'jlp_bot:live_journal_min{journal_field="mark_last_gap_end_timestamp_seconds",namespace="jlp-hedge-bot"}'
+            value: 1
