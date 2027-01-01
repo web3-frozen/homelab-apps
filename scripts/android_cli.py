@@ -240,7 +240,7 @@ def game() -> None:
 @game.command("status")
 @click.pass_obj
 def game_status(phone: Phone) -> Any:
-    """Check whether the foreground game is ready for one-frame input."""
+    """Identify a foreground Play game. Capture and input have separate checks."""
     return phone.game_status()
 
 

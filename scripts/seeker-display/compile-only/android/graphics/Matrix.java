@@ -1,8 +1,8 @@
 package android.graphics;
 public class Matrix {
     public float translation;
-    public Matrix() {}
-    public Matrix(Matrix other) { translation = other.translation; }
-    public boolean equals(Object other) { return other instanceof Matrix m && translation == m.translation; }
-    public int hashCode() { return Float.hashCode(translation); }
+    public void getValues(float[] values) {
+        values[0] = values[4] = values[8] = 1;
+        values[2] = translation;
+    }
 }

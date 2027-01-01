@@ -19,10 +19,11 @@ import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.Point;
 import android.graphics.Rect;
-import android.graphics.Region;
+import android.graphics.RegionIterator;
 import android.hardware.HardwareBuffer;
 import android.hardware.input.IInputManager;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.InputConfig;
 import android.os.IPowerManager;
 import android.os.Looper;
@@ -73,7 +74,9 @@ public final class SeekerPlay extends WindowInfosListener
     private int rotation;
     private volatile boolean windowsChanged;
     private final CountDownLatch firstReport = new CountDownLatch(1);
-    private ArrayList<Object> baseline;
+    private final MessageDigest inputDigest;
+    private ArrayList<IBinder> windowTokens;
+    private byte[] geometry;
     private long frameUntil;
     private boolean downAttempted;
     private UiAutomation ui;
@@ -85,22 +88,47 @@ public final class SeekerPlay extends WindowInfosListener
         if ((event.getEventType() & GameObserver.CHANGES) != 0) windowsChanged = true;
     }
 
+    private void number(int value) {
+        inputDigest.update((byte) (value >>> 24));
+        inputDigest.update((byte) (value >>> 16));
+        inputDigest.update((byte) (value >>> 8));
+        inputDigest.update((byte) value);
+    }
+
+    private void rect(Rect bounds) {
+        number(bounds.left);
+        number(bounds.top);
+        number(bounds.right);
+        number(bounds.bottom);
+    }
+
+    private void matrix(Matrix transform) {
+        float[] entries = new float[9];
+        transform.getValues(entries);
+        for (float value : entries) number(Float.floatToIntBits(value));
+    }
+
     @Override
     public synchronized void onWindowInfosChanged(InputWindowHandle[] handles, DisplayInfo[] displays) {
         // Android schedules a first report even for a motionless game. Verify
         // that report instead of trusting a possibly empty registration result.
         // Compare only input metadata, never titles or other window contents.
-        boolean found = false, verified = false;
-        ArrayList<Object> report = new ArrayList<>();
+        boolean primary = false, found = false, verified = false;
+        ArrayList<IBinder> tokens = new ArrayList<>();
         try {
             if (handles == null || handles.length > 1024 || displays == null) return;
+            inputDigest.reset();
             for (DisplayInfo display : displays) {
                 if (display.mDisplayId != 0) continue;
-                if (!report.isEmpty() || display.mTransform == null || display.mLogicalSize == null) return;
-                report.add(display.mLogicalSize);
-                report.add(new Matrix(display.mTransform));
+                if (primary || display.mTransform == null || display.mLogicalSize == null) return;
+                primary = true;
+                number(display.mLogicalSize.getWidth());
+                number(display.mLogicalSize.getHeight());
+                matrix(display.mTransform);
             }
-            if (report.isEmpty()) return;
+            if (!primary) return;
+            int rectangles = 0;
+            Rect part = new Rect();
             for (InputWindowHandle h : handles) {
                 if (h.displayId != 0 || (h.inputConfig & InputConfig.NOT_VISIBLE) != 0) continue;
                 if (h.transform == null || h.touchableRegion == null || h.frame == null) return;
@@ -112,21 +140,35 @@ public final class SeekerPlay extends WindowInfosListener
                     }
                     found = true;
                 }
-                report.add(h.token);
-                report.add(h.ownerUid);
-                report.add(h.inputConfig);
-                report.add(h.layoutParamsType);
-                report.add(h.layoutParamsFlags);
-                report.add(h.frame.flattenToString());
-                // Snapshot the hit-test geometry as well as the enclosing rect.
-                report.add(new Region(h.touchableRegion));
-                report.add(new Matrix(h.transform));
-                report.add(h.scaleFactor);
-                report.add(h.surfaceInset);
+                // Binder objects compare within one process only. The proof
+                // shared across capture and input uses stable numeric data.
+                tokens.add(h.token);
+                number(h.token == null ? 0 : 1);
+                number(h.ownerUid);
+                number(h.inputConfig);
+                number(h.layoutParamsType);
+                number(h.layoutParamsFlags);
+                rect(h.frame);
+                matrix(h.transform);
+                number(Float.floatToIntBits(h.scaleFactor));
+                number(h.surfaceInset);
+                RegionIterator parts = new RegionIterator(h.touchableRegion);
+                while (parts.next(part)) {
+                    if (++rectangles > 4096) return;
+                    inputDigest.update((byte) 1);
+                    rect(part);
+                }
+                inputDigest.update((byte) 0);
             }
-            if (!found || (baseline != null && !baseline.equals(report))) windowsChanged = true;
-            if (found && baseline == null) baseline = report;
-            verified = found;
+            if (!found) return;
+            byte[] current = inputDigest.digest();
+            if (geometry == null) {
+                windowTokens = tokens;
+                geometry = current;
+            } else if (!windowTokens.equals(tokens) || !MessageDigest.isEqual(geometry, current)) {
+                return;
+            }
+            verified = true;
         } finally {
             if (!verified) windowsChanged = true;
             firstReport.countDown();
@@ -134,6 +176,7 @@ public final class SeekerPlay extends WindowInfosListener
     }
 
     private SeekerPlay(DataInputStream in) throws Exception {
+        inputDigest = MessageDigest.getInstance("SHA-256");
         action = in.readUnsignedByte();
         uid = in.readInt();
         task = in.readInt();
@@ -295,6 +338,10 @@ public final class SeekerPlay extends WindowInfosListener
     private byte[] currentControls() throws Exception {
         if (!focused() || !clearWindow()) return null;
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        if (action != ACTIVITY) {
+            if (geometry == null) return null;
+            digest.update(geometry);
+        }
         nodeCount = 0;
         if (!controls(ui.getRootInActiveWindow(), digest, 0) || windowsChanged) return null;
         return digest.digest();
@@ -433,17 +480,17 @@ public final class SeekerPlay extends WindowInfosListener
             System.out.write('N');
             return;
         }
-        boolean touch = action == TAP || action == SWIPE;
-        if (touch) {
+        boolean needsGeometry = action == SCREEN || action == TAP || action == SWIPE;
+        if (needsGeometry) {
             if (ActivityManager.checkUidPermission("android.permission.ACCESS_SURFACE_FLINGER",
                     2000 /* shell */) != 0) return;
             register();
         }
         try {
-            if (!touch || (firstReport.await(1200, TimeUnit.MILLISECONDS)
-                    && !windowsChanged && baseline != null)) release(in);
+            if (!needsGeometry || (firstReport.await(1200, TimeUnit.MILLISECONDS)
+                    && !windowsChanged && geometry != null)) release(in);
         } finally {
-            if (touch) unregister();
+            if (needsGeometry) unregister();
         }
     }
 

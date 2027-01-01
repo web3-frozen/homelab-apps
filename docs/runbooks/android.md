@@ -119,7 +119,9 @@ have a separate, restricted set of CLI commands.
 For an explicitly requested game session, start from T3 with
 `cli-anything-android --json game status`. This does not open yuu, wake the
 display or enumerate installed apps. It reports `ready` with the game package
-and preview dimensions only for a verified foreground game. `asleep`,
+and preview dimensions only for a verified foreground game. This checks
+the identity of the game without reading its UI. A screenshot or gesture
+can still be refused, for example if a password form is visible. `asleep`,
 `locked`, `not_game`, `obstructed`, `sensitive`, `unsupported` and `unavailable`
 do not include an app name. Stop on private mode or a locked device.
 Do not ask the owner to keep switching apps to diagnose an unsupported game.
@@ -145,10 +147,12 @@ Delete the private image after inspection and keep it out of Git, logs and chat.
 Each screenshot replaces the previous reference. A reference expires after
 30 seconds and a gesture consumes it even on failure. The controller checks
 the window, activity, task, rotation, app UID, display bounds and session again.
-The handset compares exposed controls, labels and positions across capture
-and before pressing and releasing. A changing menu or timer can invalidate
+The handset compares exposed controls, labels, positions and input geometry
+at capture and before pressing and releasing. The frame binds the touchable
+regions and coordinate transforms of the game, display and visible input
+windows. A changing menu or timer can invalidate
 the reference. The controller and handset enforce expiry independently
-using their own monotonic clocks. A gesture requires an initial input-window
+using their own monotonic clocks. Capture and input require an initial input-window
 report containing the game. Later identical reports are harmless.
 The short-lived [observer](../../scripts/seeker-display/GameObserver.java)
 registers only for UI test observation, leaves existing accessibility

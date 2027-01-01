@@ -144,6 +144,8 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         rotation = image.rotation = landscape ? 1 : 0;
         image.size.x = landscape ? 2670 : 1200;
         image.size.y = landscape ? 1200 : 2670;
+        WindowInfosListener.screen.mLogicalSize.width = WindowInfosListener.foreground.frame.right = image.size.x;
+        WindowInfosListener.screen.mLogicalSize.height = WindowInfosListener.foreground.frame.bottom = image.size.y;
     }
 
     private void check(int action, String expected, int release, int coord, int ms) throws Exception {
@@ -309,6 +311,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             MotionEvent up = play.events.get(play.events.size()-1);
             assert up.action == 1 && up.time - up.down == 96 && up.x == 101;
         }
+        new VerifyPlay(false).check(1, "0PNG");
         for (int cause = 0; cause < 8; cause++) {
             VerifyPlay play = new VerifyPlay(false);
             switch (cause) {
@@ -334,8 +337,20 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert rejected.events.size() == 3 && rejected.events.get(2).action == 3;
         VerifyPlay missing = new VerifyPlay(false);
         WindowInfosListener.silent = true;
+        missing.check(1, "");
         missing.check(2, "");
         missing.noEffects();
+        VerifyPlay fragmented = new VerifyPlay(false);
+        WindowInfosListener.foreground.touchableRegion.rectangles = 4097;
+        fragmented.check(1, "");
+        fragmented.noEffects();
+        VerifyPlay transition = new VerifyPlay(false);
+        transition.onScreen = () -> {
+            WindowInfosListener.foreground.transform.translation++;
+            WindowInfosListener.report();
+        };
+        transition.check(1, "0");
+        assert transition.image.buffer.closed;
         VerifyPlay mismatch = new VerifyPlay(false);
         WindowInfosListener.foreground.ownerUid++;
         mismatch.check(3, "");
@@ -349,6 +364,29 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             timedOut.noEffects();
         }
         for (int action : new int[]{2, 3}) {
+            // Two different helper processes have distinct Binder objects.
+            // Compare all geometry across the gap without a live listener.
+            for (int cause = 0; cause < 9; cause++) {
+                VerifyPlay stale = new VerifyPlay(false);
+                InputWindowHandle handle = WindowInfosListener.foreground;
+                handle.touchableRegion.rectangles = 2;
+                stale.check(1, "0PNG");
+                assert WindowInfosListener.current == null;
+                switch (cause) {
+                    case 0 -> handle.touchableRegion.inset++;
+                    case 1 -> handle.transform.translation++;
+                    case 2 -> WindowInfosListener.screen.mTransform.translation++;
+                    case 3 -> handle.scaleFactor = 0.9f;
+                    case 4 -> handle.surfaceInset++;
+                    case 5 -> WindowInfosListener.screen.mLogicalSize.width--;
+                    case 6 -> handle.frame.right--;
+                    case 7 -> handle.touchableRegion.rectangles--;
+                    case 8 -> handle.layoutParamsFlags++;
+                }
+                stale.check(action, "0");
+                assert stale.events.isEmpty();
+            }
+            new VerifyPlay(false).check(1, "0PNG");
             VerifyPlay unchanged = new VerifyPlay(false);
             unchanged.onRelease = WindowInfosListener::report;
             unchanged.onDown = WindowInfosListener::report;

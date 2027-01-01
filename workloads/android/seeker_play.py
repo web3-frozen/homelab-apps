@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "2f535ae00803a608e2ad7e5ea838814f16ec98125bc8f7750df78f98f9cde7ba"
+DIGEST = "25ddd7a06381809930600c2def2c8f806b3dc61f52c93b9997af372a81673b2f"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -403,7 +403,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     result: dict[str, Any] = {"package": target.app, "width": width, "height": height}
     if action == "game-status":
         return {"state": "ready", **result}
-    # Eight bytes of handset elapsed-time expiry and 32 of control digest.
+    # Handset elapsed-time expiry (8 bytes) and control + geometry digest (32).
     handset_proof, data = data[:40], data[40:]
     require(len(handset_proof) == 40 and struct.unpack_from(">q", handset_proof)[0] > 0)
     check_png(data, width, height)
