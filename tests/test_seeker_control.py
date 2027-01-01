@@ -382,6 +382,17 @@ def test_third_party_default_home_cannot_supply_a_taskbar(device):
     assert not inputs(phone)
 
 
+def test_unresolved_home_does_not_disclose_a_taskbar(device, monkeypatch):
+    phone, replies = device
+    replies["dumpsys", "window", "windows"] = taskbar() + window(1)
+    monkeypatch.setattr(
+        phone, "home_component", Mock(side_effect=phone.Refused(phone.OFF_SCREEN))
+    )
+    with pytest.raises(phone.Refused, match="window_other_overlay"):
+        phone.dispatch(["ui"])
+    assert not inputs(phone)
+
+
 def test_taskbar_default_frame_and_empty_region_are_still_reserved(device):
     phone, replies = device
     for bar in (
@@ -634,6 +645,29 @@ def test_obstruction_during_dump_takes_priority_over_hierarchy_hint(device, prot
     with pytest.raises(phone.Refused) as refused:
         phone.dispatch(["ui"])
     assert str(refused.value) == "window_other_overlay"
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_replacement_during_dump_never_identifies_new_activity(device, protected):
+    phone, replies = device
+    original = phone.adb.side_effect
+
+    def switch(*args, **kwargs):
+        if "uiautomator" in args:
+            replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS.replace(
+                b".Main", b".LoginActivity"
+            )
+            replies["dumpsys", "window", "windows"] = window(
+                title=APP + "/.LoginActivity"
+            )
+            if protected:
+                return xml(element("", extra='password="true"'))
+        return original(*args, **kwargs)
+
+    phone.adb.side_effect = switch
+    with pytest.raises(phone.Refused, match="Cannot verify the foreground window"):
+        phone.dispatch(["ui"])
     assert not inputs(phone)
 
 

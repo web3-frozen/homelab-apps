@@ -198,7 +198,10 @@ def check_taskbar(body: bytes, frame: tuple[int, int, int, int]) -> None:
 def verify_taskbar_owner(package: bytes, uid: bytes) -> None:
     # A matching title is insufficient. Verify both the actual Home package
     # and its user-0 system package UID before excluding the strip.
-    launcher, _ = home_component()
+    try:
+        launcher, _ = home_component()
+    except Refused:
+        raise Refused("window_other_overlay") from None
     if package != launcher.encode() or int(uid) >= 100000:
         raise Refused("window_other_overlay")
     packages = adb(
@@ -757,8 +760,8 @@ def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
     finally:
         # A newly obscured or replaced window invalidates errors from the
         # hierarchy too. Never reveal a sign-in hint through an obstruction.
-        if require_yuu_window() != window:
-            raise Refused("Cannot verify the foreground window.")
+        if unlocked_window() != window:
+            raise Refused("Cannot verify the foreground window.") from None
     return window, controls
 
 
