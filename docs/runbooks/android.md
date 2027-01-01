@@ -92,9 +92,13 @@ On the Playtime activity named in the pinned yuu manifest, the agent can
 recognize a full-screen window over one matching yuu base window. Both
 must belong to the same user-0 app UID, display and task. WindowManager's
 activity records must identify either Playtime over the yuu main activity
-or an application window over the same Playtime activity. The controller
-requires the two public tab controls and rechecks both window identities.
-This does not extend screen capture or the private viewer. On this activity,
+or an application window over the same Playtime activity instance. The
+controller requires both public tab controls and rechecks the window and
+activity identities. A layered page only returns allowlisted labels. The
+only permitted touches are the two tab buttons. Back, Home and swipes are
+blocked. A bounded display signal still requires two verified views and
+an unlocked phone. This does not extend screen capture or the private viewer.
+On this activity,
 `window_play_covered` and `window_play_background` report only the position
 of an unverified layer. Both block the read and input. Neither identifies
 the other layer or means the game catalogue is empty.

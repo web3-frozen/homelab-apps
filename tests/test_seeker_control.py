@@ -1076,6 +1076,7 @@ YUU_MAIN = APP + "/com.dfg.anfield.activity.MainActivity"
 
 
 def play_layer(index, activity, token, *, kind="BASE_APPLICATION", uid=10378, task=7):
+    record = "affe" if activity == PLAY_ACTIVITY else "ca11"
     return (
         window(index, title=activity, kind=kind)
         .replace(b"beef", token)
@@ -1084,7 +1085,7 @@ def play_layer(index, activity, token, *, kind="BASE_APPLICATION", uid=10378, ta
         .replace(
             b"    mHasSurface=true",
             b"      fl=HARDWARE_ACCELERATED LAYOUT_IN_SCREEN\n"
-            + f"    mActivityRecord=ActivityRecord{{affe u0 {activity} t{task}}}\n".encode()
+            + f"    mActivityRecord=ActivityRecord{{{record} u0 {activity} t{task}}}\n".encode()
             + b"    mHasSurface=true",
         )
     )
@@ -1161,7 +1162,7 @@ def test_playtime_never_accepts_an_unverified_second_surface(device, reason):
     elif reason == "sign-in":
         lower = play_layer(1, APP + "/.SignIn", b"acdc")
     elif reason == "spoofed-record":
-        lower = lower.replace(b"affe u0", b"affe u19")
+        lower = lower.replace(b"ca11 u0", b"ca11 u19")
     elif reason == "wrong-type":
         lower = play_layer(1, YUU_MAIN, b"acdc", kind="APPLICATION_OVERLAY")
     elif reason == "duplicate-activity":
@@ -1268,4 +1269,95 @@ def test_playtime_base_must_stay_bound_until_input(device, replacement):
     phone.adb.side_effect = replacing
     with pytest.raises(phone.Refused):
         phone.dispatch(["tap", 600, 2375])
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "cmd", [["home"], ["back"], ["swipe", 600, 2065, 600, 730, 500]]
+)
+def test_layered_playtime_has_no_global_navigation(device, cmd):
+    phone, replies = play_page(device)
+    replies["dumpsys", "window", "windows"] = play_layer(
+        0, PLAY_ACTIVITY, b"beef", kind="APPLICATION"
+    ) + play_layer(1, PLAY_ACTIVITY, b"face")
+    with pytest.raises(phone.Refused):
+        phone.dispatch(cmd)
+    assert not inputs(phone)
+
+
+def test_playtime_window_and_its_base_require_the_same_activity_instance(device):
+    phone, replies = play_page(device)
+    replies["dumpsys", "window", "windows"] = play_layer(
+        0, PLAY_ACTIVITY, b"beef", kind="APPLICATION"
+    ) + play_layer(1, PLAY_ACTIVITY, b"face").replace(b"affe u0", b"1234 u0")
+    for cmd in (["ui"], ["tap", 600, 2375]):
+        with pytest.raises(phone.Refused):
+            phone.dispatch(cmd)
+    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize("below", [True, False])
+@pytest.mark.parametrize(
+    "bad",
+    ["missing-record", "wrong-uid", "wrong-user", "no-task", "hidden", "extra-focus"],
+)
+def test_unverified_playtime_title_does_not_disclose_a_window_position(
+    device, below, bad
+):
+    phone, replies = play_page(device)
+    app = play_layer(int(not below), PLAY_ACTIVITY, b"beef")
+    if bad == "missing-record":
+        app = app.replace(b"mActivityRecord=", b"noRecord=")
+    elif bad == "wrong-uid":
+        app = app.replace(b"mOwnerUid=10378", b"mOwnerUid=1000")
+    elif bad == "wrong-user":
+        app = app.replace(b"affe u0", b"affe u10")
+    elif bad == "no-task":
+        app = app.replace(b"taskId=7", b"")
+    elif bad == "hidden":
+        app = app.replace(b"isVisible=true", b"isVisible=false")
+    elif bad == "extra-focus":
+        app += play_layer(2, PLAY_ACTIVITY, b"beef")
+    layer = window(
+        int(below), "hidden.app", "private title", kind="APPLICATION_OVERLAY"
+    )
+    replies["dumpsys", "window", "windows"] = app + layer if below else layer + app
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["ui"])
+    assert not str(refused.value).startswith("window_play_")
+    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+    assert not inputs(phone)
+
+
+def test_verified_playtime_layer_omits_unknown_control_metadata(device):
+    phone, replies = play_page(device)
+    replies["dumpsys", "window", "windows"] = play_layer(
+        0, PLAY_ACTIVITY, b"beef", kind="APPLICATION"
+    ) + play_layer(1, PLAY_ACTIVITY, b"face")
+    for_ui = ("-tt", "uiautomator", "dump", "/dev/tty")
+    replies[for_ui] = replies[for_ui].replace(
+        b"</hierarchy>",
+        element("unverified account label", bounds="[1,10][111,999]").encode()
+        + b"</hierarchy>",
+    )
+    assert [it["text"] for it in phone.dispatch(["ui"])] == [
+        "Playtime",
+        "應用程式",
+        "進行中",
+    ]
+    assert not inputs(phone)
+
+
+def test_verified_playtime_layer_allows_only_a_rechecked_display_signal(
+    device, monkeypatch
+):
+    phone, replies = play_page(device)
+    launch = active_device(phone, replies, monkeypatch)
+    replies["dumpsys", "window", "windows"] = play_layer(
+        0, PLAY_ACTIVITY, b"beef", kind="APPLICATION"
+    ) + play_layer(1, PLAY_ACTIVITY, b"face")
+    assert phone.dispatch(["keep-awake"]) == {"ok": True}
+    launch.return_value.communicate.assert_called_once_with(input=b"\x01", timeout=5)
+    assert sum("uiautomator" in c.args for c in phone.adb.call_args_list) == 2
     assert not inputs(phone)

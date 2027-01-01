@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # read-only ConfigMap, -I -S
 import yuu_apk
@@ -274,19 +274,45 @@ PLAY_COMPONENT = YUU + "/io.adjoe.sdk.internal.AdjoeActivity"
 HOME_COMPONENT = YUU + "/com.dfg.anfield.activity.MainActivity"
 
 
-def play_layer(
-    name: bytes,
-    body: bytes,
-    uid: bytes,
-    package: bytes,
-    frame: tuple[int, ...],
-    *,
-    front: bool,
-) -> tuple[bytes, bytes, bytes] | None:
+WINDOW_OWNER = re.compile(rb"(?m)^[ \t]*mOwnerUid=(\d+) [^\r\n]*?\bpackage=([\w.]+)\b")
+WINDOW_FRAME = re.compile(
+    rb"(?m)^[ \t]*Frames: [^\r\n]*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"
+)
+
+
+class PlayLayer(NamedTuple):
+    uid: bytes
+    task: bytes
+    record: bytes
+    component: bytes
+    kind: bytes
+
+    def covers(self, lower: PlayLayer) -> bool:
+        if (
+            self.uid != lower.uid
+            or self.task != lower.task
+            or lower.kind != b"BASE_APPLICATION"
+        ):
+            return False
+        if self.kind == b"APPLICATION":
+            return lower.component == self.component and lower.record == self.record
+        return (
+            lower.component == HOME_COMPONENT.encode() and lower.record != self.record
+        )
+
+
+def play_layer(name: bytes, body: bytes) -> PlayLayer | None:
+    owners = WINDOW_OWNER.findall(body)
     if (
-        package != YUU.encode()
-        or not 10000 <= int(uid) < 20000
-        or frame != (0, 0, *SEEKER_SIZE)
+        len(owners) != 1
+        or owners[0][1] != YUU.encode()
+        or not re.fullmatch(rb"1[0-9]{4}", owners[0][0])
+        or WINDOW_FRAME.findall(body) != [(b"0", b"0", b"1200", b"2670")]
+        or re.findall(rb"(?m)^[ \t]*mDisplayId=(\d+)\b", body) != [b"0"]
+        or any(
+            re.findall(rb"(?m)^[ \t]*" + field + rb"=([^ \t\r\n]+)", body) != [b"true"]
+            for field in (b"isVisible", b"isOnScreen", b"mHasSurface")
+        )
     ):
         return None
     title = re.fullmatch(rb"Window\{([a-fA-F0-9]+) u0 ([\w.]+/[\w.$]+)\}", name)
@@ -296,14 +322,17 @@ def play_layer(
     if len(task) != 1 or len(re.findall(rb"\btaskId=", body)) != 1:
         return None
     records = re.findall(rb"(?m)^[ \t]*mActivityRecord=([^\r\n]+)", body)
-    if len(records) != 1 or not re.fullmatch(
-        rb"ActivityRecord\{[a-fA-F0-9]+ u0 "
+    if len(records) != 1:
+        return None
+    record = re.fullmatch(
+        rb"ActivityRecord\{([a-fA-F0-9]+) u0 "
         + re.escape(title[2])
         + rb" t"
         + task[0]
         + rb"\}",
         records[0],
-    ):
+    )
+    if not record:
         return None
     params = body.partition(b"paramsForRotation:")[0]
     kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params)
@@ -320,17 +349,23 @@ def play_layer(
         )
     ):
         return None
-    if front:
-        if title[2] != PLAY_COMPONENT.encode() or kinds[0] not in (
-            b"APPLICATION",
-            b"BASE_APPLICATION",
-        ):
-            return None
-        base = PLAY_COMPONENT if kinds[0] == b"APPLICATION" else HOME_COMPONENT
-        return uid, task[0], base.encode()
-    if kinds[0] != b"BASE_APPLICATION":
+    if kinds[0] not in (b"APPLICATION", b"BASE_APPLICATION"):
         return None
-    return uid, task[0], title[2]
+    return PlayLayer(owners[0][0], task[0], record[1], title[2], kinds[0])
+
+
+def play_focus(sections: list[bytes], focus: bytes) -> PlayLayer | None:
+    # Validate the actual focused record before classifying a layer that
+    # precedes it in the dump. A matching title alone is insufficient.
+    matches = []
+    for index, section in enumerate(sections):
+        header, _, body = section.partition(b"\n")
+        if header.rstrip() == str(index).encode() + b" " + focus + b":":
+            matches.append(body)
+    if len(matches) != 1:
+        return None
+    layer = play_layer(focus, matches[0])
+    return layer if layer and layer.component == PLAY_COMPONENT.encode() else None
 
 
 def visible_surface(
@@ -349,7 +384,7 @@ def visible_surface(
         raise Refused("window_list")
     found = False
     taskbar_seen = False
-    expected_base = None
+    front = play_focus(sections, focus) if play_base is not None else None
     if play_base is not None:
         play_base.clear()
     top_edge, bottom_edge = 0, SEEKER_SIZE[1]
@@ -363,13 +398,8 @@ def visible_surface(
         visible = re.findall(rb"(?m)^[ \t]*isVisible=([^\r\n]+)", body)
         if on_screen == visible == [b"false"] and name != focus:
             continue
-        owners = re.findall(
-            rb"(?m)^[ \t]*mOwnerUid=(\d+) [^\r\n]*?\bpackage=([\w.]+)\b", body
-        )
-        frames = re.findall(
-            rb"(?m)^[ \t]*Frames: [^\r\n]*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]",
-            body,
-        )
+        owners = WINDOW_OWNER.findall(body)
+        frames = WINDOW_FRAME.findall(body)
         if len(owners) != 1:
             raise Refused("window_owner")
         if len(frames) != 1:
@@ -379,7 +409,7 @@ def visible_surface(
         if any(value not in ([b"true"], [b"false"]) for value in (on_screen, visible)):
             raise Refused("window_visibility")
         blocked = "window_other_overlay"
-        if play_base is not None:
+        if front is not None:
             # Only relative order on the exact Playtime page. No distinction
             # between the keyboard, other apps, private dialogs or unknown owners.
             blocked = "window_play_background" if found else "window_play_covered"
@@ -400,22 +430,17 @@ def visible_surface(
             ):
                 raise Refused("window_bounds")
             found = True
-            if play_base is not None:
-                expected_base = play_layer(
-                    name, body, uid, package, (left, top, right, bottom), front=True
-                )
         elif found and play_base is not None and package == YUU.encode():
-            candidate = play_layer(
-                name, body, uid, package, (left, top, right, bottom), front=False
-            )
+            candidate = play_layer(name, body)
             if (
-                candidate is None
-                or candidate != expected_base
+                front is None
+                or candidate is None
+                or not front.covers(candidate)
                 or play_base
                 or name.partition(b" ")[0] == focus.partition(b" ")[0]
             ):
                 raise Refused(blocked)
-            play_base.append(b"\0".join((name, *candidate)))
+            play_base.append(b"\0".join((name, *front, *candidate)))
             continue
         elif found and b"ty=WALLPAPER" in body and b"NOT_TOUCHABLE" in body:
             # WindowManager reports windows top-to-bottom. Wallpaper can be
@@ -892,13 +917,12 @@ def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
         # hierarchy too. Never reveal a sign-in hint through an obstruction.
         if unlocked_window(purpose="recheck") != window:
             raise Refused("Cannot verify the foreground window.") from None
-    if b"\0" in window[1] and (
-        not on_play_tab(controls)
-        or any(
+    if b"\0" in window[1]:
+        if not on_play_tab(controls) or any(
             sum(it["resource-id"] == rid for it in controls) != 1 for rid in PLAY_TABS
-        )
-    ):
-        raise Refused("Cannot verify the yuu Play tab.")
+        ):
+            raise Refused("Cannot verify the yuu Play tab.")
+        controls = [it for it in controls if it["text"] != "item"]
     return window, controls
 
 
@@ -1114,6 +1138,8 @@ def physical_request(request: list[Any]) -> Any:
         on_play_tab(items)
     else:
         raise Refused("Use the Seeker directly for private or Google Play actions.")
+    if b"\0" in expected[1] and action != "tap":
+        raise Refused("Use a verified Playtime tab.")
     return gesture(action, args, expected=expected, agent=True)
 
 
