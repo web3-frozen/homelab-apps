@@ -5,6 +5,7 @@ import json
 import re
 import shlex
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ from android_ui import (
     Failure,
     Phone,
     diagnostics,
+    playtime,
+    yuu_home,
 )
 
 
@@ -192,9 +195,48 @@ def key(phone: Phone, name: str) -> Any:
     return {"key": name}
 
 
+@cli.command("keep-awake")
+@click.option(
+    "--seconds",
+    type=click.IntRange(1, 600),
+    required=True,
+    help="Session length, at most ten minutes.",
+)
+@click.pass_obj
+def keep_awake(phone: Phone, seconds: int) -> Any:
+    """Hold an unlocked Seeker on verified yuu pages. Never wake or unlock it."""
+    if phone.app != YUU:
+        raise Failure("wrong_app")
+    phone.ready()
+    if phone.viewport != (1200, 2670):
+        raise Failure("unsupported_device")
+    # Keep the CLI running for the session. Holding no gesture lock while
+    # waiting lets the owner and normal CLI commands use the bridge.
+    deadline = time.monotonic() + seconds
+    signals = 0
+    while (now := time.monotonic()) < deadline:
+        phone.send("keep-awake")
+        signals += 1
+        delay = min(now + 10, deadline) - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+    return {"signals": signals}
+
+
 @cli.group()
 def yuu() -> None:
     """Navigate the installed yuu app without installing or playing a game."""
+
+
+@yuu.command()
+@click.pass_obj
+def resume(phone: Phone) -> Any:
+    """Ask Android to uncover yuu only when authentication is already satisfied."""
+    health = phone.ready(resume=True)
+    if health["yuu_foreground"] is not True:
+        phone.send("resume-yuu")
+    phone.wait(lambda s: yuu_home(s) or playtime(s), launching=True)
+    return {"app": YUU}
 
 
 @yuu.command("open")

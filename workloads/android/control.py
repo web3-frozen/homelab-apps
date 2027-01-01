@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -689,6 +690,9 @@ def hierarchy() -> ET.Element:
     if start < 0 or end < start or len(data) > 2_000_000 or b"<!" in data:
         raise Refused("Could not read the UI hierarchy.")
     root = ET.fromstring(data[start : end + len(b"</hierarchy>")])
+    # For the handset, reject a mixed tree before interpreting *any* field.
+    if PHYSICAL and any(n.get("package") != YUU for n in root.iter("node")):
+        raise Refused("window_mixed_ui")
     for node in root.iter("node"):
         if node.get("password") == "true":
             raise Refused("Password field visible. Use private mode.")
@@ -770,8 +774,6 @@ def navigation_controls(tree: ET.Element) -> list[dict[str, str]]:
         raise Refused(LOCKED)
     controls: list[dict[str, str]] = []
     for node in tree.iter("node"):
-        if node.get("package") != YUU:
-            raise Refused("window_mixed_ui")
         text, desc, rid = (
             node.get(field, "") for field in ("text", "content-desc", "resource-id")
         )
@@ -845,6 +847,81 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
     raise Refused("Verify the visible yuu Play control before tapping.")
 
 
+# The caller cannot supply a path, payload, Android command or time value.
+# The same digest is checked in the controller and on USB before starting ART.
+DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
+DISPLAY_DIGEST = "e09c75fd1cdbe540fa0038534ec7cd95fb98f143af70dab9de1b1324b27cc068"
+DISPLAY_COMMAND = r"""
+set -eu
+umask 077
+dir=$(mktemp -d /data/local/tmp/yuu-screen.XXXXXXXX)
+trap 'rm -f -- "$dir/display.dex" && rmdir -- "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$dir/display.dex"
+chmod 400 "$dir/display.dex"
+sum=$(sha256sum "$dir/display.dex")
+[ "${sum%% *}" = "@digest@" ]
+CLASSPATH="$dir/display.dex" app_process /system/bin homelab.android.SeekerDisplay
+""".replace("@digest@", DISPLAY_DIGEST)
+
+
+def require_cover() -> None:
+    # No screen capture, hierarchy, simulated swipe or input on a lock screen.
+    # Android itself makes the trust decision on the phone.
+    policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
+    for field, expected in (
+        (b"showing", b"true"),
+        (b"occluded", b"false"),
+        (b"deviceHasKeyguard", b"true"),
+        (b"currentUser", b"0"),
+        (b"bootCompleted", b"true"),
+        (b"interactiveState", b"INTERACTIVE_STATE_AWAKE"),
+    ):
+        if re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy) != [expected]:
+            raise Refused("Cannot verify the foreground window.")
+
+
+def display_request(*, resume: bool) -> dict[str, bool]:
+    """One native request. No wake lock, timer, key, tap or setting change."""
+    until = time.monotonic() + 10
+    if (
+        not PHYSICAL
+        or adb("shell", "getprop", "ro.build.version.release", timeout=2).strip()
+        != b"16"
+        or display_asleep() is not False
+    ):
+        raise Refused("Display activity unavailable.")
+    try:
+        payload = DISPLAY_DEX.read_bytes()
+    except OSError:
+        raise Refused("Display activity unavailable.") from None
+    if hashlib.sha256(payload).hexdigest() != DISPLAY_DIGEST:
+        raise Refused("Display activity unavailable.")
+    if resume:
+        require_cover()
+        command = DISPLAY_COMMAND.rstrip() + " resume"
+    else:
+        _, items = phone_navigation()
+        on_play_tab(items)
+        command = DISPLAY_COMMAND
+    if time.monotonic() >= until:
+        raise Refused("Display activity expired.")
+    result = subprocess.run(
+        [*adb_prefix(), "shell", "-T", command],
+        input=payload,
+        capture_output=True,
+        check=False,
+        timeout=5,
+    )
+    if resume and not result.returncode and result.stdout == b"local\n":
+        raise Refused("Seeker requires local unlock.")
+    if result.returncode or result.stdout != (
+        b"requested\n" if resume else b"activity\n"
+    ):
+        raise Refused("Display activity unconfirmed.")
+    return {"ok": True}
+
+
 def physical_request(request: list[Any]) -> Any:
     action, *args = request
     if request == ["yuu"]:
@@ -853,6 +930,10 @@ def physical_request(request: list[Any]) -> Any:
         return gesture("wake", [])
     if request == ["ui"]:
         return phone_navigation()[1]
+    if request == ["keep-awake"]:
+        return display_request(resume=False)
+    if request == ["resume-yuu"]:
+        return display_request(resume=True)
     if action == "tap":
         expected, items = phone_navigation()
         verify_play_target(items, args)

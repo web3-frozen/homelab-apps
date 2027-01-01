@@ -96,6 +96,57 @@ operations, so the checks cannot prevent every race with a local app change.
 A locked phone stays private. Agent navigation provides no live video and
 does not install, play or claim rewards.
 
+### Keep an active Seeker session awake
+
+After a confirmed sleep, use `cli-anything-android --json key wake` once.
+Once the display is awake, `cli-anything-android --json yuu resume` can
+ask Android to uncover an existing full-screen yuu task. It verifies the
+home or Playtime controls before reporting success. This is separate from
+returning a private operator session to the agent.
+
+The request is limited to the primary user's default display. Android's
+trust service must report that authentication has already been satisfied.
+The phone checks this before reading the focused task and again before
+asking Android to dismiss the cover. Android can still refuse. An answer of
+`local_unlock_required` means a local user action is required. No command
+takes a PIN, changes a trust setting, dismisses an authentication challenge
+or repeatedly retries a failed request. Never replay a request with an
+unknown result. Check status and health first.
+
+Use `cli-anything-android --json keep-awake --seconds 180` while working on an
+already unlocked Android 16 Seeker. The command needs the verified Traditional
+Chinese yuu home or Playtime tabs. It runs in its own terminal for 1 to 600
+seconds. Normal CLI gestures remain available in another terminal. Each request
+rechecks private mode, display, foreground window, obstruction and yuu labels.
+A failed check or lost acknowledgement ends this invocation. Do not restart
+blindly. Check status and health first.
+
+The command sends a single Android user-activity signal about every ten
+seconds. It has no resident phone process, wake lock or scheduled continuation.
+Ctrl+C, loss of the client or expiry stops future requests. An in-flight
+request can still finish. The phone then follows its regular idle timeout
+starting from the last activity. The power button still works. Never share
+the screen lock code or turn off authentication. A secure lock requires the
+owner at the phone.
+
+Only the controller mounts the compiled [helper](../../scripts/seeker-display/SeekerDisplay.java).
+It streams one fixed, digest-checked DEX over the existing USB transport into
+a private temporary directory, makes the file read-only, verifies the
+digest again and removes it on shell exit. It installs no APK and changes
+no settings. Android 16 supplies the named framework methods. For keep-awake,
+the helper checks the display, focused task and keyguard and calls
+`userActivity` once. The result
+counts acknowledged signals. Verify continued display activity separately
+with `health`. A firmware update or device policy can reject this request.
+
+To verify the checked-in DEX, use JDK 21 and Google Maven
+[`com.android.tools:r8:9.6.3`](https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar).
+Run `R8_JAR=/absolute/path/to/r8-9.6.3.jar bash scripts/seeker-display/build.sh`.
+The build checks the compiler digest, compiles against the Android 16
+signatures in `compile-only`, packages only the helper class and requires a
+byte-for-byte match. After a source change, use `--write`, review the diff,
+update `DISPLAY_DIGEST` in the controller and verify again.
+
 ## Emulator rollback reference
 
 The retained rollback configuration runs a single Android 16 Google Play AVD in a Recreate Deployment. Both the device

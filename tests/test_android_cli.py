@@ -792,3 +792,98 @@ def test_mcp_tap_description_is_device_aware():
     description = bridge.tap.__doc__ or ""
     assert "720 by 1280" not in description
     assert "native portrait" in description
+
+
+@pytest.mark.parametrize("seconds", [-1, 0, 601])
+def test_keep_awake_rejects_unbounded_sessions(phone, capsys, seconds):
+    _, send = phone
+    assert (
+        run(capsys, "keep-awake", "--seconds", str(seconds), success=False)["error"]
+        == "usage"
+    )
+    send.assert_not_called()
+
+
+def test_keep_awake_is_seeker_only_and_never_wakes(phone, capsys):
+    state, send = phone
+    for status, health in [
+        (STATUS, HEALTH),
+        (SEEKER_STATUS, {**HEALTH, "display_asleep": True}),
+        (SEEKER_STATUS, {**HEALTH, "yuu_foreground": False}),
+        ({"private": True}, HEALTH),
+    ]:
+        state.update(status=status, health=health)
+        run(capsys, "keep-awake", "--seconds", "1", success=False)
+    assert all(c.args[0] in ("health", "status") for c in send.call_args_list)
+
+
+def test_keep_awake_client_has_a_deadline_and_leaves_navigation_available(
+    phone, capsys, monkeypatch
+):
+    state, send = phone
+    state.update(status=SEEKER_STATUS, ui=SEEKER_HOME)
+    tick = [0.0]
+
+    def advance(delay):
+        tick[0] += delay
+        with Path(cli.__file__).open("rb") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    from android_ui import time
+
+    monkeypatch.setattr(time, "monotonic", lambda: tick[0])
+    monkeypatch.setattr(time, "sleep", advance)
+    assert run(capsys, "keep-awake", "--seconds", "21") == {"ok": True, "signals": 3}
+    assert [
+        c.args for c in send.call_args_list if c.args[0] not in ("status", "health")
+    ] == [("keep-awake",)] * 3
+    assert tick[0] == 21
+
+
+def test_keep_awake_exits_on_lost_response_without_replaying(phone, capsys):
+    state, send = phone
+    state.update(status=SEEKER_STATUS)
+    state["keep-awake"] = bridge.ToolError("private diagnostic detail")
+    result = run(capsys, "keep-awake", "--seconds", "600", success=False)
+    assert result == {"ok": False, "error": "check_before_retry", "effect": "unknown"}
+    assert send.call_args_list.count(call("keep-awake")) == 1
+
+
+@pytest.mark.parametrize("screen", [SEEKER_HOME, SEEKER_TABS])
+def test_resume_verifies_navigation_before_success(phone, capsys, screen):
+    state, send = phone
+    state.update(
+        status=SEEKER_STATUS,
+        health=iter(
+            [{**HEALTH, "yuu_foreground": None, "yuu_anr_dialog": None}, HEALTH]
+        ).__next__,
+        ui=screen,
+    )
+    assert run(capsys, "yuu", "resume") == {"ok": True, "app": YUU}
+    assert [
+        c.args
+        for c in send.call_args_list
+        if c.args[0] not in ("status", "health", "ui")
+    ] == [("resume-yuu",)]
+
+
+def test_resume_local_challenge_does_not_retry_or_read_ui(phone, capsys):
+    state, send = phone
+    state.update(
+        status=SEEKER_STATUS,
+        health={**HEALTH, "yuu_foreground": None, "yuu_anr_dialog": None},
+    )
+    state["resume-yuu"] = bridge.ToolError("Seeker requires local unlock.")
+    assert run(capsys, "yuu", "resume", success=False) == {
+        "ok": False,
+        "error": "local_unlock_required",
+    }
+    assert send.call_args_list == [call("status"), call("health"), call("resume-yuu")]
+
+
+@pytest.mark.parametrize("wrong", [STATUS, {"private": True}])
+def test_resume_never_targets_emulator_or_private_session(phone, capsys, wrong):
+    state, send = phone
+    state["status"] = wrong
+    run(capsys, "yuu", "resume", success=False)
+    assert all(c.args[0] in ("health", "status") for c in send.call_args_list)

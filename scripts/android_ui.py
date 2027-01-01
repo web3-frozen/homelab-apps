@@ -277,7 +277,9 @@ class Phone:
         self.effect: str | None = None
         self.viewport: tuple[int, int] | None = None
 
-    def ready(self, *, wake: bool = False, launch: bool = False) -> dict[str, Any]:
+    def ready(
+        self, *, wake: bool = False, launch: bool = False, resume: bool = False
+    ) -> dict[str, Any]:
         self.viewport = None
         status = diagnostics("status")
         if status.get("private") is not False:
@@ -303,6 +305,9 @@ class Phone:
                 raise Failure("sleep_unconfirmed")
         elif health.get("display_asleep") is not False:
             raise Failure("check_display")
+        elif resume:
+            if self.app != YUU or self.viewport != (1200, 2670):
+                raise Failure("unsupported_device")
         elif health.get("yuu_anr_dialog") is not False:
             raise Failure("check_foreground")
         elif (
@@ -354,7 +359,14 @@ class Phone:
         self.effect = "unknown"
         try:
             result = bridge.command(action, *args)
-        except (bridge.ToolError, KeyError, TypeError, ValueError):
+        except (bridge.ToolError, KeyError, TypeError, ValueError) as err:
+            if (
+                action == "resume-yuu"
+                and isinstance(err, bridge.ToolError)
+                and str(err) == "Seeker requires local unlock."
+            ):
+                self.effect = None
+                raise Failure("local_unlock_required") from None
             raise Failure("check_before_retry") from None
         if not isinstance(result, dict):
             raise Failure("check_before_retry")
