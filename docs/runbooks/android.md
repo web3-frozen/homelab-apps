@@ -2,7 +2,7 @@
 
 The `workloads` ApplicationSet discovers [android](../../workloads/android).
 The active phone is the dedicated Seeker on PVE2 worker `k3s-worker-5`
-(VM 9125). The [active patch](../../workloads/android/seeker-active.yaml)
+(VM 9125). The [active patch](../../workloads/android/seeker-active.patch)
 keeps the existing mTLS agent and authenticated operator endpoints. The
 [Kustomization](../../workloads/android/kustomization.yaml) first scales
 the pairing Deployment to zero in wave -1. It then replaces the emulator

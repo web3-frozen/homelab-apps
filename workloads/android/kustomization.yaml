@@ -35,7 +35,8 @@ generatorOptions:
 # Switch only after owner authorization. Release the exclusive USB resource
 # before moving the endpoint and reusing its identity on the same worker.
 patches:
-  - path: seeker-active.yaml
+  # Use .patch so raw manifest validation only applies the complete base.
+  - path: seeker-active.patch
   - target:
       kind: Deployment
       name: android-seeker-pair

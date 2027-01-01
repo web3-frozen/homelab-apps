@@ -143,6 +143,23 @@ def test_readiness_only_uses_dedicated_local_transport(
     assert "ADB_VENDOR_KEYS" not in handset.environment()
 
 
+def test_raw_gitops_validation_only_sees_the_complete_android_deployment(
+    tmp_path, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(ROOT.parents[1] / "scripts"))
+    import validate_gitops
+
+    monkeypatch.setattr(validate_gitops, "MANIFEST_ROOTS", ("workloads/android",))
+    raw = validate_gitops.write_raw_manifests(tmp_path, [])
+    deployments = [
+        obj
+        for obj in raw
+        if validate_gitops.object_key(obj) == ("Deployment", "android", "android")
+    ]
+    assert len(deployments) == 1
+    assert '"$patch":' not in json.dumps(raw)
+
+
 def test_usb_allocation_and_pairing_are_isolated():
     if not shutil.which("kubectl"):
         pytest.skip("Install kubectl to render Kustomize")
