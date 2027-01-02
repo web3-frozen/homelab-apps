@@ -1269,6 +1269,7 @@ class PlayTab(NamedTuple):
     bounds: tuple[int, int, int, int]
     label_bounds: tuple[int, int, int, int]
     selected: bool
+    identity: bytes
 
 
 class GameSurface(NamedTuple):
@@ -1276,7 +1277,7 @@ class GameSurface(NamedTuple):
     task: int
     over_home: bool
     tabs: tuple[PlayTab, ...]
-    title: bool
+    title: tuple[str, ...] | None
 
 
 class GameLaunch(NamedTuple):
@@ -1517,23 +1518,22 @@ _PLAY_STRIPS = (
     ("Apps", "In Progress", "Help"),
 )
 _TAB_IDS = (*PLAY_TABS, "simple-tab-2")
+_TAB_ROLES = {"android.view.View", "android.widget.Button", "android.widget.TextView"}
 _STATIC_TAB_CHILDREN = {
     "android.view.View",
     "android.widget.TextView",
     "android.widget.ImageView",
 }
-_INTERACTIVE_CHILD_FLAGS = (
-    "clickable",
+_NON_TAB_ACTIONS = (
     "long-clickable",
     "context-clickable",
-    "focusable",
-    "focused",
     "scrollable",
     "checkable",
     "checked",
-    "selected",
     "dismissable",
 )
+_TAB_STATES = ("focusable", "focused", "selected")
+_INTERACTIVE_CHILD_FLAGS = ("clickable", *_NON_TAB_ACTIONS, *_TAB_STATES)
 
 
 def _play_tab(owner: ET.Element) -> PlayTab:
@@ -1541,7 +1541,16 @@ def _play_tab(owner: ET.Element) -> PlayTab:
     bounds = _node_bounds(owner)
     if not bounds:
         raise Refused("play_tabs_bounds")
-    if owner.get("clickable") != "true" or owner.get("enabled") != "true":
+    if owner.get("class") not in _TAB_ROLES:
+        raise Refused("play_tabs_role")
+    if (
+        owner.get("clickable") != "true"
+        or owner.get("enabled") != "true"
+        or any(owner.get(flag, "false") != "false" for flag in _NON_TAB_ACTIONS)
+        or any(
+            owner.get(flag, "false") not in ("true", "false") for flag in _TAB_STATES
+        )
+    ):
         raise Refused("play_tabs_state")
     label = ""
     label_bounds = bounds
@@ -1574,14 +1583,17 @@ def _play_tab(owner: ET.Element) -> PlayTab:
         bounds,
         label_bounds,
         owner.get("selected") == "true",
+        # Bind each complete verified button, including role, interaction
+        # flags and label structure. Never retain the XML or hash the page.
+        hashlib.sha256(ET.tostring(owner, encoding="utf-8")).digest(),
     )
 
 
-def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bool]:
+def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], tuple[str, ...] | None]:
     # This evidence is for a non-touching task switch only. Never synthesize
     # navigation targets, return WebView text or classify an arbitrary app.
     owners: dict[str, ET.Element] = {}
-    title = False
+    heading: ET.Element | None = None
     labels = False
     for node in tree.iter("node"):
         rid = node.get("resource-id", "")
@@ -1594,7 +1606,9 @@ def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bool]:
         for field in ("text", "content-desc"):
             text = node.get(field, "").strip()
             if text == "Playtime" and _node_bounds(node):
-                title = True
+                if heading is not None and heading is not node:
+                    raise Refused("play_tabs_ambiguous")
+                heading = node
             if any(text in row[:2] for row in _PLAY_STRIPS):
                 labels = True
         key = rid.removeprefix(YUU + ":id/")
@@ -1605,7 +1619,7 @@ def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bool]:
     if not owners:
         if labels:
             raise Refused("play_labels_only")
-        raise Refused("play_title_only" if title else "play_no_tabs")
+        raise Refused("play_title_only" if heading is not None else "play_no_tabs")
     if not all(key in owners for key in PLAY_TABS):
         raise Refused("play_tabs_partial")
     tabs = tuple(_play_tab(owners[key]) for key in _TAB_IDS if key in owners)
@@ -1617,7 +1631,19 @@ def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bool]:
         raise Refused("play_tabs_state")
     # Without the WebView title, require all three independently identified
     # controls, including Help. Two bare labels cannot establish a public page.
-    if not title and len(tabs) != 3:
+    title = None
+    if heading is not None:
+        if heading.get("class") not in _STATIC_TAB_CHILDREN | {
+            "android.webkit.WebView"
+        }:
+            raise Refused("play_tabs_role")
+        # A WebView can also own the entire page. Only bind the public
+        # heading's own role, geometry and state, never its other contents.
+        title = tuple(
+            heading.get(k, "")
+            for k in ("class", "bounds", "enabled", "clickable", *_TAB_STATES)
+        )
+    elif len(tabs) != 3:
         raise Refused("play_title_missing")
     width, height = SEEKER_SIZE
     for i, tab in enumerate(tabs):

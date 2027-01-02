@@ -333,6 +333,7 @@ PLAY_TAB_CHECKS = frozenset(
         "play_tabs_partial",
         "play_title_missing",
         "play_tabs_ambiguous",
+        "play_tabs_role",
         "play_tabs_state",
         "play_tabs_labels",
         "play_tabs_bounds",

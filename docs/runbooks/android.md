@@ -120,15 +120,17 @@ inside each button. They require the same verified window stack and private
 field checks. Each enabled button must have a unique `simple-tab-N` ID
 (bare or qualified by yuu), an exact label in one language and a distinct
 position on the bottom row. Without the Playtime title all three controls
-including Help must be verified. The selector compares the IDs, labels,
-selected state, title presence and bounds again before releasing a launch.
+including Help must be verified. The selector compares the public title's
+role, geometry and state and each complete tab subtree again before
+releasing a launch. A replacement with an interactive slider invalidates
+the selection even when the visible text and position are unchanged.
 These checks do not create targets for taps, return the tree to the caller
 or grant display activity. Ordinary yuu navigation retains its own checks.
 
 On `yuu installed-games`, `play_no_tabs`, `play_title_only`,
 `play_labels_only`, `play_tabs_partial` and `play_title_missing` mean the
 public page could not be established. `play_tabs_ambiguous`,
-`play_tabs_state`, `play_tabs_labels` and `play_tabs_bounds` mean a control
+`play_tabs_role`, `play_tabs_state`, `play_tabs_labels` and `play_tabs_bounds` mean a control
 failed verification. Older controllers may return `play_tab_unverified`.
 All of these stop selection. A filtered view that exceeds the permitted
 size returns `navigation_limit`. `play_task_unverified` indicates a failed

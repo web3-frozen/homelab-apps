@@ -1099,9 +1099,19 @@ def play_page(device):
         (APP + "/.Main").encode(), PLAY_ACTIVITY.encode()
     )
     replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
-        element("Playtime"),
-        element("應用程式", "simple-tab-0", bounds="[0,2250][400,2500]"),
-        element("進行中", "simple-tab-1", bounds="[400,2250][800,2500]"),
+        element("Playtime", extra='class="android.webkit.WebView"'),
+        element(
+            "應用程式",
+            "simple-tab-0",
+            bounds="[0,2250][400,2500]",
+            extra='class="android.widget.Button"',
+        ),
+        element(
+            "進行中",
+            "simple-tab-1",
+            bounds="[400,2250][800,2500]",
+            extra='class="android.widget.Button"',
+        ),
     )
     return phone, replies
 
@@ -1539,11 +1549,16 @@ def game_list_page(device, monkeypatch, response=PLAY_GAMES):
 def web_tabs(
     *, prefix="", title=True, help_tab=True, labels=("應用程式", "進行中", "幫助")
 ):
-    parts = [element("Playtime")] if title else []
+    parts = (
+        [element("Playtime", extra='class="android.webkit.WebView"')] if title else []
+    )
     for i, label in enumerate(labels[: 3 if help_tab else 2]):
         x = i * 400
         owner = element(
-            "", f"{prefix}simple-tab-{i}", bounds=f"[{x},2250][{x + 400},2500]"
+            "",
+            f"{prefix}simple-tab-{i}",
+            bounds=f"[{x},2250][{x + 400},2500]",
+            extra='class="android.widget.Button"',
         )
         child = element(
             label,
@@ -1730,6 +1745,64 @@ def test_tab_child_replacement_prevents_release(device, monkeypatch, role):
 
     helper.return_value.stdout.read.side_effect = replace_child
     with pytest.raises(phone.Refused, match="play_tabs_ambiguous"):
+        phone.dispatch(["play-start", "example.one", ref])
+    assert phone._choice is None and not inputs(phone) and not starts(phone)
+    assert run.call_count == 2
+    helper.return_value.communicate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        b'focusable="true" class="android.widget.SeekBar"',
+        b'class="android.widget.SeekBar"',
+        b'class="android.widget.Button" long-clickable="true"',
+        b'class="android.widget.Button" scrollable="true"',
+        b'class="android.widget.Button" checkable="true"',
+        b'class="android.widget.Button" selected="invalid"',
+        b'class="other.Unknown"',
+        b"",
+    ],
+)
+def test_tab_requires_verified_owner_before_listing(device, monkeypatch, role):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    replies[NAV_UI] = web_tabs(title=False).replace(
+        b'class="android.widget.Button"', role, 1
+    )
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-games"])
+    assert phone._choice is None and not inputs(phone)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (b"android.widget.Button", b"android.widget.SeekBar"),
+        (b"android.widget.Button", b"android.view.View"),
+        (
+            b'class="android.widget.Button"',
+            b'class="android.widget.Button" focusable="true"',
+        ),
+        (b"android.widget.TextView", b"android.view.View"),
+        (b"android.webkit.WebView", b"android.widget.SeekBar"),
+        (b"android.webkit.WebView", b"android.view.View"),
+        (b"[100,100][300,200]", b"[100,110][300,200]"),
+    ],
+)
+def test_changed_public_marker_stops_last_release(device, monkeypatch, old, new):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
+    page = replies[NAV_UI] = web_tabs()
+    ref = phone.dispatch(["play-games"])["selection"]
+
+    def replace_control(n):
+        assert n == 1 and old in page
+        replies[NAV_UI] = page.replace(old, new, 1)
+        return b"V"
+
+    helper.return_value.stdout.read.side_effect = replace_control
+    with pytest.raises(phone.Refused):
         phone.dispatch(["play-start", "example.one", ref])
     assert phone._choice is None and not inputs(phone) and not starts(phone)
     assert run.call_count == 2
