@@ -41,12 +41,14 @@ public class AccessibilityNodeInfo {
     public boolean isScrollable() { return false; }
     public boolean isContentInvalid() { return false; }
     public int id = 31;
-    public String pkg = "example.game", text = "Play";
-    public boolean enabled = true, sensitive, password, editable;
+    public String pkg = "example.game", text = "Play", className = "android.widget.Button";
+    public boolean enabled = true, visible = true, sensitive, password, editable, focused, accessibilityFocused;
+    public int left, top, right = 100, bottom = 100;
     public AccessibilityNodeInfo child;
+    public List<AccessibilityNodeInfo> childList;
     public int getWindowId() { return id; }
     public CharSequence getPackageName() { return pkg; }
-    public CharSequence getClassName() { return "android.widget.Button"; }
+    public CharSequence getClassName() { return className; }
     public CharSequence getText() { return text; }
     public CharSequence getContentDescription() { return null; }
     public CharSequence getHintText() { return null; }
@@ -54,11 +56,17 @@ public class AccessibilityNodeInfo {
     public boolean isPassword() { return password; }
     public boolean isEditable() { return editable; }
     public boolean isAccessibilityDataSensitive() { return sensitive; }
-    public void getBoundsInScreen(Rect b) { b.right = b.bottom = 100; }
-    public int getChildCount() { return child == null ? 0 : 1; }
-    public AccessibilityNodeInfo getChild(int index) { assert index == 0; return child; }
+    public boolean isFocused() { return focused; }
+    public boolean isAccessibilityFocused() { return accessibilityFocused; }
+    public void getBoundsInScreen(Rect b) { b.left = left; b.top = top; b.right = right; b.bottom = bottom; }
+    public int getChildCount() { return childList != null ? childList.size() : (child == null ? 0 : 1); }
+    public AccessibilityNodeInfo getChild(int index) {
+        if (childList != null) return childList.get(index);
+        assert index == 0;
+        return child;
+    }
     public boolean isEnabled() { return enabled; }
     public boolean isClickable() { return true; }
     public boolean isSelected() { return false; }
-    public boolean isVisibleToUser() { return true; }
+    public boolean isVisibleToUser() { return visible; }
 }

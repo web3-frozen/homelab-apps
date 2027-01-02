@@ -159,7 +159,9 @@ reply. The command returns no labels, app name, digest, image or frame.
   pass all checks. Take a new game screenshot and verify the game and result
   of the previous operation before choosing the next move.
 - `changing` indicates a failed stability check. `controls_embedded` means
-  that an Android WebView was encountered. It does not identify its contents.
+  that a non-focused Android WebView outside the redacted bottom-edge banner
+  strip was encountered (focused, editable, password, or sensitive WebViews
+  report `controls_policy`). It does not identify its contents.
   Leave the screen alone. After a transition in a known game, allow it to
   settle before a separate, bounded preflight. Never loop on a refusal.
 - `controls_limit` means control data exceeded a size or traversal limit.
@@ -273,8 +275,14 @@ The controller's [game guard](../../workloads/android/seeker_play.py) and
 visible full-screen game on the primary display and user, installed and
 initiated by Google Play, with an exclusive UID and Android's game category
 or game flag. Games with missing Play metadata, nonstandard windows,
-unsupported firmware, a sensitive form, a WebView, or an overlay may be
-unavailable. The helper requests a fresh task snapshot without updating
+unsupported firmware, a sensitive form, an unredacted WebView, or an overlay may be
+unavailable. A non-focused, non-editable child `android.webkit.WebView`
+strictly confined to the bottom 20% edge strip (with no focused, editable,
+password, sensitive, or escaping descendants) is painted solid black on the
+handset before scaling and PNG encoding, and its entire strip (plus a 24 px
+native margin) is excluded from all taps and swipes. All other WebViews
+(fullscreen, modal, top, centered, root, focused, or containing input/sensitive
+controls) remain blocked. The helper requests a fresh task snapshot without updating
 Recents. The game must occupy a single focused, visible, opaque activity
 throughout capture and input. Secure windows, wallpaper, protected buffers
 and snapshots containing a keyboard surface are rejected.

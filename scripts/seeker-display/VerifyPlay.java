@@ -164,13 +164,12 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         WindowInfosListener.screen.mLogicalSize.height = WindowInfosListener.foreground.frame.bottom = image.size.y;
     }
 
-    private void check(int action, String expected, int release, int coord, int ms) throws Exception {
+    private void checkPoint(int action, String expected, int release, int x1, int y1, int x2, int y2, int ms) throws Exception {
         ByteArrayOutputStream request = new ByteArrayOutputStream();
         DataOutputStream d = new DataOutputStream(request);
         d.writeByte(action);
-        int x = action == 2 || action == 3 ? coord : 0;
         for (int n : new int[]{10600, 41, rotation == 1 ? 2670 : 1200,
-                rotation == 1 ? 1200 : 2670, x, x, action == 3 ? 101 : x, x, ms}) d.writeInt(n);
+                rotation == 1 ? 1200 : 2670, x1, y1, x2, y2, ms}) d.writeInt(n);
         d.writeUTF(APP);
         d.writeUTF(NAME);
         d.writeByte(release);
@@ -205,11 +204,15 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             assert java.nio.ByteBuffer.wrap(data, 1, 8).getLong() == SystemClock.elapsed + 30000;
             controlSignature = Arrays.copyOfRange(data, 9, 41);
         } else {
-            assert result.toString().equals(expected) : "Unexpected handset reply for " + action;
+            assert result.toString().equals(expected) : "Unexpected handset reply for " + action + ": " + result;
         }
         assert WindowInfosListener.current == null;
         assert !UiAutomation.connected && !HandlerThread.running && UiAutomation.listener == null;
         for (MotionEvent event : events) assert event.recycled;
+    }
+    private void check(int action, String expected, int release, int coord, int ms) throws Exception {
+        int x = action == 2 || action == 3 ? coord : 0;
+        checkPoint(action, expected, release, x, x, action == 3 ? 101 : x, x, ms);
     }
     private final InputStream originalInput = System.in;
     private final PrintStream originalOutput = System.out;
@@ -685,7 +688,255 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         changed.noEffects();
     }
 
+    private static AccessibilityNodeInfo webView(int left, int top, int right, int bottom) {
+        AccessibilityNodeInfo node = new AccessibilityNodeInfo();
+        node.className = "android.webkit.WebView";
+        node.left = left;
+        node.top = top;
+        node.right = right;
+        node.bottom = bottom;
+        return node;
+    }
+
+    private static void testBottomBannerWebView() throws Exception {
+        for (boolean landscape : new boolean[]{false, true}) {
+            String prefix = landscape ? "1" : "0";
+            int w = landscape ? 2670 : 1200;
+            int h = landscape ? 1200 : 2670;
+            int bannerTop = landscape ? 1020 : 2470;
+            int maskTop = (bannerTop - 8) & ~1;
+            int limitY = maskTop - 24;
+
+            // Plain board without WebView never redacts pixels.
+            Bitmap.resetTracking();
+            VerifyPlay plain = new VerifyPlay(landscape);
+            plain.check(1, prefix + "PNG");
+            assert Bitmap.copyRedactedFrom == -1 && Bitmap.previewRedactedFrom == -1;
+
+            // Valid bottom-edge banner WebView redacts on-device and excludes touch.
+            for (int scaleMode = 0; scaleMode < 3; scaleMode++) {
+                Bitmap.resetTracking();
+                VerifyPlay banner = new VerifyPlay(landscape);
+                if (scaleMode == 1) {
+                    banner.image.buffer.width = w / 2;
+                    banner.image.buffer.height = h / 2;
+                } else if (scaleMode == 2) {
+                    banner.image.buffer.width = (w * 4) / 5;
+                    banner.image.buffer.height = (h * 4) / 5;
+                    Bitmap.previewImmutable = true;
+                }
+                AccessibilityNodeInfo ad = webView(0, bannerTop, w, h);
+                AccessibilityNodeInfo creative = new AccessibilityNodeInfo();
+                creative.text = "Download Wallet PayPal";
+                creative.left = 0;
+                creative.top = bannerTop;
+                creative.right = w;
+                creative.bottom = h + 40; // bottom-clipped DOM child
+                ad.child = creative;
+                UiAutomation.root.child = ad;
+                banner.check(5, prefix + "C");
+                banner.noEffects();
+                banner.check(1, prefix + "PNG");
+                int expectedCopyFrom = Math.max(0, (int) (((long) maskTop * banner.image.buffer.height) / h) - 2);
+                assert Bitmap.copyRedactedFrom == expectedCopyFrom
+                        && Bitmap.copyRedactedTo == banner.image.buffer.height - 1;
+                assert Bitmap.previewRedactedFrom == maskTop / 2
+                        && Bitmap.previewRedactedTo == h / 2 - 1;
+                banner.check(4, prefix + "K");
+                // Harmless inner DOM text change inside fixed-bounds banner stays valid.
+                creative.text = "Install Bank App";
+                banner.checkPoint(2, prefix + "K", 1, 200, limitY - 1, 200, limitY - 1, 0);
+                assert banner.events.size() == 2;
+                banner.events.clear();
+                // Any tap or swipe at or below touchLimitY() is blocked before DOWN.
+                banner.checkPoint(2, prefix, 1, 200, limitY, 200, limitY, 0);
+                banner.checkPoint(2, prefix, 1, 200, maskTop, 200, maskTop, 0);
+                banner.checkPoint(2, prefix, 1, 200, bannerTop + 10, 200, bannerTop + 10, 0);
+                banner.checkPoint(3, prefix, 1, 200, 100, 200, limitY, 120);
+                banner.checkPoint(3, prefix, 1, 200, limitY, 200, 100, 120);
+                assert banner.events.isEmpty();
+                // Swipe strictly above touchLimitY() succeeds.
+                banner.checkPoint(3, prefix + "K", 1, 200, 100, 200, limitY - 1, 120);
+                assert banner.events.size() > 2;
+            }
+
+            // Visible descendant extending higher inside the strip tightens maskTop.
+            Bitmap.resetTracking();
+            VerifyPlay tighter = new VerifyPlay(landscape);
+            AccessibilityNodeInfo ad = webView(0, bannerTop, w, h);
+            AccessibilityNodeInfo child = new AccessibilityNodeInfo();
+            child.left = 0;
+            child.top = bannerTop - 40;
+            child.right = w;
+            child.bottom = h;
+            ad.child = child;
+            UiAutomation.root.child = ad;
+            tighter.check(1, prefix + "PNG");
+            int tightMask = (bannerTop - 48) & ~1;
+            assert Bitmap.previewRedactedFrom == tightMask / 2;
+
+            // Off-screen invisible DOM descendant inside clipped bottom WebView is allowed.
+            Bitmap.resetTracking();
+            VerifyPlay clipped = new VerifyPlay(landscape);
+            AccessibilityNodeInfo clippedAd = webView(0, bannerTop, w, h);
+            AccessibilityNodeInfo hiddenDom = new AccessibilityNodeInfo();
+            hiddenDom.visible = false;
+            hiddenDom.left = 0;
+            hiddenDom.top = 0;
+            hiddenDom.right = w;
+            hiddenDom.bottom = 200;
+            clippedAd.child = hiddenDom;
+            UiAutomation.root.child = clippedAd;
+            clipped.check(5, prefix + "C");
+            clipped.check(1, prefix + "PNG");
+
+            // Non-opaque pixel inside banner strip is still rejected before redaction.
+            Bitmap.resetTracking();
+            VerifyPlay alphaHole = new VerifyPlay(landscape);
+            UiAutomation.root.child = webView(0, bannerTop, w, h);
+            alphaHole.image.buffer.transparentPixel = w * h - 1;
+            alphaHole.image.buffer.alpha = 254;
+            alphaHole.check(1, prefix + "!snapshot_alpha");
+            assert alphaHole.image.buffer.scaled == 0 && Bitmap.copyRedactedFrom == -1;
+        }
+
+        // Changing banner bounds, adding/removing banner, or changing game controls invalidates frame.
+        Bitmap.resetTracking();
+        VerifyPlay resize = new VerifyPlay(false);
+        AccessibilityNodeInfo ad = webView(0, 2470, 1200, 2670);
+        AccessibilityNodeInfo gameBtn = new AccessibilityNodeInfo();
+        gameBtn.text = "Play";
+        UiAutomation.root.childList = List.of(gameBtn, ad);
+        resize.check(1, "0PNG");
+        ad.top = 2450;
+        resize.checkPoint(2, "0", 1, 200, 400, 200, 400, 0);
+        ad.top = 2470;
+        gameBtn.text = "Exit";
+        resize.checkPoint(2, "0", 1, 200, 400, 200, 400, 0);
+        gameBtn.text = "Play";
+        UiAutomation.root.childList = List.of(gameBtn);
+        resize.checkPoint(2, "0", 1, 200, 400, 200, 400, 0);
+        assert resize.events.isEmpty();
+
+        // Sensitive sibling AFTER bottom banner WebView still fails closed.
+        VerifyPlay sensitiveSibling = new VerifyPlay(false);
+        AccessibilityNodeInfo checkout = new AccessibilityNodeInfo();
+        checkout.text = "Checkout";
+        UiAutomation.root.childList = List.of(webView(0, 2470, 1200, 2670), checkout);
+        sensitiveSibling.check(5, "0!controls_policy");
+        sensitiveSibling.check(1, "0!controls_policy");
+        sensitiveSibling.noEffects();
+
+        // Non-banner WebView geometries all fail closed with controls_embedded / controls_policy.
+        int[][] badRects = {
+            {0, 0, 1200, 2670},     // fullscreen interstitial
+            {0, 0, 1200, 200},      // top strip
+            {0, 2135, 1200, 2670},  // >20% height (minBannerTop is 2136)
+            {0, 2140, 1200, 2389},  // floating above bottom anchor (height - 280 = 2390)
+            {0, 2500, 1200, 2500},  // empty height
+            {-1, 2470, 1200, 2670}, // outside left edge
+            {0, 2470, 1201, 2670},  // outside right edge
+            {0, 2470, 1200, 2671},  // outside bottom edge
+        };
+        for (int[] rect : badRects) {
+            VerifyPlay bad = new VerifyPlay(false);
+            UiAutomation.root.child = webView(rect[0], rect[1], rect[2], rect[3]);
+            bad.check(5, "0!controls_embedded");
+            bad.check(1, "0!controls_policy");
+            bad.noEffects();
+        }
+        // Landscape >20% height fails closed (minBannerTop is 960).
+        VerifyPlay badLand = new VerifyPlay(true);
+        UiAutomation.root.child = webView(0, 959, 2670, 1200);
+        badLand.check(5, "1!controls_embedded");
+        badLand.check(1, "1!controls_policy");
+        badLand.noEffects();
+
+        // Root node itself cannot be a redacted WebView even with bottom bounds.
+        VerifyPlay rootWeb = new VerifyPlay(false);
+        UiAutomation.root = webView(0, 2470, 1200, 2670);
+        rootWeb.check(5, "0!controls_embedded");
+        rootWeb.check(1, "0!controls_policy");
+        rootWeb.noEffects();
+
+        // Visible descendant escaping above minBannerTop fails closed.
+        VerifyPlay escaping = new VerifyPlay(false);
+        AccessibilityNodeInfo parentAd = webView(0, 2470, 1200, 2670);
+        AccessibilityNodeInfo tallChild = new AccessibilityNodeInfo();
+        tallChild.left = 0;
+        tallChild.top = 2000;
+        tallChild.right = 1200;
+        tallChild.bottom = 2670;
+        parentAd.child = tallChild;
+        UiAutomation.root.child = parentAd;
+        escaping.check(5, "0!controls_embedded");
+        escaping.check(1, "0!controls_policy");
+        escaping.noEffects();
+
+        // Two sibling bottom banner WebViews and a nested WebView tighten maskTop to the highest edge.
+        Bitmap.resetTracking();
+        VerifyPlay dual = new VerifyPlay(false);
+        AccessibilityNodeInfo adA = webView(0, 2500, 1200, 2670);
+        AccessibilityNodeInfo adB = webView(0, 2460, 1200, 2670);
+        AccessibilityNodeInfo nested = webView(0, 2440, 1200, 2670);
+        adA.child = nested;
+        UiAutomation.root.childList = List.of(adA, adB);
+        dual.check(5, "0C");
+        dual.check(1, "0PNG");
+        assert Bitmap.previewRedactedFrom == ((2440 - 8) & ~1) / 2;
+
+        // Hidden bottom-edge WebView still gets redacted (fail-closed masking).
+        Bitmap.resetTracking();
+        VerifyPlay hiddenBottom = new VerifyPlay(false);
+        AccessibilityNodeInfo hidAd = webView(0, 2470, 1200, 2670);
+        hidAd.visible = false;
+        UiAutomation.root.child = hidAd;
+        hiddenBottom.check(1, "0PNG");
+        assert Bitmap.previewRedactedFrom == ((2470 - 8) & ~1) / 2;
+
+        // A banner appearing mid-capture invalidates the screenshot.
+        Bitmap.resetTracking();
+        VerifyPlay midAppear = new VerifyPlay(false);
+        midAppear.onScreen = () -> UiAutomation.root.child = webView(0, 2470, 1200, 2670);
+        midAppear.check(1, "0!controls_changed");
+        assert midAppear.image.buffer.closed;
+
+        // Focused, editable, password, sensitive, EditText, text-action or wrong-pkg WebView nodes fail closed.
+        for (int cause = 0; cause < 13; cause++) {
+            VerifyPlay badNode = new VerifyPlay(false);
+            AccessibilityNodeInfo wv = webView(0, 2470, 1200, 2670);
+            AccessibilityNodeInfo inner = new AccessibilityNodeInfo();
+            inner.left = 0;
+            inner.top = 2470;
+            inner.right = 1200;
+            inner.bottom = 2670;
+            wv.child = inner;
+            UiAutomation.root.child = wv;
+            String expected = "0!controls_policy";
+            switch (cause) {
+                case 0 -> wv.focused = true;
+                case 1 -> wv.accessibilityFocused = true;
+                case 2 -> inner.password = true;
+                case 3 -> inner.editable = true;
+                case 4 -> inner.sensitive = true;
+                case 5 -> inner.focused = true;
+                case 6 -> inner.accessibilityFocused = true;
+                case 7 -> inner.className = "android.widget.EditText";
+                case 8 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x200000, null));
+                case 9 -> wv.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x8000, null));
+                case 10 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x10000, null));
+                case 11 -> inner.className = "android.widget.AutoCompleteTextView";
+                case 12 -> { inner.pkg = "other.app"; expected = "0!controls_owner"; }
+            }
+            badNode.check(5, expected);
+            badNode.check(1, expected);
+            badNode.noEffects();
+        }
+        Bitmap.resetTracking();
+    }
+
     public static void main(String[] args) throws Exception {
+        testBottomBannerWebView();
         testPreflight();
         testInitialWindows();
         testObserverIdle();

@@ -45,6 +45,7 @@ import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -63,6 +64,8 @@ public final class SeekerPlay extends WindowInfosListener
             + "edittext|autocomplete|chat|@[\\w-]+\\.\\w+|密碼|密钥|密鑰|驗證|验证|登[入錄录]|"
             + "付款|結帳|结账|購買|购买|錢包|钱包|帳戶|账户|賬戶|授权|授權|助記詞|助记词",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern EDIT_CLASS = Pattern.compile(
+            "edittext|autocomplete", Pattern.CASE_INSENSITIVE);
     private static final int EXCLUDED = ApplicationInfo.FLAG_SYSTEM
             | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP | ApplicationInfo.FLAG_DEBUGGABLE
             | ApplicationInfo.FLAG_TEST_ONLY | ApplicationInfo.FLAG_SUSPENDED;
@@ -89,6 +92,8 @@ public final class SeekerPlay extends WindowInfosListener
     private int gameWindow = NO_APP;
     private int initialAddition = NO_APP;
     private int nodeCount;
+    private int bannerTop;
+    private int redactedTop;
     // Only the calling thread sets these fixed checkpoints. Never include a
     // window, node, exception message or any other device-supplied string.
     private String captureCheck;
@@ -401,6 +406,72 @@ public final class SeekerPlay extends WindowInfosListener
         return refuse(action == PREFLIGHT ? "controls_limit" : "controls_policy");
     }
 
+    private int minBannerTop() {
+        return height - height / 5;
+    }
+
+    private boolean bottomBannerBounds(Rect bounds) {
+        return !bounds.isEmpty()
+                && bounds.left >= 0 && bounds.right <= width
+                && bounds.top >= minBannerTop() && bounds.bottom <= height
+                && bounds.bottom >= height - Math.min(280, height / 5);
+    }
+
+    private int maskTop(int top) {
+        if (top >= height) return height;
+        return Math.max(0, (top - 8) & ~1);
+    }
+
+    private int touchLimitY() {
+        return redactedTop < height ? Math.min(height - 24, redactedTop - 24) : height - 24;
+    }
+
+    private boolean safeBannerActions(AccessibilityNodeInfo node) {
+        List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+        if (actions == null) return false;
+        if (actions.size() > 128) return overLimit();
+        for (AccessibilityNodeInfo.AccessibilityAction item : actions) {
+            if (item == null) return false;
+            int id = item.getId();
+            if (id == 0x200000 /* ACTION_SET_TEXT */ || id == 0x8000 /* ACTION_PASTE */
+                    || id == 0x10000 /* ACTION_CUT */) return false;
+        }
+        return true;
+    }
+
+    // Validate every node inside a non-focused bottom-edge WebView strip.
+    // Its pixels are painted solid black on-device and its coordinates are
+    // excluded from all gestures; any sensitive, editable, focused or
+    // above-strip node still fails closed.
+    private boolean redactedWebView(AccessibilityNodeInfo node, int depth) {
+        if (node == null) return refuse("controls_child");
+        if (node.getWindowId() != gameWindow || node.getPackageName() == null
+                || !app.contentEquals(node.getPackageName())) return refuse("controls_owner");
+        captureCheck = "controls_policy";
+        if (node.isPassword() || node.isEditable() || node.isTextEntryKey()
+                || node.isAccessibilityDataSensitive()
+                || node.isFocused() || node.isAccessibilityFocused()) return false;
+        if (++nodeCount > 1024 || depth > 64) return overLimit();
+        if (!unchanged()) return false;
+        CharSequence className = node.getClassName();
+        if (className != null && EDIT_CLASS.matcher(className).find()) return false;
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        if (node.isVisibleToUser() && !bounds.isEmpty()) {
+            if (bounds.top < minBannerTop()) {
+                return refuse(action == PREFLIGHT ? "controls_embedded" : "controls_policy");
+            }
+            if (bounds.top < bannerTop) bannerTop = bounds.top;
+        }
+        int children = node.getChildCount();
+        if (children < 0 || children > 1024) return overLimit();
+        if (!safeBannerActions(node)) return false;
+        for (int i = 0; i < children; i++) {
+            if (!redactedWebView(node.getChild(i), depth + 1)) return false;
+        }
+        return true;
+    }
+
     private boolean field(MessageDigest digest, CharSequence text) {
         if (text == null) {
             digest.update((byte) 0xff);
@@ -431,8 +502,21 @@ public final class SeekerPlay extends WindowInfosListener
         // Only a structural class can produce this coarse denial. A label
         // mentioning a browser remains indistinguishable from private text.
         CharSequence className = node.getClassName();
-        if (action == PREFLIGHT && className != null
-                && "android.webkit.WebView".contentEquals(className)) return refuse("controls_embedded");
+        if (className != null && "android.webkit.WebView".contentEquals(className)) {
+            if (node.isFocused() || node.isAccessibilityFocused()) return false;
+            if (depth == 0 || !bottomBannerBounds(bounds)) {
+                return refuse(action == PREFLIGHT ? "controls_embedded" : "controls_policy");
+            }
+            if (bounds.top < bannerTop) bannerTop = bounds.top;
+            if (!safeBannerActions(node)) return false;
+            // Domain-separated marker: 0xfe cannot start any normal field() value.
+            digest.update((byte) 0xfe);
+            if (!field(digest, bounds.flattenToString())) return false;
+            for (int i = 0; i < children; i++) {
+                if (!redactedWebView(node.getChild(i), depth + 1)) return false;
+            }
+            return true;
+        }
         String viewId = node.getViewIdResourceName();
         if (viewId != null && viewId.startsWith(app + ":id/")) {
             viewId = viewId.substring(app.length() + 4);
@@ -476,6 +560,8 @@ public final class SeekerPlay extends WindowInfosListener
             digest.update(geometry);
         }
         nodeCount = 0;
+        bannerTop = height;
+        redactedTop = height;
         // Binder calls can be slow. Revalidate after the window query,
         // before consuming any root nodes, and again before capture.
         captureCheck = "window_changed";
@@ -486,6 +572,12 @@ public final class SeekerPlay extends WindowInfosListener
         if (!observedFocus()) return null;
         captureCheck = "controls_root";
         if (!controls(root, digest, 0) || !unchanged()) return null;
+        redactedTop = maskTop(bannerTop);
+        digest.update((byte) 0xfd);
+        digest.update((byte) (redactedTop >>> 24));
+        digest.update((byte) (redactedTop >>> 16));
+        digest.update((byte) (redactedTop >>> 8));
+        digest.update((byte) redactedTop);
         captureCheck = "controls_changed";
         return digest.digest();
     }
@@ -507,7 +599,18 @@ public final class SeekerPlay extends WindowInfosListener
         return true;
     }
 
+    private static void redact(Bitmap bitmap, int w, int h, int fromRow) {
+        if (fromRow >= h) return;
+        int start = Math.max(0, fromRow);
+        int[] black = new int[w];
+        Arrays.fill(black, 0xff000000);
+        for (int row = start; row < h; row++) {
+            bitmap.setPixels(black, 0, w, 0, row, w, 1);
+        }
+    }
+
     private void screen(byte[] controls) throws Exception {
+        int initialMask = redactedTop;
         // Fresh, task-only capture. Do not update the recents cache or touch disk.
         captureCheck = "window_changed";
         if (!observedFocus()) return;
@@ -546,14 +649,27 @@ public final class SeekerPlay extends WindowInfosListener
             captureCheck = "snapshot_format";
             if (!hardware.hasAlpha()) return;
             captureCheck = "snapshot_bitmap";
-            Bitmap copy = hardware.copy(Bitmap.Config.ARGB_8888, false);
+            Bitmap copy = hardware.copy(Bitmap.Config.ARGB_8888, true);
             if (copy == null) return;
             captureCheck = "snapshot_format";
             if (!opaque(copy, w, h)) return;
             captureCheck = "window_changed";
             if (!unchanged() || !focused()) return;
             captureCheck = "snapshot_encode";
+            if (initialMask < height) {
+                if (!copy.isMutable()) return;
+                int copyTop = (int) (((long) initialMask * h) / height);
+                redact(copy, w, h, Math.max(0, copyTop - 2));
+            }
             Bitmap preview = Bitmap.createScaledBitmap(copy, width / 2, height / 2, true);
+            if (preview == null) return;
+            if (initialMask < height) {
+                if (!preview.isMutable()) {
+                    preview = preview.copy(Bitmap.Config.ARGB_8888, true);
+                    if (preview == null) return;
+                }
+                redact(preview, width / 2, height / 2, initialMask / 2);
+            }
             if (!preview.compress(Bitmap.CompressFormat.PNG, 100, png) || png.size() > 3500000) return;
         }
         if (!MessageDigest.isEqual(controls, currentControls())) return;
@@ -571,7 +687,7 @@ public final class SeekerPlay extends WindowInfosListener
                 pressure, 1f, 0, 1f, 1f, 0, 0, 0x1002 /* touchscreen */, 0 /* display */);
         try {
             if (kind != MotionEvent.ACTION_CANCEL && (!clearWindow() || !focused()
-                    || !observedFocus()
+                    || !observedFocus() || py >= touchLimitY()
                     || windowsChanged || SystemClock.uptimeMillis() - down > duration + 500)) return false;
             if (kind == MotionEvent.ACTION_DOWN) {
                 // Use the same handset boot clock as the original capture,
@@ -590,7 +706,8 @@ public final class SeekerPlay extends WindowInfosListener
     private boolean gesture(byte[] expected) throws Exception {
         IInputManager input = IInputManager.Stub.asInterface(ServiceManager.getService("input"));
         windows.syncInputTransactions(false);
-        if (!MessageDigest.isEqual(expected, currentControls()) || windowsChanged) return false;
+        if (!MessageDigest.isEqual(expected, currentControls()) || windowsChanged
+                || y >= touchLimitY() || endY >= touchLimitY()) return false;
         long down = SystemClock.uptimeMillis();
         boolean completed = false;
         try {
@@ -608,6 +725,7 @@ public final class SeekerPlay extends WindowInfosListener
             // Wait for pending input-window transactions before committing UP.
             windows.syncInputTransactions(false);
             if (!MessageDigest.isEqual(expected, currentControls()) || windowsChanged
+                    || y >= touchLimitY() || endY >= touchLimitY()
                     || SystemClock.uptimeMillis() - down > duration + 500) {
                 return false;
             }
