@@ -306,7 +306,7 @@ def denied_layer(above: bool, body: bytes) -> str:
     """Classify an already refused surface. Never use this to admit a window."""
     if not above:
         return "layer_below"
-    params = body.partition(b"paramsForRotation:")[0]
+    params = re.split(rb"(?m)^[ \t]*paramsForRotation:[ \t]*\r?$", body, maxsplit=1)[0]
     if (
         params.count(b"mAttrs=") != 1
         or len(re.findall(rb"(?m)^[ \t]*fl=", params)) != 1

@@ -718,6 +718,7 @@ def test_extra_layer_is_never_permission_to_observe_or_act(device, kind, reason)
         (b"fl=FULLSCREEN", b"fl=FULLSCREEN\n      fl=NOT_TOUCHABLE", "layer_above"),
         (b"fl=FULLSCREEN", b"fl=IS_NOT_TOUCHABLE", "layer_above_app"),
         (b"fl=FULLSCREEN", b"fl=NOT_TOUCHABLE.fake", "layer_above"),
+        (b"fl=FULLSCREEN", b"fl=NOT_TOUCHABLEparamsForRotation:", "layer_above"),
         (b"fl=FULLSCREEN", b"fl=NOT_TOUCHABLE|SECURE", "layer_above"),
         (b"fl=FULLSCREEN", b"fl=  ", "layer_above"),
         (b"fl=FULLSCREEN", b"fl=0x80 NOT_TOUCHABLE", "layer_above_app_no_touch"),
