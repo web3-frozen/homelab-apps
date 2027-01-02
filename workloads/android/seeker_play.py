@@ -320,14 +320,23 @@ def denied_layer(above: bool, body: bytes) -> str:
     if not layout:
         return "layer_above"
     flags = layout[2].split()
-    if (
-        not flags
-        or b"SECURE" in flags
-        or any(
-            not re.fullmatch(rb"[A-Z][A-Z0-9_]*|0x[0-9a-fA-F]+", flag) for flag in flags
-        )
-    ):
+    if not flags:
         return "layer_above"
+    # WindowManager.LayoutParams can include a residual 32-bit mask.
+    # https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE
+    no_touch = False
+    for flag in flags:
+        if flag in (b"SECURE", b"FLAG_SECURE"):
+            return "layer_above"
+        if re.fullmatch(rb"0[xX][0-9a-fA-F]{1,8}", flag):
+            mask = int(flag, 16)
+            if mask & 0x2000:  # FLAG_SECURE
+                return "layer_above"
+            no_touch |= bool(mask & 0x10)  # FLAG_NOT_TOUCHABLE
+        elif re.fullmatch(rb"[A-Z][A-Z0-9_]*", flag):
+            no_touch |= flag in (b"NOT_TOUCHABLE", b"FLAG_NOT_TOUCHABLE")
+        else:
+            return "layer_above"
     # A nested soft input mode (sim={...}) does not close mAttrs.
     header = re.sub(rb"\{[^{}]*\}", b" ", layout[1])
     if b"}" in header or b"{" in header:
@@ -336,7 +345,6 @@ def denied_layer(above: bool, body: bytes) -> str:
     if len(kinds) != 1:
         return "layer_above"
     kind = kinds[0]
-    no_touch = b"NOT_TOUCHABLE" in flags
     if kind in (b"BASE_APPLICATION", b"APPLICATION", b"APPLICATION_STARTING"):
         return "layer_above_app_no_touch" if no_touch else "layer_above_app"
     if kind in (
