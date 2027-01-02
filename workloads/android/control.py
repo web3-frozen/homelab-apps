@@ -1045,7 +1045,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "5d1c374026b48d08e9c236c7af4115cd40d2cef203401d9f8c99235f336d9f05"
+GAME_DIGEST = "79a07563e414fdf95a9fa414e0ba916f1deb148524d9a877d21e47be16d575e6"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
@@ -1066,8 +1066,8 @@ GAME_COMMAND = HELPER_COMMAND.replace("@digest@", GAME_DIGEST).replace(
 )
 
 
-def _game_metadata(*, installed_games: bool = False) -> bytes:
-    """Only two fixed modes of the verified on-device helper. No package input."""
+def _game_metadata(*, surface: Surface | None = None) -> bytes:
+    """Fixed modes of the verified on-device helper. No package input."""
     error = "Game check unavailable."
     # During startup TrustManager assumes a missing lock-state record is locked.
     if (
@@ -1082,8 +1082,14 @@ def _game_metadata(*, installed_games: bool = False) -> bytes:
         if hashlib.sha256(payload).hexdigest() != GAME_DIGEST:
             raise Refused(error)
         command = GAME_COMMAND.replace("@size@", str(len(payload)))
-        if installed_games:
-            command = command.rstrip() + " --installed"
+        if surface is not None:
+            # Only the verified lower WindowManager record can select the
+            # two-activity layout. Never accept a mode from a client.
+            records = surface[1].split(b"\0")
+            home = len(records) == 12 and records[-2] == HOME_COMPONENT.encode()
+            command = command.rstrip() + (
+                " --installed-home" if home else " --installed"
+            )
         result = subprocess.run(
             [*adb_prefix(), "shell", "-T", command],
             input=payload,
@@ -1204,7 +1210,7 @@ def play_games(
         surface = _play_surface()
         if start and (choice is None or surface != choice.surface):
             raise Refused(GAME_UNAVAILABLE)
-        games = _parse_games(_game_metadata(installed_games=True))
+        games = _parse_games(_game_metadata(surface=surface))
         if _play_surface() != surface:
             raise Refused(GAME_UNAVAILABLE)
         epoch = STATE.stat().st_mtime_ns
@@ -1372,35 +1378,6 @@ def check_deadline(until: float | None) -> None:
         raise Refused("Operator authorization expired.")
 
 
-def yuu_main_intent() -> list[str]:
-    # A launcher activity need not have CATEGORY_DEFAULT. Resolve the
-    # exact package's launcher as Android does, then launch it explicitly.
-    launcher = [
-        "-a",
-        "android.intent.action.MAIN",
-        "-c",
-        "android.intent.category.LAUNCHER",
-    ]
-    result = adb(
-        "shell",
-        "cmd",
-        "package",
-        "resolve-activity",
-        "--brief",
-        *launcher,
-        "-p",
-        YUU,
-    )
-    component = result.strip().split(b"\n")[-1]
-    if (
-        len(component) > 512
-        or not component.startswith(YUU.encode() + b"/")
-        or not re.fullmatch(rb"\.?[A-Za-z_][A-Za-z0-9_.]*", component.split(b"/", 1)[1])
-    ):
-        raise Refused("Cannot find the installed yuu HK & Macau launcher.")
-    return [*launcher, "-n", component.decode("ascii")]
-
-
 def launch(action: str, *, until: float | None = None) -> dict[str, str]:
     if action == "store":
         intent = [
@@ -1412,7 +1389,34 @@ def launch(action: str, *, until: float | None = None) -> dict[str, str]:
             STORE,
         ]
     else:
-        intent = yuu_main_intent()
+        # A launcher activity need not have CATEGORY_DEFAULT. Resolve the
+        # exact package's launcher as Android does, then launch it explicitly.
+        launcher = [
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+        ]
+        result = adb(
+            "shell",
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            *launcher,
+            "-p",
+            YUU,
+        )
+        component = result.strip().split(b"\n")[-1]
+        if (
+            len(component) > 512
+            or not component.startswith(YUU.encode() + b"/")
+            or not re.fullmatch(
+                rb"\.?[A-Za-z_][A-Za-z0-9_.]*", component.split(b"/", 1)[1]
+            )
+        ):
+            raise Refused("Cannot find the installed yuu HK & Macau launcher.")
+        intent = [*launcher, "-n", component.decode("ascii")]
     if PHYSICAL:
         require_phone_launch()
         check_deadline(until)

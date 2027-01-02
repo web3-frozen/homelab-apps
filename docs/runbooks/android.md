@@ -406,8 +406,9 @@ attempts. Do not interrupt unsaved play, sign-in or a sensitive view.
 1. If leaving a game, use a fresh checked frame as described above. Run
    `cli-anything-android --json game --expect "$pkg" return-yuu --frame "$frame"`
    once. The handset checks the same single-use frame proof, controls and
-   geometry without injecting input. The controller checks the source
-   window and launches only the installed Play copy of yuu. Use
+   geometry without injecting input. It keeps both observers active while
+   launching only the installed Play copy of yuu. The controller never
+   sends a second launch when the acknowledgement arrives. Use
    `cli-anything-android --json health` to confirm the actual foreground.
 2. From the verified yuu home or Playtime, use
    `cli-anything-android --json yuu games --active`. On the public Playtime
@@ -431,8 +432,11 @@ Discovery requires an unlocked interactive display, user 0, Android 16,
 a verified public Playtime activity, and eligible game metadata. The
 on-device helper filters launcher rows and checks exclusive UID ownership,
 the game flag or category, and Google Play as both installer and initiator.
-System, suspended, test and debuggable apps are excluded. The query fails
-closed on inconsistent launchers or more than 32 results. Launcher names,
+System, suspended, test and debuggable apps are excluded. A game with
+multiple distinct launchers is omitted. More than 32 results fail the query.
+When Playtime covers yuu Home, both native window records must match the
+same yuu task and the handset must verify that exact two-activity stack.
+The entire stack must be opaque. Launcher names,
 UIDs and installation times stay between the handset and the authenticated
 controller. The metadata check cannot make an Android package replacement
 and a subsequent launch atomic. Always pin the expected game before input.

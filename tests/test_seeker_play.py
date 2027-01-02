@@ -1199,36 +1199,24 @@ def test_cli_to_control_and_back(device, tmp_path, monkeypatch, capsys):
 
 
 def return_target(c, u):
-    launcher = (
-        "-a",
-        "android.intent.action.MAIN",
-        "-c",
-        "android.intent.category.LAUNCHER",
-    )
     u.replies["pm", "list", "packages", "-i", "--user", "0", c.YUU] = (
         b"package:com.yuurewards.app installer=com.android.vending\n"
     )
-    component = c.YUU + "/.Main"
-    u.replies[
-        "cmd", "package", "resolve-activity", "--brief", *launcher, "-p", c.YUU
-    ] = (component + "\n").encode()
-    start = ("am", "start", "-W", "--user", "0", *launcher, "-n", component)
-    u.replies[start] = b"Status: ok\n"
-    return start
 
 
 def test_return_to_fixed_yuu_once_with_no_game_input(device):
     c, _, u = device
-    start = return_target(c, u)
+    return_target(c, u)
     ref = capture(c)["frame"]
     assert c.dispatch(["game-status"])["package"] == GAME
+    # The handset has already dispatched the switch when its reply arrives.
+    u.after = lambda: u.replies.update({FOCUS: b""})
     assert c.dispatch(["game-return-yuu", ref, GAME]) == {"ok": True}
-    assert [v for v in u.calls if v[0] == "am"] == [start]
     assert u.released == [1, 0, 7]
     assert u.packets[-1][5:] == (0, 0, 0, 0, 0)
     with pytest.raises(c.Refused):
         c.dispatch(["game-return-yuu", ref, GAME])
-    assert u.calls.count(start) == 1
+    assert not [v for v in u.calls if v[0] in ("am", "cmd")]
 
 
 @pytest.mark.parametrize(
@@ -1238,11 +1226,10 @@ def test_return_to_fixed_yuu_once_with_no_game_input(device):
         "bad-ref",
         "extra",
         "installer",
-        "launcher",
         "epoch",
         "denied",
         "stale",
-        "changed-after",
+        "changed-before",
         "wrong-marker",
         "lost-reply",
         "timeout",
@@ -1251,7 +1238,7 @@ def test_return_to_fixed_yuu_once_with_no_game_input(device):
 )
 def test_return_to_yuu_consumes_even_on_failure(device, reason):
     c, g, u = device
-    start = return_target(c, u)
+    return_target(c, u)
     ref = capture(c)["frame"]
     request = ["game-return-yuu", ref, GAME]
     if reason == "wrong-package":
@@ -1264,21 +1251,18 @@ def test_return_to_yuu_consumes_even_on_failure(device, reason):
         u.replies["pm", "list", "packages", "-i", "--user", "0", c.YUU] = (
             b"package:com.yuurewards.app installer=com.android.shell\n"
         )
-    if reason == "launcher":
-        resolver = next(k for k in u.replies if k[0] == "cmd" and k[-1] == c.YUU)
-        u.replies[resolver] = b"other.app/.Main\n"
     if reason == "epoch":
         g._frame = g._frame._replace(epoch=0)
     if reason == "denied":
         u.denied = 7
     if reason == "stale":
         u.last_check = lambda: setattr(u, "controls", b"!" * 32)
-    if reason == "changed-after":
-        u.after = lambda: u.replies.update({FOCUS: b""})
+    if reason == "changed-before":
+        u.before = lambda: u.replies.update({FOCUS: b""})
     if reason == "wrong-marker":
         u.return_reply = b"K"
     if reason == "lost-reply":
-        u.replies[start] = b""
+        u.return_reply = b""
     if reason == "timeout":
         g._frame = g._frame._replace(until=0)
     if reason == "private":
@@ -1288,5 +1272,6 @@ def test_return_to_yuu_consumes_even_on_failure(device, reason):
     assert g._frame is None
     with pytest.raises(c.Refused):
         c.dispatch(["game-return-yuu", ref, GAME])
-    assert u.calls.count(start) == int(reason == "lost-reply")
+    assert not [v for v in u.calls if v[0] in ("am", "cmd")]
+    assert u.released.count(7) <= 1
     assert set(u.released) <= {1, 7}

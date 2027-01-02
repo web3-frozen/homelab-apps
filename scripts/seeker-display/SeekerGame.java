@@ -1,6 +1,6 @@
 // Android 16. A single recent Play-installed game, only while yuu Play is unlocked.
 // The launcher query and all package comparisons stay on the phone.
-// The fixed --installed mode lists eligible launcher games only under the same guard.
+// The fixed installed modes list eligible launcher games only under the same guard.
 package homelab.android;
 
 import android.app.ActivityManager;
@@ -28,6 +28,7 @@ import java.util.TreeMap;
 public final class SeekerGame {
     private static final String STORE = "com.android.vending";
     private static final String INSTALLED = "--installed";
+    private static final String INSTALLED_HOME = "--installed-home";
     private static final int MAX_GAMES = 32;
     private static final int MAX_LAUNCHERS = 1024;
     private static final int EXCLUDED = ApplicationInfo.FLAG_SYSTEM
@@ -89,7 +90,8 @@ public final class SeekerGame {
         return match == null ? "none" : "candidate " + match;
     }
 
-    private static int installedTask(ITrustManager trust, IWindowManager windows) throws Exception {
+    private static long installedTask(ITrustManager trust, IWindowManager windows, boolean overHome)
+            throws Exception {
         IPowerManager power = IPowerManager.Stub.asInterface(ServiceManager.getService("power"));
         if (ActivityManager.getCurrentUser() != 0 || windows.isKeyguardLocked()
                 || trust.isDeviceLocked(0, 0) || !power.isDisplayInteractive(0)) return -1;
@@ -98,15 +100,22 @@ public final class SeekerGame {
                 || !top.isVisibleRequested || top.taskId <= 0 || top.baseActivity == null
                 || !"com.yuurewards.app".equals(top.baseActivity.getPackageName())
                 || top.userId != 0 || top.displayId != 0 || top.getWindowingMode() != 1
-                || top.isTopActivityTransparent || top.isActivityStackTransparent
+                || top.isActivityStackTransparent
                 || top.topActivity == null
                 || !"com.yuurewards.app".equals(top.topActivity.getPackageName())
                 || !"io.adjoe.sdk.internal.AdjoeActivity".equals(top.topActivity.getClassName())) {
             return -1;
         }
+        // The controller verifies both WindowManager records for this specific
+        // public two-activity layout before and after the metadata lookup.
+        // Never allow a translucent stack over a different task.
+        if (overHome) {
+            if (top.numActivities != 2
+                    || !"com.dfg.anfield.activity.MainActivity".equals(top.baseActivity.getClassName())) return -1;
+        } else if (top.isTopActivityTransparent) return -1;
         if (ActivityManager.getCurrentUser() != 0 || windows.isKeyguardLocked()
                 || trust.isDeviceLocked(0, 0) || !power.isDisplayInteractive(0)) return -1;
-        return top.taskId;
+        return ((long) top.taskId << 1) | (top.isTopActivityTransparent ? 1 : 0);
     }
 
     private static boolean validPackageName(String name) {
@@ -184,11 +193,14 @@ public final class SeekerGame {
             String prior = games.get(name);
             if (prior == null) {
                 games.put(name, line);
-                if (games.size() > MAX_GAMES) return null;
             } else if (!prior.equals(line)) {
-                return null;
+                // Multiple distinct launchers disqualify just this package.
+                // Later duplicates must never put it back in the result.
+                games.remove(name);
+                rejected.add(name);
             }
         }
+        if (games.size() > MAX_GAMES) return null;
         StringBuilder output = new StringBuilder();
         output.append("games ").append(games.size()).append('\n');
         for (String line : games.values()) output.append(line);
@@ -196,7 +208,8 @@ public final class SeekerGame {
     }
 
     public static void main(String[] args) throws Exception {
-        boolean installed = args.length == 1 && INSTALLED.equals(args[0]);
+        boolean overHome = args.length == 1 && INSTALLED_HOME.equals(args[0]);
+        boolean installed = overHome || (args.length == 1 && INSTALLED.equals(args[0]));
         if (args.length != 0 && !installed) return;
         // Android skips normal trust initialization when booting in safe mode.
         IWindowManager windows = IWindowManager.Stub.asInterface(ServiceManager.getService("window"));
@@ -214,7 +227,7 @@ public final class SeekerGame {
             return;
         }
         if (installed) {
-            int task = installedTask(trust, windows);
+            long task = installedTask(trust, windows, overHome);
             if (task < 0) {
                 System.out.println("unavailable");
                 return;
@@ -222,7 +235,7 @@ public final class SeekerGame {
             long start = SystemClock.elapsedRealtime();
             IPackageManager pm = IPackageManager.Stub.asInterface(ServiceManager.getService("package"));
             String result = installedGames(pm, System.currentTimeMillis());
-            if (result == null || installedTask(trust, windows) != task) return;
+            if (result == null || installedTask(trust, windows, overHome) != task) return;
             long elapsed = SystemClock.elapsedRealtime() - start;
             if (elapsed < 0 || elapsed >= 8000) return;
             System.out.print(result);

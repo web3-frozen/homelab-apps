@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "f69e7fcc8bb859cbcf4acec092cadd5f09ba6d50987649a540c26eaaa73fce39"
+DIGEST = "66ee6958c6ed6715a6824eac3b437bdc02213569ead100b30c8d2009847e012d"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -633,7 +633,6 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     )
     if returning:
         require(device.yuu_installer() == "play")
-        intent = device.yuu_main_intent()
     target = window()
     if frame:
         require(frame.window == target)
@@ -641,17 +640,10 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         require(args[0] == target.app)
     rotation, data = run(target, action, coords, frame, hold)
     if returning:
-        # A distinct response verifies the handset frame without sending a
-        # key or touching the game. Resolve the fixed intent before this check.
+        # R acknowledges a switch already dispatched by the handset with
+        # both observers active. Never issue a second launch from the host.
         if frame is None or data != b"R" or rotation != frame.rotation:
             raise Blocked("unavailable")
-        require(
-            window() == target
-            and frame.epoch == device.STATE.stat().st_mtime_ns
-            and time.monotonic() < frame.until
-        )
-        result_raw = device.adb("shell", "am", "start", "-W", "--user", "0", *intent)
-        require(b"Status: ok" in result_raw.splitlines(), "unavailable")
         return {"ok": True}
     if action == "game-preflight":
         # A distinct one-byte reply, never a frame proof or an input ACK.

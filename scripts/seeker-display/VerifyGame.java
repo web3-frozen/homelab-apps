@@ -346,6 +346,25 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         taskReject(() -> ActivityTaskManager.service = () -> null);
 
         resetInstalled();
+        check("unavailable\n", "--installed-home");
+        task.numActivities = 2;
+        task.isTopActivityTransparent = true;
+        check("unavailable\n", "--installed-home");
+        task.baseActivity = new ComponentName("com.yuurewards.app", "com.dfg.anfield.activity.MainActivity");
+        task.numActivities = 3;
+        check("unavailable\n", "--installed-home");
+        task.numActivities = 2;
+        task.isActivityStackTransparent = true;
+        check("unavailable\n", "--installed-home");
+        task.isActivityStackTransparent = false;
+        check("unavailable\n", "--installed");
+        assert queried == 0;
+        addInstalled("com.any.good", "com.any.good.Main", 10702, OLD);
+        check("games 1\ncom.any.good 10702 " + OLD + " com.any.good.Main\n", "--installed-home");
+        change = () -> task.isTopActivityTransparent = false;
+        check("", "--installed-home");
+
+        resetInstalled();
         addInstalled("com.zeta.game", "com.zeta.game.Entry", 10501, OLD + 2);
         ResolveInfo legacyRow = addInstalled("com.legacy.game", "com.legacy.game.Legacy", 10503, OLD + 3);
         PackageInfo legacyPkg = packages.get("com.legacy.game");
@@ -510,7 +529,8 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         addInstalled("com.aaa.good", "com.aaa.good.Main", 10701, OLD);
         addInstalled("com.dup.game", "com.dup.game.Main", 10702, OLD);
         addRow("com.dup.game", "com.dup.game.Other", 10702);
-        check("", "--installed");
+        addRow("com.dup.game", "com.dup.game.Main", 10702);
+        check("games 1\ncom.aaa.good 10701 " + OLD + " com.aaa.good.Main\n", "--installed");
 
         switchReject(() -> task.taskId++);
         switchReject(() -> task.topActivity = new ComponentName("com.yuurewards.app", ".Login"));

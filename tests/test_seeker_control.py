@@ -1590,6 +1590,24 @@ def test_empty_game_list_does_not_issue_launch_authority(device, monkeypatch):
     assert phone._choice is None and not starts(phone)
 
 
+def test_game_list_binds_playtime_over_verified_yuu_home(device, monkeypatch):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    replies["dumpsys", "window", "windows"] = play_layer(
+        0, PLAY_ACTIVITY, b"beef"
+    ) + play_layer(1, YUU_MAIN, b"face")
+    games = phone.dispatch(["play-games"])
+    assert run.call_args.args[0][-1].endswith(
+        " homelab.android.SeekerGame --installed-home"
+    )
+    assert games["packages"] == ["example.one", "org.other.game"]
+    replies["dumpsys", "window", "windows"] = play_layer(
+        0, PLAY_ACTIVITY, b"beef"
+    ) + play_layer(1, YUU_MAIN, b"face", task=10)
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-start", "example.one", games["selection"]])
+    assert run.call_count == 1 and not starts(phone) and not inputs(phone)
+
+
 @pytest.mark.parametrize(
     "reply",
     [
