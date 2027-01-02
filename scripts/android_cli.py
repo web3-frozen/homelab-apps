@@ -26,6 +26,7 @@ from android_ui import (
     Phone,
     diagnostics,
     validate_frame,
+    validate_game_package,
 )
 
 
@@ -234,8 +235,18 @@ def keep_awake(phone: Phone, seconds: int) -> Any:
 
 
 @cli.group()
-def game() -> None:
+@click.option(
+    "--expect",
+    metavar="PACKAGE",
+    help="Require this exact foreground game. Never launches or switches apps.",
+)
+@click.pass_context
+def game(ctx: click.Context, expect: str | None) -> None:
     """Operate one verified foreground game frame without general app access."""
+    if expect is not None:
+        if ctx.invoked_subcommand == "diagnose":
+            raise click.UsageError("diagnose is identity-only")
+        ctx.obj.expected_game = validate_game_package(expect, "invalid_package")
 
 
 @game.command("status")
@@ -259,12 +270,34 @@ def game_preflight(phone: Phone) -> Any:
     return phone.game_preflight()
 
 
+@game.command("observe")
+@click.pass_context
+def game_observe(ctx: click.Context) -> None:
+    """With game --expect PACKAGE, check controls and save one private PNG."""
+    compact = ctx.find_root().params["compact"]
+    with Path(__file__).open("rb") as lock:
+        require_lock(lock)
+        phone: Phone = ctx.obj
+        phone.game_observe(lambda result: emit({"ok": True, **result}, compact))
+
+
 @game.command("screenshot")
 @click.option("--output", required=True, help="New file path for the PNG frame.")
 @click.pass_obj
 def game_screenshot(phone: Phone, output: str) -> Any:
     """Save one verified game frame to a new 0600 PNG file."""
     return phone.game_screenshot(output)
+
+
+def game_gesture(phone: Phone, action: str, frame: str, *args: int) -> dict[str, Any]:
+    frame = validate_frame(frame, "invalid_frame")
+    with Path(__file__).open("rb") as lock:
+        require_lock(lock)
+        if phone.expected_game is not None:
+            # Status preserves a matching frame. Preflight would consume it.
+            phone.require_game()
+        phone.send(action, frame, *args)
+    return {}
 
 
 @game.command("tap")
@@ -276,11 +309,7 @@ def game_screenshot(phone: Phone, output: str) -> Any:
 @click.pass_obj
 def game_tap(phone: Phone, frame: str, x: int, y: int) -> Any:
     """Tap once inside the verified game frame. Never retry."""
-    frame = validate_frame(frame, "invalid_frame")
-    with Path(__file__).open("rb") as lock:
-        require_lock(lock)
-        phone.send("game-tap", frame, x, y)
-    return {}
+    return game_gesture(phone, "game-tap", frame, x, y)
 
 
 @game.command("swipe")
@@ -309,11 +338,7 @@ def game_swipe(
     duration_ms: int,
 ) -> Any:
     """Swipe once inside the verified game frame. Never retry."""
-    frame = validate_frame(frame, "invalid_frame")
-    with Path(__file__).open("rb") as lock:
-        require_lock(lock)
-        phone.send("game-swipe", frame, x1, y1, x2, y2, duration_ms)
-    return {}
+    return game_gesture(phone, "game-swipe", frame, x1, y1, x2, y2, duration_ms)
 
 
 @game.command("back")
@@ -323,11 +348,7 @@ def game_swipe(
 @click.pass_obj
 def game_back(phone: Phone, frame: str) -> Any:
     """Send Android Back once to the verified foreground game frame. Never retry."""
-    frame = validate_frame(frame, "invalid_frame")
-    with Path(__file__).open("rb") as lock:
-        require_lock(lock)
-        phone.send("game-back", frame)
-    return {}
+    return game_gesture(phone, "game-back", frame)
 
 
 @game.command("keep-awake")
@@ -407,7 +428,33 @@ def repl(ctx: click.Context) -> None:
             main(["--help"] if args == ["help"] else [*defaults, *args], in_repl=True)
 
 
+class OutputUnavailable(Exception):
+    """The CLI cannot deliver a result to the caller."""
+
+
+def emit(body: dict[str, Any], compact: bool) -> None:
+    payload = json.dumps(
+        body,
+        ensure_ascii=False,
+        indent=None if compact else 2,
+        separators=(",", ":") if compact else None,
+    )
+    if sys.stdout is None or sys.stdout.closed:
+        raise OutputUnavailable
+    try:
+        click.echo(payload)
+    except (OSError, ValueError):
+        raise OutputUnavailable from None
+
+
 def main(argv: list[str], *, in_repl: bool = False) -> int:
+    try:
+        return dispatch(argv, in_repl=in_repl)
+    except OutputUnavailable:
+        return 1
+
+
+def dispatch(argv: list[str], *, in_repl: bool) -> int:
     if not argv and sys.stdin.isatty():
         argv = ["repl"]
     phone = Phone()
@@ -433,15 +480,7 @@ def main(argv: list[str], *, in_repl: bool = False) -> int:
             body["check"] = err.check
     if code and phone.effect:
         body["effect"] = phone.effect
-    compact = "--json" in argv
-    click.echo(
-        json.dumps(
-            body,
-            ensure_ascii=False,
-            indent=None if compact else 2,
-            separators=(",", ":") if compact else None,
-        )
-    )
+    emit(body, "--json" in argv)
     return code
 
 
