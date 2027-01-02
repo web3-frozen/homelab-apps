@@ -5,8 +5,10 @@ package homelab.android;
 
 import android.app.ActivityManager;
 import android.app.ActivityTaskManager;
+import android.app.IActivityTaskManager;
 import android.app.TaskInfo;
 import android.app.trust.ITrustManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
@@ -20,6 +22,9 @@ import android.os.IPowerManager;
 import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.view.IWindowManager;
+import java.io.DataInputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -29,6 +34,8 @@ public final class SeekerGame {
     private static final String STORE = "com.android.vending";
     private static final String INSTALLED = "--installed";
     private static final String INSTALLED_HOME = "--installed-home";
+    private static final String START = "--start";
+    private static final String START_HOME = "--start-home";
     private static final int MAX_GAMES = 32;
     private static final int MAX_LAUNCHERS = 1024;
     private static final int EXCLUDED = ApplicationInfo.FLAG_SYSTEM
@@ -150,9 +157,15 @@ public final class SeekerGame {
             ApplicationInfo app = info.applicationInfo;
             if (!info.exported || !info.enabled || !game(app)) continue;
             String name = info.packageName;
-            if (!validPackageName(name) || !name.equals(app.packageName)
-                    || !validLauncherName(info.name)) continue;
+            if (!validPackageName(name) || !name.equals(app.packageName)) continue;
             if (rejected.contains(name)) continue;
+            // An unsupported second component (e.g. an inner class) also
+            // makes the package ambiguous, independent of resolution order.
+            if (!validLauncherName(info.name)) {
+                games.remove(name);
+                rejected.add(name);
+                continue;
+            }
             int uid;
             long installed;
             Integer cachedUid = uids.get(name);
@@ -188,7 +201,11 @@ public final class SeekerGame {
                 uid = cachedUid.intValue();
                 installed = installTimes.get(name).longValue();
             }
-            if (uid != app.uid) continue;
+            if (uid != app.uid) {
+                games.remove(name);
+                rejected.add(name);
+                continue;
+            }
             String line = name + ' ' + uid + ' ' + installed + ' ' + info.name + '\n';
             String prior = games.get(name);
             if (prior == null) {
@@ -207,9 +224,58 @@ public final class SeekerGame {
         return output.toString();
     }
 
+    private static void installed(ITrustManager trust, IWindowManager windows, boolean overHome,
+            boolean launch) throws Exception {
+        DataInputStream in = new DataInputStream(System.in);
+        int expectedTask = in.readInt();
+        long task = installedTask(trust, windows, overHome);
+        if (expectedTask <= 0 || task < 0 || (task >> 1) != expectedTask) {
+            System.out.println("unavailable");
+            return;
+        }
+        long start = SystemClock.elapsedRealtime();
+        IPackageManager pm = IPackageManager.Stub.asInterface(ServiceManager.getService("package"));
+        String result = installedGames(pm, System.currentTimeMillis());
+        if (result == null) return;
+        Intent target = null;
+        long deadline = 0;
+        IActivityTaskManager tasks = ActivityTaskManager.getService();
+        if (launch) {
+            // No package, component or intent crosses the input boundary.
+            // Select by index only inside this freshly reverified game list.
+            int index = in.readUnsignedByte();
+            deadline = in.readLong();
+            byte[] expected = new byte[32];
+            in.readFully(expected);
+            byte[] actual = MessageDigest.getInstance("SHA-256").digest(result.getBytes(StandardCharsets.US_ASCII));
+            if (!MessageDigest.isEqual(expected, actual)) return;
+            String[] lines = result.split("\n");
+            if (index >= lines.length - 1) return;
+            String[] row = lines[index + 1].split(" ");
+            if (row.length != 4 || !validPackageName(row[0]) || !validLauncherName(row[3])) return;
+            target = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setPackage(row[0]).setComponent(new ComponentName(row[0], row[3]))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        if (installedTask(trust, windows, overHome) != task) return;
+        long elapsed = SystemClock.elapsedRealtime() - start;
+        if (elapsed < 0 || elapsed >= 8000) return;
+        if (!launch) {
+            System.out.print(result);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (deadline <= now || deadline > now + 60000) return;
+        int status = tasks.startActivityAsUser(null, "com.android.shell", null, target, null,
+                null, null, -1, 0, null, null, 0);
+        if (status == ActivityManager.START_SUCCESS || status == ActivityManager.START_TASK_TO_FRONT
+                || status == ActivityManager.START_DELIVERED_TO_TOP) System.out.write('S');
+    }
+
     public static void main(String[] args) throws Exception {
-        boolean overHome = args.length == 1 && INSTALLED_HOME.equals(args[0]);
-        boolean installed = overHome || (args.length == 1 && INSTALLED.equals(args[0]));
+        boolean launch = args.length == 1 && (START.equals(args[0]) || START_HOME.equals(args[0]));
+        boolean overHome = args.length == 1 && (INSTALLED_HOME.equals(args[0]) || START_HOME.equals(args[0]));
+        boolean installed = launch || overHome || (args.length == 1 && INSTALLED.equals(args[0]));
         if (args.length != 0 && !installed) return;
         // Android skips normal trust initialization when booting in safe mode.
         IWindowManager windows = IWindowManager.Stub.asInterface(ServiceManager.getService("window"));
@@ -227,18 +293,8 @@ public final class SeekerGame {
             return;
         }
         if (installed) {
-            long task = installedTask(trust, windows, overHome);
-            if (task < 0) {
-                System.out.println("unavailable");
-                return;
-            }
-            long start = SystemClock.elapsedRealtime();
-            IPackageManager pm = IPackageManager.Stub.asInterface(ServiceManager.getService("package"));
-            String result = installedGames(pm, System.currentTimeMillis());
-            if (result == null || installedTask(trust, windows, overHome) != task) return;
-            long elapsed = SystemClock.elapsedRealtime() - start;
-            if (elapsed < 0 || elapsed >= 8000) return;
-            System.out.print(result);
+            installed(trust, windows, overHome, launch);
+            System.out.flush();
             return;
         }
         int task = playTask(trust);

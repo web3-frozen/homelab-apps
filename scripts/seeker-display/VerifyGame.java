@@ -1,6 +1,7 @@
 // Stand-in Android services. Only synthetic packages and tasks.
 import android.app.ActivityManager;
 import android.app.ActivityTaskManager;
+import android.app.IActivityTaskManager;
 import android.app.trust.ITrustManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -12,13 +13,18 @@ import android.os.SystemClock;
 import android.view.IWindowManager;
 import homelab.android.SeekerGame;
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.io.PrintStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public final class VerifyGame implements IBinder, ITrustManager, IPackageManager, IWindowManager, IPowerManager {
+public final class VerifyGame implements IBinder, ITrustManager, IPackageManager, IWindowManager, IPowerManager, IActivityTaskManager {
     private static final long OLD = 1_600_000_000_000L;
     private final ActivityTaskManager.RootTaskInfo task = new ActivityTaskManager.RootTaskInfo();
     private final List<ResolveInfo> rows = new ArrayList<>();
@@ -28,6 +34,28 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
     private final InstallSourceInfo source = new InstallSourceInfo();
     private int queried, checked, installs, taskQueries;
     private boolean locked, safeMode, showing, asleep;
+    private int launches, launchResult;
+    private byte[] request;
+
+    public ActivityTaskManager.RootTaskInfo getFocusedRootTaskInfo() {
+        taskQueries++;
+        return task;
+    }
+
+    public int startActivityAsUser(android.app.IApplicationThread caller, String callingPackage,
+            String feature, Intent intent, String type, IBinder resultTo, String resultWho,
+            int code, int flags, android.app.ProfilerInfo profiler, android.os.Bundle options, int user) {
+        assert !showing && !locked && !asleep && task.taskId == 77 && taskQueries == 2;
+        assert caller == null && "com.android.shell".equals(callingPackage) && feature == null;
+        assert type == null && resultTo == null && resultWho == null && code == -1;
+        assert flags == 0 && profiler == null && options == null && user == 0;
+        assert Intent.ACTION_MAIN.equals(intent.action) && Intent.CATEGORY_LAUNCHER.equals(intent.category);
+        assert intent.flags == Intent.FLAG_ACTIVITY_NEW_TASK && "com.z.game".equals(intent.target);
+        assert intent.target.equals(intent.component.getPackageName());
+        assert "com.z.game.Main".equals(intent.component.getClassName());
+        launches++;
+        return launchResult;
+    }
 
     public boolean isDisplayInteractive(int display) {
         assert display == 0;
@@ -144,16 +172,21 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
     private void check(String expected, String... args) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         PrintStream original = System.out;
+        InputStream input = System.in;
         try {
             System.setOut(new PrintStream(output));
+            System.setIn(new ByteArrayInputStream(request == null ? ByteBuffer.allocate(4).putInt(77).array() : request));
             SeekerGame.main(args);
         } finally {
             System.setOut(original);
+            System.setIn(input);
         }
         assert output.toString().equals(expected);
     }
 
     private void resetInstalled() {
+        launches = launchResult = 0;
+        request = null;
         rows.clear();
         packages.clear();
         sourceOverrides.clear();
@@ -173,7 +206,7 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         task.taskId = 77;
         task.numActivities = 1;
         SystemClock.elapsed = 500;
-        ActivityTaskManager.service = () -> { taskQueries++; return task; };
+        ActivityTaskManager.service = this;
     }
 
     private void taskReject(Runnable mutate) throws Exception {
@@ -530,7 +563,46 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         addInstalled("com.dup.game", "com.dup.game.Main", 10702, OLD);
         addRow("com.dup.game", "com.dup.game.Other", 10702);
         addRow("com.dup.game", "com.dup.game.Main", 10702);
+        addInstalled("com.mixed.one", "com.mixed.one.Main", 10703, OLD);
+        addRow("com.mixed.one", "com.mixed.one.Main$Inner", 10703);
+        addRow("com.mixed.two", "com.mixed.two.Main$Inner", 10704);
+        addInstalled("com.mixed.two", "com.mixed.two.Main", 10704, OLD);
         check("games 1\ncom.aaa.good 10701 " + OLD + " com.aaa.good.Main\n", "--installed");
+
+        resetInstalled();
+        task.taskId = 78;
+        check("unavailable\n", "--installed");
+        assert queried == 0;
+        for (boolean home : new boolean[]{true, false}) {
+            for (int i = 0; i < 10; i++) {
+                resetInstalled();
+                if (home) {
+                    task.baseActivity = new ComponentName("com.yuurewards.app", "com.dfg.anfield.activity.MainActivity");
+                    task.numActivities = 2;
+                    task.isTopActivityTransparent = true;
+                }
+                addInstalled("com.z.game", "com.z.game.Main", 10706, OLD);
+                addInstalled("com.a.game", "com.a.game.Main", 10705, OLD);
+                String list = "games 2\ncom.a.game 10705 " + OLD + " com.a.game.Main\n"
+                        + "com.z.game 10706 " + OLD + " com.z.game.Main\n";
+                byte[] digest = MessageDigest.getInstance("SHA-256").digest(list.getBytes(StandardCharsets.US_ASCII));
+                request = ByteBuffer.allocate(45).putInt(77).put((byte) 1)
+                        .putLong(System.currentTimeMillis() + 30000).put(digest).array();
+                switch (i) {
+                    case 1 -> request[4] = 2;
+                    case 2 -> request[44] ^= 1;
+                    case 3 -> change = () -> task.taskId++;
+                    case 4 -> change = () -> locked = true;
+                    case 5 -> change = () -> task.topActivity = new ComponentName("other.pkg", "other.Main");
+                    case 6 -> ByteBuffer.wrap(request).putLong(5, System.currentTimeMillis() - 1);
+                    case 7 -> ByteBuffer.wrap(request).putLong(5, System.currentTimeMillis() + 120000);
+                    case 8 -> launchResult = -1;
+                    case 9 -> addRow("com.z.game", "com.z.game.Main$Other", 10706);
+                }
+                check(i == 0 ? "S" : "", home ? "--start-home" : "--start");
+                assert launches == ((i == 0 || i == 8) ? 1 : 0);
+            }
+        }
 
         switchReject(() -> task.taskId++);
         switchReject(() -> task.topActivity = new ComponentName("com.yuurewards.app", ".Login"));

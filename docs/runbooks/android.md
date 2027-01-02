@@ -420,8 +420,9 @@ attempts. Do not interrupt unsaved play, sign-in or a sensitive view.
    `cli-anything-android --json yuu start-game --expect "$pkg" --selection "$selection"`
    within 60 seconds with no intervening phone command. Stop any previous
    display hold before listing. The controller verifies the same Playtime
-   window, session and game metadata again. Only the matching exported
-   launcher may start. A failure consumes the selection.
+   window, session and game metadata again. The handset matches the task
+   ID, list digest, selected index and expiry, then starts only the matching
+   exported launcher from its own list. A failure consumes the selection.
 4. Verify `cli-anything-android --json game --expect "$pkg" status` and
    inspect a fresh checked frame. Acknowledgement does not prove a launch
    or gameplay. Confirm a move on the new board. Keep a private checklist

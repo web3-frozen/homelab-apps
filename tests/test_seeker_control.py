@@ -1,6 +1,9 @@
 """Offline Seeker guards. Synthetic ADB replies only."""
 
+import hashlib
 import json
+import struct
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, call
 
@@ -1531,14 +1534,6 @@ def game_list_page(device, monkeypatch, response=PLAY_GAMES):
         0, PLAY_ACTIVITY, b"beef", kind="APPLICATION"
     ) + play_layer(1, PLAY_ACTIVITY, b"face")
     monkeypatch.setattr(phone, "_choice", None)
-    base = phone.adb.side_effect
-
-    def dispatch(*args, **kwargs):
-        if args[:3] == ("shell", "am", "start"):
-            return b"Status: ok\n"
-        return base(*args, **kwargs)
-
-    phone.adb.side_effect = dispatch
     return phone, replies, run
 
 
@@ -1560,28 +1555,28 @@ def test_playtime_only_observes_verified_games_then_launches_one(device, monkeyp
     assert not starts(phone) and not inputs(phone)
     assert run.call_count == 1
     assert run.call_args.args[0][-1].endswith(" homelab.android.SeekerGame --installed")
-    request = ["play-start", "org.other.game", ref]
-    assert phone.dispatch(request) == {"ok": True}
-    assert run.call_count == 2
-    assert starts(phone) == [
-        (
-            "shell",
-            "am",
-            "start",
-            "-W",
-            "--user",
-            "0",
-            "-a",
-            "android.intent.action.MAIN",
-            "-c",
-            "android.intent.category.LAUNCHER",
-            "-n",
-            "org.other.game/org.engine.Launcher",
-        )
+    dex = (ROOT / "SeekerGame.dex").read_bytes()
+    assert run.call_args.kwargs["input"] == dex + struct.pack(">i", 7)
+    run.side_effect = [
+        run.return_value,
+        phone.subprocess.CompletedProcess([], 0, stdout=b"S"),
     ]
+    request = ["play-start", "org.other.game", ref]
+    now = time.time_ns() // 1_000_000
+    assert phone.dispatch(request) == {"ok": True}
+    assert run.call_count == 3
+    script = run.call_args.args[0][-1]
+    assert script.endswith(" homelab.android.SeekerGame --start")
+    assert "org.other.game" not in script and "am start" not in script
+    packet = run.call_args.kwargs["input"]
+    assert packet.startswith(dex)
+    task, index, expiry, digest = struct.unpack(">iBq32s", packet[len(dex) :])
+    assert (task, index) == (7, 1)
+    assert now < expiry <= now + 60000
+    assert digest == hashlib.sha256(PLAY_GAMES).digest()
     with pytest.raises(phone.Refused):
         phone.dispatch(request)
-    assert len(starts(phone)) == 1 and not inputs(phone)
+    assert run.call_count == 3 and not starts(phone) and not inputs(phone)
 
 
 def test_empty_game_list_does_not_issue_launch_authority(device, monkeypatch):
@@ -1606,6 +1601,29 @@ def test_game_list_binds_playtime_over_verified_yuu_home(device, monkeypatch):
     with pytest.raises(phone.Refused):
         phone.dispatch(["play-start", "example.one", games["selection"]])
     assert run.call_count == 1 and not starts(phone) and not inputs(phone)
+
+
+@pytest.mark.parametrize("task", [0, 2147483648, 99999999999])
+def test_game_list_rejects_bad_task_without_usb_helper(device, monkeypatch, task):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    replies["dumpsys", "window", "windows"] = play_layer(
+        0, PLAY_ACTIVITY, b"beef", task=task
+    )
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-games"])
+    assert not run.called and not starts(phone)
+
+
+def test_game_list_rechecks_single_window_task_id(device, monkeypatch):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    key = ("dumpsys", "window", "windows")
+    replies[key] = play_layer(0, PLAY_ACTIVITY, b"beef", task=300)
+    ref = phone.dispatch(["play-games"])["selection"]
+    assert run.call_args.kwargs["input"].endswith(struct.pack(">i", 300))
+    replies[key] = play_layer(0, PLAY_ACTIVITY, b"beef", task=301)
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-start", "example.one", ref])
+    assert run.call_count == 1 and not starts(phone)
 
 
 @pytest.mark.parametrize(
@@ -1748,17 +1766,16 @@ def test_explicit_launch_consumes_selection_and_stops_on_change(
     if reason == "wrong-ui":
         replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(element("Sign In"))
     if reason == "lost-reply":
-        base = phone.adb.side_effect
-
-        def lose(*a, **kw):
-            if a[:3] == ("shell", "am", "start"):
-                return b""
-            return base(*a, **kw)
-
-        phone.adb.side_effect = lose
+        run.side_effect = [
+            run.return_value,
+            phone.subprocess.CompletedProcess([], 0, stdout=b""),
+        ]
     with pytest.raises(phone.Refused):
         phone.dispatch(args)
     assert phone._choice is None
     with pytest.raises(phone.Refused):
         phone.dispatch(["play-start", "example.one", ref])
-    assert len(starts(phone)) == int(reason == "lost-reply") and not inputs(phone)
+    assert sum(c.args[0][-1].endswith(" --start") for c in run.call_args_list) == int(
+        reason == "lost-reply"
+    )
+    assert not starts(phone) and not inputs(phone)
