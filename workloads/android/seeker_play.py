@@ -302,6 +302,42 @@ def parse_hidden_bar(
     return bar
 
 
+def denied_layer(above: bool, body: bytes) -> str:
+    """Classify an already refused surface. Never use this to admit a window."""
+    if not above:
+        return "layer_below"
+    params = body.partition(b"paramsForRotation:")[0]
+    attrs = re.findall(rb"(?m)^[ \t]*mAttrs=\{([^\r\n]+)", params)
+    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", params)
+    if len(attrs) != 1 or len(flags) != 1 or re.search(rb"\bSECURE\b", flags[0]):
+        return "layer_above"
+    kinds = re.findall(rb"(?:^|[ \t])ty=([^ \t}]+)", attrs[0])
+    if len(kinds) != 1:
+        return "layer_above"
+    kind = kinds[0]
+    no_touch = re.search(rb"\bNOT_TOUCHABLE\b", flags[0]) is not None
+    if kind in (b"BASE_APPLICATION", b"APPLICATION", b"APPLICATION_STARTING"):
+        return "layer_above_app_no_touch" if no_touch else "layer_above_app"
+    if kind in (
+        b"APPLICATION_PANEL",
+        b"APPLICATION_SUB_PANEL",
+        b"APPLICATION_ATTACHED_DIALOG",
+        b"APPLICATION_ABOVE_SUB_PANEL",
+        b"APPLICATION_MEDIA",
+        b"APPLICATION_MEDIA_OVERLAY",
+    ):
+        return "layer_above_child_no_touch" if no_touch else "layer_above_child"
+    if kind in (b"APPLICATION_OVERLAY", b"ACCESSIBILITY_OVERLAY", b"SYSTEM_ALERT"):
+        return "layer_above_overlay_no_touch" if no_touch else "layer_above_overlay"
+    if kind in (b"INPUT_METHOD", b"INPUT_METHOD_DIALOG"):
+        return "layer_above_input"
+    if kind in (b"NOTIFICATION_SHADE", b"TOAST"):
+        return "layer_above_notice"
+    if kind in (b"NAVIGATION_BAR_PANEL", b"STATUS_BAR_PANEL", b"DISPLAY_OVERLAY"):
+        return "layer_above_system"
+    return "layer_above"
+
+
 def window() -> Window:
     identity, width, height = foreground()
     focus = re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 ([\w.]+/[\w.$]+)\}", identity)
@@ -410,11 +446,8 @@ def window() -> Window:
                 bottom = min(bottom, y1)
             taskbar = True
             continue
-        misplaced = "layer_above" if main is None else "layer_below"
-        require(
-            package in (b"android", b"com.android.systemui") and int(uid) < 100000,
-            check=misplaced,
-        )
+        if package not in (b"android", b"com.android.systemui") or int(uid) >= 100000:
+            raise Blocked("obstructed", denied_layer(main is None, body))
         if device.screen_decoration(name, package, body):
             continue
         params = body.partition(b"paramsForRotation:")[0]
@@ -435,7 +468,9 @@ def window() -> Window:
         elif kind == b"NAVIGATION_BAR" and x1 >= width - 220:
             right = min(right, x1)
         else:
-            raise Blocked("obstructed", "system_bar" if bar else misplaced)
+            raise Blocked(
+                "obstructed", "system_bar" if bar else denied_layer(main is None, body)
+            )
     if main is None:
         raise Blocked("obstructed", "app_missing")
     return Window(
@@ -748,6 +783,15 @@ CHECKS = frozenset(
         "taskbar",
         "decoration",
         "layer_above",
+        "layer_above_app",
+        "layer_above_app_no_touch",
+        "layer_above_child",
+        "layer_above_child_no_touch",
+        "layer_above_overlay",
+        "layer_above_overlay_no_touch",
+        "layer_above_input",
+        "layer_above_notice",
+        "layer_above_system",
         "layer_below",
         "system_layout",
         "system_bounds",

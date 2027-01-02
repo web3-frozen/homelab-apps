@@ -635,25 +635,100 @@ def test_untrusted_windows_disclose_nothing(device, old, new):
 
 
 @pytest.mark.parametrize(
-    "kind",
+    "kind,reason",
     [
-        "NOTIFICATION_SHADE",
-        "INPUT_METHOD",
-        "APPLICATION_OVERLAY",
-        "APPLICATION",
-        "ACCESSIBILITY_OVERLAY",
+        ("NOTIFICATION_SHADE", "layer_above_notice"),
+        ("INPUT_METHOD", "layer_above_input"),
+        ("APPLICATION_OVERLAY", "layer_above_overlay"),
+        ("APPLICATION", "layer_above_app"),
+        ("ACCESSIBILITY_OVERLAY", "layer_above_overlay"),
+        ("APPLICATION_SUB_PANEL", "layer_above_child"),
+        ("NAVIGATION_BAR_PANEL", "layer_above_system"),
+        ("UNRECOGNIZED", "layer_above"),
     ],
 )
 @pytest.mark.parametrize("behind", [True, False])
-def test_unknown_layers_never_allowed(device, kind, behind):
+def test_unknown_layers_never_allowed(device, kind, reason, behind):
     c, _g, u = device
     extra = layer(int(behind), b"Window{bab u0 Others}", SYS, 1010, kind)
     u.replies[WINDOWS] = layer(0) + extra if behind else extra + layer(1)
     assert c.dispatch(["game-status"]) == {"state": "obstructed"}
     assert c.dispatch(["game-diagnose"]) == {
-        "check": "layer_below" if behind else "layer_above"
+        "check": "layer_below" if behind else reason
     }
-    assert not u.released and UI not in u.calls
+    assert not u.packets and not u.released and UI not in u.calls
+
+
+@pytest.mark.parametrize(
+    "kind,reason",
+    [
+        ("BASE_APPLICATION", "layer_above_app_no_touch"),
+        ("APPLICATION_PANEL", "layer_above_child_no_touch"),
+        ("APPLICATION_OVERLAY", "layer_above_overlay_no_touch"),
+        ("INPUT_METHOD_DIALOG", "layer_above_input"),
+        ("TOAST", "layer_above_notice"),
+        ("DISPLAY_OVERLAY", "layer_above_system"),
+    ],
+)
+def test_extra_layer_is_never_permission_to_observe_or_act(device, kind, reason):
+    c, _g, u = device
+    ref = capture(c)["frame"]
+    u.packets.clear()
+    u.released.clear()
+    u.replies[WINDOWS] = layer(
+        0,
+        b"Window{abc u0 Private}",
+        "example.unverified",
+        10456,
+        kind,
+        flags="NOT_TOUCHABLE NOT_FOCUSABLE",
+    ) + layer(1)
+    assert c.dispatch(["game-diagnose"]) == {"check": reason}
+    assert c.dispatch(["game-status"]) == {"state": "obstructed"}
+    assert c.dispatch(["game-preflight", GAME]) == {"check": "obstructed"}
+    with pytest.raises(c.Refused):
+        capture(c)
+    u.replies[WINDOWS] = layer(0)
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-tap", ref, 100, 100])
+    assert not u.packets and not u.released and UI not in u.calls
+
+
+@pytest.mark.parametrize(
+    "original,replacement,reason",
+    [
+        (b"ty=APPLICATION", b"ty=APPLICATION ty=TOAST", "layer_above"),
+        (b"ty=APPLICATION", b"ty=APPLICATION.fake", "layer_above"),
+        (b"ty=APPLICATION", b"other=APPLICATION", "layer_above"),
+        (b"fl=FULLSCREEN", b"fl=SECURE", "layer_above"),
+        (b"fl=FULLSCREEN", b"fl=FULLSCREEN\n      fl=NOT_TOUCHABLE", "layer_above"),
+        (b"fl=FULLSCREEN", b"fl=IS_NOT_TOUCHABLE", "layer_above_app"),
+        (
+            b"fl=FULLSCREEN",
+            (
+                b"fl=FULLSCREEN\n    paramsForRotation:\n"
+                b"    mAttrs={ty=TOAST\n      fl=NOT_TOUCHABLE"
+            ),
+            "layer_above_app",
+        ),
+    ],
+)
+def test_layer_diagnostic_uses_only_unambiguous_current_attributes(
+    device, original, replacement, reason
+):
+    c, _g, u = device
+    extra = layer(
+        0,
+        b"Window{abc u0 Secret}",
+        "example.other",
+        10456,
+        "APPLICATION",
+        flags="FULLSCREEN",
+    )
+    u.replies[WINDOWS] = extra.replace(original, replacement) + layer(1)
+    assert c.dispatch(["game-diagnose"]) == {"check": reason}
+    assert c.dispatch(["game-status"]) == {"state": "obstructed"}
+    assert not u.packets and not u.released and UI not in u.calls
 
 
 @pytest.mark.parametrize(
