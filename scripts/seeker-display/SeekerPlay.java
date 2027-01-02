@@ -60,7 +60,7 @@ public final class SeekerPlay extends WindowInfosListener
             "auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
             + "verif(?:y|ication)|otp\\b|one.time|pin[_ ]?code|wallet|seed phrase|recovery phrase|"
             + "payment|paywall|checkout|purchase|billing|credit.card|paypal|banking|"
-            + "permission|consent|webview|browser|adactivity|interstitial|rewarded.?ad|"
+            + "permission|consent|browser|"
             + "edittext|autocomplete|chat|@[\\w-]+\\.\\w+|密碼|密钥|密鑰|驗證|验证|登[入錄录]|"
             + "付款|結帳|结账|購買|购买|錢包|钱包|帳戶|账户|賬戶|授权|授權|助記詞|助记词",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
@@ -94,6 +94,8 @@ public final class SeekerPlay extends WindowInfosListener
     private int nodeCount;
     private int bannerTop;
     private int redactedTop;
+    private int taskActivities;
+    private int webVisibleNodes;
     // Only the calling thread sets these fixed checkpoints. Never include a
     // window, node, exception message or any other device-supplied string.
     private String captureCheck;
@@ -301,13 +303,19 @@ public final class SeekerPlay extends WindowInfosListener
                 || top.displayId != 0 || top.taskId != task || top.getWindowingMode() != 1
                 || !matches(top.topActivity) || top.baseActivity == null
                 || !app.equals(top.baseActivity.getPackageName())) return false;
-        // A task snapshot is isolated from other tasks, but can include other
-        // activities in this task. Require a single opaque activity throughout
-        // capture and input, including before DOWN and before UP.
-        if (needsGeometry()
-                && (!top.isFocused || !top.isVisibleRequested || top.numActivities != 1
-                    || !matches(top.baseActivity) || top.isTopActivityTransparent
-                    || top.isActivityStackTransparent)) return refuse("task_isolation");
+        // A task snapshot is isolated from other tasks. Allow either a single
+        // opaque activity or a 2-activity stack where both baseActivity and
+        // topActivity belong to the verified game package (e.g. an opaque
+        // in-game ad activity), with no stack depth changes mid-operation.
+        if (needsGeometry()) {
+            if (!top.isFocused || !top.isVisibleRequested
+                    || top.numActivities < 1 || top.numActivities > 2
+                    || (top.numActivities == 1 && !matches(top.baseActivity))
+                    || top.isTopActivityTransparent
+                    || top.isActivityStackTransparent) return refuse("task_isolation");
+            if (taskActivities == 0) taskActivities = top.numActivities;
+            else if (taskActivities != top.numActivities) return refuse("task_isolation");
+        }
         return ready();
     }
 
@@ -426,15 +434,44 @@ public final class SeekerPlay extends WindowInfosListener
         return redactedTop < height ? Math.min(height - 24, redactedTop - 24) : height - 24;
     }
 
-    private boolean safeBannerActions(AccessibilityNodeInfo node) {
-        List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+    private boolean safeTextActions(List<AccessibilityNodeInfo.AccessibilityAction> actions) {
         if (actions == null) return false;
         if (actions.size() > 128) return overLimit();
         for (AccessibilityNodeInfo.AccessibilityAction item : actions) {
             if (item == null) return false;
             int id = item.getId();
             if (id == 0x200000 /* ACTION_SET_TEXT */ || id == 0x8000 /* ACTION_PASTE */
-                    || id == 0x10000 /* ACTION_CUT */) return false;
+                    || id == 0x10000 /* ACTION_CUT */ || id == 0x20000 /* ACTION_SET_SELECTION */
+                    || id == 0x01020054 /* accessibilityActionImeEnter */) return false;
+        }
+        return true;
+    }
+
+    // Validate every node inside a hidden zero-size placeholder WebView (e.g. an
+    // inactive ad ViewSwitcher slot). Any visible non-empty, editable, focused,
+    // password or sensitive descendant still fails closed.
+    private boolean hiddenWebView(AccessibilityNodeInfo node, int depth) {
+        if (node == null) return refuse("controls_child");
+        if (node.getWindowId() != gameWindow || node.getPackageName() == null
+                || !app.contentEquals(node.getPackageName())) return refuse("controls_owner");
+        captureCheck = "controls_policy";
+        if (node.isPassword() || node.isEditable() || node.isTextEntryKey()
+                || node.isAccessibilityDataSensitive()
+                || node.isFocused() || node.isAccessibilityFocused()) return false;
+        if (++nodeCount > 1024 || depth > 64) return overLimit();
+        if (!unchanged()) return false;
+        CharSequence className = node.getClassName();
+        if (className != null && EDIT_CLASS.matcher(className).find()) return false;
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        if (node.isVisibleToUser() && !bounds.isEmpty()) {
+            return refuse(action == PREFLIGHT ? "controls_embedded" : "controls_policy");
+        }
+        int children = node.getChildCount();
+        if (children < 0 || children > 1024) return overLimit();
+        if (!safeTextActions(node.getActionList())) return false;
+        for (int i = 0; i < children; i++) {
+            if (!hiddenWebView(node.getChild(i), depth + 1)) return false;
         }
         return true;
     }
@@ -465,7 +502,7 @@ public final class SeekerPlay extends WindowInfosListener
         }
         int children = node.getChildCount();
         if (children < 0 || children > 1024) return overLimit();
-        if (!safeBannerActions(node)) return false;
+        if (!safeTextActions(node.getActionList())) return false;
         for (int i = 0; i < children; i++) {
             if (!redactedWebView(node.getChild(i), depth + 1)) return false;
         }
@@ -486,7 +523,8 @@ public final class SeekerPlay extends WindowInfosListener
         return true;
     }
 
-    private boolean controls(AccessibilityNodeInfo node, MessageDigest digest, int depth) {
+    private boolean controls(AccessibilityNodeInfo node, MessageDigest digest, int depth,
+            boolean inWebView) {
         if (node == null) return refuse(depth == 0 ? "controls_root" : "controls_child");
         if (node.getWindowId() != gameWindow || node.getPackageName() == null
                 || !app.contentEquals(node.getPackageName())) return refuse("controls_owner");
@@ -499,23 +537,47 @@ public final class SeekerPlay extends WindowInfosListener
         node.getBoundsInScreen(bounds);
         int children = node.getChildCount();
         if (children < 0 || children > 1024) return overLimit();
-        // Only a structural class can produce this coarse denial. A label
-        // mentioning a browser remains indistinguishable from private text.
+        // Redact non-focused bottom-edge banner WebViews on-device and skip
+        // hidden zero-size placeholder WebViews. A focused bottom/hidden
+        // WebView, root WebView, or visible non-banner WebView with no
+        // accessible visible descendants fails closed. Other in-game WebViews
+        // fall through to full strict privacy, editability and ownership checks.
         CharSequence className = node.getClassName();
+        boolean visibleNonBannerWebView = false;
         if (className != null && "android.webkit.WebView".contentEquals(className)) {
-            if (node.isFocused() || node.isAccessibilityFocused()) return false;
-            if (depth == 0 || !bottomBannerBounds(bounds)) {
+            if (depth == 0) {
                 return refuse(action == PREFLIGHT ? "controls_embedded" : "controls_policy");
             }
-            if (bounds.top < bannerTop) bannerTop = bounds.top;
-            if (!safeBannerActions(node)) return false;
-            // Domain-separated marker: 0xfe cannot start any normal field() value.
-            digest.update((byte) 0xfe);
-            if (!field(digest, bounds.flattenToString())) return false;
-            for (int i = 0; i < children; i++) {
-                if (!redactedWebView(node.getChild(i), depth + 1)) return false;
+            if (bottomBannerBounds(bounds)) {
+                if (node.isFocused() || node.isAccessibilityFocused()) return false;
+                if (bounds.top < bannerTop) bannerTop = bounds.top;
+                if (!safeTextActions(node.getActionList())) return false;
+                // Domain-separated marker: 0xfe cannot start any normal field() value.
+                digest.update((byte) 0xfe);
+                if (!field(digest, bounds.flattenToString())) return false;
+                for (int i = 0; i < children; i++) {
+                    if (!redactedWebView(node.getChild(i), depth + 1)) return false;
+                }
+                return true;
             }
-            return true;
+            if (!node.isVisibleToUser() && bounds.isEmpty()) {
+                if (node.isFocused() || node.isAccessibilityFocused()) return false;
+                if (!safeTextActions(node.getActionList())) return false;
+                // Domain-separated marker: 0xfc cannot start any normal field() value.
+                digest.update((byte) 0xfc);
+                if (!field(digest, bounds.flattenToString())) return false;
+                for (int i = 0; i < children; i++) {
+                    if (!hiddenWebView(node.getChild(i), depth + 1)) return false;
+                }
+                return true;
+            }
+            if (children == 0) {
+                return refuse(action == PREFLIGHT ? "controls_embedded" : "controls_policy");
+            }
+            visibleNonBannerWebView = true;
+        }
+        if (inWebView && node.isVisibleToUser() && !bounds.isEmpty()) {
+            webVisibleNodes++;
         }
         String viewId = node.getViewIdResourceName();
         if (viewId != null && viewId.startsWith(app + ":id/")) {
@@ -533,8 +595,7 @@ public final class SeekerPlay extends WindowInfosListener
             if (!field(digest, text)) return false;
         }
         List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
-        if (actions == null) return false;
-        if (actions.size() > 128) return overLimit();
+        if (!safeTextActions(actions)) return false;
         digest.update((byte) actions.size());
         for (AccessibilityNodeInfo.AccessibilityAction action : actions) {
             if (action == null || !field(digest, Integer.toString(action.getId()))
@@ -545,8 +606,14 @@ public final class SeekerPlay extends WindowInfosListener
                 | (node.isSelected() ? 4 : 0) | (node.isVisibleToUser() ? 8 : 0)
                 | (node.isCheckable() ? 16 : 0) | (node.isLongClickable() ? 32 : 0)
                 | (node.isScrollable() ? 64 : 0) | (node.isContentInvalid() ? 128 : 0)));
+        int visibleBefore = webVisibleNodes;
         for (int i = 0; i < children; i++) {
-            if (!controls(node.getChild(i), digest, depth + 1)) return false;
+            if (!controls(node.getChild(i), digest, depth + 1, inWebView || visibleNonBannerWebView)) {
+                return false;
+            }
+        }
+        if (visibleNonBannerWebView && webVisibleNodes == visibleBefore) {
+            return refuse(action == PREFLIGHT ? "controls_embedded" : "controls_policy");
         }
         return true;
     }
@@ -562,6 +629,7 @@ public final class SeekerPlay extends WindowInfosListener
         nodeCount = 0;
         bannerTop = height;
         redactedTop = height;
+        webVisibleNodes = 0;
         // Binder calls can be slow. Revalidate after the window query,
         // before consuming any root nodes, and again before capture.
         captureCheck = "window_changed";
@@ -571,9 +639,10 @@ public final class SeekerPlay extends WindowInfosListener
         captureCheck = "window_changed";
         if (!observedFocus()) return null;
         captureCheck = "controls_root";
-        if (!controls(root, digest, 0) || !unchanged()) return null;
+        if (!controls(root, digest, 0, false) || !unchanged()) return null;
         redactedTop = maskTop(bannerTop);
         digest.update((byte) 0xfd);
+        digest.update((byte) taskActivities);
         digest.update((byte) (redactedTop >>> 24));
         digest.update((byte) (redactedTop >>> 16));
         digest.update((byte) (redactedTop >>> 8));

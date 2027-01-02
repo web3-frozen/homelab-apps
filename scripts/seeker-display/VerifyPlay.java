@@ -547,7 +547,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         for (int cause = 0; cause < 7; cause++) {
             VerifyPlay play = new VerifyPlay(false);
             switch (cause) {
-                case 0 -> play.top.numActivities = 2;
+                case 0 -> play.top.numActivities = 3;
                 case 1 -> play.top.isTopActivityTransparent = true;
                 case 2 -> play.top.isActivityStackTransparent = true;
                 case 3 -> play.top.isFocused = false;
@@ -561,6 +561,30 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             play.check(3, "");
             play.noEffects();
         }
+        // Two opaque same-package activities (e.g. MainActivity + in-game AdActivity)
+        // are allowed while stack depth stays constant, and a stack depth change
+        // between capture and gesture invalidates the frame.
+        VerifyPlay adStack = new VerifyPlay(false);
+        adStack.top.numActivities = 2;
+        adStack.top.baseActivity = new ComponentName(APP, "MainActivity");
+        adStack.check(5, "0C");
+        adStack.check(1, "0PNG");
+        adStack.check(2, "0K");
+        assert adStack.events.size() == 2;
+        VerifyPlay adStackDrop = new VerifyPlay(false);
+        adStackDrop.top.numActivities = 2;
+        adStackDrop.top.baseActivity = new ComponentName(APP, "MainActivity");
+        adStackDrop.check(1, "0PNG");
+        adStackDrop.top.numActivities = 1;
+        adStackDrop.top.baseActivity = MAIN;
+        adStackDrop.check(2, "0");
+        assert adStackDrop.events.isEmpty();
+        // A 2-activity stack whose baseActivity belongs to another package is denied.
+        VerifyPlay foreignBase = new VerifyPlay(false);
+        foreignBase.top.numActivities = 2;
+        foreignBase.top.baseActivity = OTHER;
+        foreignBase.check(1, "");
+        foreignBase.noEffects();
         for (int flag : new int[]{0x2000, 0x100000}) {
             VerifyPlay play = new VerifyPlay(false);
             WindowInfosListener.foreground.layoutParamsFlags = flag;
@@ -650,7 +674,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert UiAutomation.rootReads == 0;
         denied.noEffects();
         VerifyPlay obscured = new VerifyPlay(false);
-        obscured.top.numActivities = 2;
+        obscured.top.numActivities = 3;
         obscured.check(5, "!task_isolation");
         assert UiAutomation.rootReads == 0;
         obscured.noEffects();
@@ -660,19 +684,24 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert UiAutomation.rootReads == 0;
         missing.noEffects();
         VerifyPlay embedded = new VerifyPlay(false);
-        UiAutomation.root.child = new AccessibilityNodeInfo() {
-            public CharSequence getClassName() { return "android.webkit.WebView"; }
-        };
+        AccessibilityNodeInfo escapingBanner = webView(0, 2470, 1200, 2670);
+        AccessibilityNodeInfo escapingChild = new AccessibilityNodeInfo();
+        escapingChild.left = 0;
+        escapingChild.top = 100;
+        escapingChild.right = 1200;
+        escapingChild.bottom = 300;
+        escapingBanner.child = escapingChild;
+        UiAutomation.root.child = escapingBanner;
         embedded.check(5, "0!controls_embedded");
         embedded.check(1, "0!controls_policy");
-        UiAutomation.root.child.password = true;
+        escapingBanner.password = true;
         embedded.check(5, "0!controls_policy");
         embedded.noEffects();
         VerifyPlay limit = new VerifyPlay(false);
         UiAutomation.root.text = "x".repeat(2049);
         limit.check(5, "0!controls_limit");
         limit.check(1, "0!controls_policy");
-        UiAutomation.root.text = "android.webkit.WebView";
+        UiAutomation.root.text = "Open Browser";
         limit.check(5, "0!controls_policy");
         UiAutomation.root.text = "Play";
         UiAutomation.root.child = UiAutomation.root;
@@ -827,34 +856,129 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         sensitiveSibling.check(1, "0!controls_policy");
         sensitiveSibling.noEffects();
 
-        // Non-banner WebView geometries all fail closed with controls_embedded / controls_policy.
-        int[][] badRects = {
+        // Hidden zero-size placeholder WebView (e.g. inactive ad ViewSwitcher slot)
+        // is allowed when invisible with no visible/sensitive descendants.
+        Bitmap.resetTracking();
+        VerifyPlay placeholder = new VerifyPlay(false);
+        AccessibilityNodeInfo emptyWv = webView(0, 0, 0, 0);
+        emptyWv.visible = false;
+        AccessibilityNodeInfo emptyChild = new AccessibilityNodeInfo();
+        emptyChild.visible = false;
+        emptyChild.text = "Download Wallet";
+        emptyWv.child = emptyChild;
+        UiAutomation.root.child = emptyWv;
+        placeholder.check(5, "0C");
+        placeholder.check(1, "0PNG");
+        assert Bitmap.copyRedactedFrom == -1 && Bitmap.previewRedactedFrom == -1;
+        // A visible non-empty child inside a hidden placeholder WebView fails closed.
+        emptyChild.visible = true;
+        placeholder.check(5, "0!controls_embedded");
+        placeholder.check(1, "0!controls_policy");
+        // An editable/password child inside a hidden placeholder fails closed.
+        emptyChild.visible = false;
+        emptyChild.password = true;
+        placeholder.check(5, "0!controls_policy");
+
+        // Visible non-banner WebView with zero children or only invisible/empty children
+        // (e.g. uninitialized Chromium tree or hidden-from-accessibility canvas) fails closed.
+        VerifyPlay emptyVisible = new VerifyPlay(false);
+        UiAutomation.root.child = webView(0, 0, 1200, 2670);
+        emptyVisible.check(5, "0!controls_embedded");
+        emptyVisible.check(1, "0!controls_policy");
+        emptyVisible.noEffects();
+        VerifyPlay invisibleChildWv = new VerifyPlay(false);
+        AccessibilityNodeInfo wvInv = webView(0, 0, 1200, 2670);
+        AccessibilityNodeInfo invChild = new AccessibilityNodeInfo();
+        invChild.visible = false;
+        wvInv.child = invChild;
+        UiAutomation.root.child = wvInv;
+        invisibleChildWv.check(5, "0!controls_embedded");
+        invisibleChildWv.check(1, "0!controls_policy");
+        invisibleChildWv.noEffects();
+
+        // Non-banner visible in-game WebView (e.g. fullscreen interstitial ad) passes
+        // ONLY when it has visible accessible DOM children AND clears all privacy/input guards.
+        Bitmap.resetTracking();
+        VerifyPlay interstitial = new VerifyPlay(false);
+        AccessibilityNodeInfo fullWv = webView(0, 0, 1200, 2670);
+        fullWv.focused = true;
+        AccessibilityNodeInfo closeBtn = new AccessibilityNodeInfo();
+        closeBtn.text = "Close";
+        closeBtn.left = 1080;
+        closeBtn.top = 80;
+        closeBtn.right = 1160;
+        closeBtn.bottom = 160;
+        fullWv.child = closeBtn;
+        UiAutomation.root.child = fullWv;
+        interstitial.check(5, "0C");
+        interstitial.check(1, "0PNG");
+        assert Bitmap.copyRedactedFrom == -1 && Bitmap.previewRedactedFrom == -1;
+        interstitial.checkPoint(2, "0K", 1, 1120, 120, 1120, 120, 0);
+        assert interstitial.events.size() == 2;
+        // Sensitive, editable, password, text-action or browser content inside a non-banner
+        // WebView still fails closed with controls_policy.
+        for (int cause = 0; cause < 9; cause++) {
+            VerifyPlay badInterstitial = new VerifyPlay(false);
+            AccessibilityNodeInfo wv = webView(0, 0, 1200, 2670);
+            AccessibilityNodeInfo inner = new AccessibilityNodeInfo();
+            wv.child = inner;
+            UiAutomation.root.child = wv;
+            switch (cause) {
+                case 0 -> inner.text = "Sign in to Account";
+                case 1 -> inner.text = "Checkout Payment";
+                case 2 -> inner.password = true;
+                case 3 -> inner.editable = true;
+                case 4 -> inner.sensitive = true;
+                case 5 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x200000, null));
+                case 6 -> inner.className = "android.widget.EditText";
+                case 7 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x20000, null));
+                case 8 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x01020054, null));
+            }
+            badInterstitial.check(5, "0!controls_policy");
+            badInterstitial.check(1, "0!controls_policy");
+            badInterstitial.noEffects();
+        }
+
+        // Non-banner geometries cannot use bottom-banner redaction; sensitive text inside
+        // them fails closed with controls_policy.
+        int[][] nonBannerRects = {
             {0, 0, 1200, 2670},     // fullscreen interstitial
             {0, 0, 1200, 200},      // top strip
             {0, 2135, 1200, 2670},  // >20% height (minBannerTop is 2136)
             {0, 2140, 1200, 2389},  // floating above bottom anchor (height - 280 = 2390)
-            {0, 2500, 1200, 2500},  // empty height
             {-1, 2470, 1200, 2670}, // outside left edge
             {0, 2470, 1201, 2670},  // outside right edge
             {0, 2470, 1200, 2671},  // outside bottom edge
         };
-        for (int[] rect : badRects) {
+        for (int[] rect : nonBannerRects) {
             VerifyPlay bad = new VerifyPlay(false);
-            UiAutomation.root.child = webView(rect[0], rect[1], rect[2], rect[3]);
-            bad.check(5, "0!controls_embedded");
+            AccessibilityNodeInfo wv = webView(rect[0], rect[1], rect[2], rect[3]);
+            AccessibilityNodeInfo wallet = new AccessibilityNodeInfo();
+            wallet.text = "Wallet";
+            wv.child = wallet;
+            UiAutomation.root.child = wv;
+            bad.check(5, "0!controls_policy");
             bad.check(1, "0!controls_policy");
             bad.noEffects();
         }
-        // Landscape >20% height fails closed (minBannerTop is 960).
+        // Landscape >20% height does not redact; sensitive child fails closed.
         VerifyPlay badLand = new VerifyPlay(true);
-        UiAutomation.root.child = webView(0, 959, 2670, 1200);
-        badLand.check(5, "1!controls_embedded");
+        AccessibilityNodeInfo landWv = webView(0, 959, 2670, 1200);
+        AccessibilityNodeInfo landChild = new AccessibilityNodeInfo();
+        landChild.text = "Wallet";
+        landWv.child = landChild;
+        UiAutomation.root.child = landWv;
+        badLand.check(5, "1!controls_policy");
         badLand.check(1, "1!controls_policy");
         badLand.noEffects();
 
-        // Root node itself cannot be a redacted WebView even with bottom bounds.
+        // Root node itself can never be a WebView, even with bottom bounds and benign text.
         VerifyPlay rootWeb = new VerifyPlay(false);
-        UiAutomation.root = webView(0, 2470, 1200, 2670);
+        AccessibilityNodeInfo rWv = webView(0, 2470, 1200, 2670);
+        AccessibilityNodeInfo rChild = new AccessibilityNodeInfo();
+        rChild.text = "Play";
+        rWv.child = rChild;
+        UiAutomation.root = rWv;
         rootWeb.check(5, "0!controls_embedded");
         rootWeb.check(1, "0!controls_policy");
         rootWeb.noEffects();
@@ -901,8 +1025,9 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         midAppear.check(1, "0!controls_changed");
         assert midAppear.image.buffer.closed;
 
-        // Focused, editable, password, sensitive, EditText, text-action or wrong-pkg WebView nodes fail closed.
-        for (int cause = 0; cause < 13; cause++) {
+        // Focused bottom WebView and any sensitive/editable/wrong-pkg descendant inside
+        // a bottom banner WebView always fail closed (even with benign text).
+        for (int cause = 0; cause < 15; cause++) {
             VerifyPlay badNode = new VerifyPlay(false);
             AccessibilityNodeInfo wv = webView(0, 2470, 1200, 2670);
             AccessibilityNodeInfo inner = new AccessibilityNodeInfo();
@@ -910,6 +1035,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             inner.top = 2470;
             inner.right = 1200;
             inner.bottom = 2670;
+            inner.text = "Play";
             wv.child = inner;
             UiAutomation.root.child = wv;
             String expected = "0!controls_policy";
@@ -926,7 +1052,9 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 case 9 -> wv.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x8000, null));
                 case 10 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x10000, null));
                 case 11 -> inner.className = "android.widget.AutoCompleteTextView";
-                case 12 -> { inner.pkg = "other.app"; expected = "0!controls_owner"; }
+                case 12 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x20000, null));
+                case 13 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x01020054, null));
+                case 14 -> { inner.pkg = "other.app"; expected = "0!controls_owner"; }
             }
             badNode.check(5, expected);
             badNode.check(1, expected);
@@ -1312,7 +1440,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             for (int a : new int[]{1, 2, 3, 4}) hidden.check(a, a == 1 ? "0!controls_policy" : "0");
             hidden.noEffects();
         }
-        for (String sensitive : new String[]{"password", "WEBVIEW", "Google Login", "Purchase",
+        for (String sensitive : new String[]{"password", "Browser", "Google Login", "Purchase",
                 "Checkout", "Wallet", "PayPal", "android.widget.EditText", "example@invalid.test",
                 "Sign in", "付款", "驗證碼", "授权", "x".repeat(2049)}) {
             VerifyPlay blocked = new VerifyPlay(false);

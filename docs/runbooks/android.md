@@ -159,8 +159,10 @@ reply. The command returns no labels, app name, digest, image or frame.
   pass all checks. Take a new game screenshot and verify the game and result
   of the previous operation before choosing the next move.
 - `changing` indicates a failed stability check. `controls_embedded` means
-  that a non-focused Android WebView outside the redacted bottom-edge banner
-  strip was encountered (focused, editable, password, or sensitive WebViews
+  that a root WebView, a visible non-banner WebView with no accessible visible
+  descendants, or a redacted bottom-edge/hidden placeholder WebView with an
+  escaping visible descendant was encountered (focused bottom/hidden WebViews
+  and sensitive, password, editable, auth/payment/consent, or browser content
   report `controls_policy`). It does not identify its contents.
   Leave the screen alone. After a transition in a known game, allow it to
   settle before a separate, bounded preflight. Never loop on a refusal.
@@ -275,16 +277,24 @@ The controller's [game guard](../../workloads/android/seeker_play.py) and
 visible full-screen game on the primary display and user, installed and
 initiated by Google Play, with an exclusive UID and Android's game category
 or game flag. Games with missing Play metadata, nonstandard windows,
-unsupported firmware, a sensitive form, an unredacted WebView, or an overlay may be
+unsupported firmware, a sensitive form, or an overlay may be
 unavailable. A non-focused, non-editable child `android.webkit.WebView`
 strictly confined to the bottom 20% edge strip (with no focused, editable,
 password, sensitive, or escaping descendants) is painted solid black on the
 handset before scaling and PNG encoding, and its entire strip (plus a 24 px
-native margin) is excluded from all taps and swipes. All other WebViews
-(fullscreen, modal, top, centered, root, focused, or containing input/sensitive
-controls) remain blocked. The helper requests a fresh task snapshot without updating
-Recents. The game must occupy a single focused, visible, opaque activity
-throughout capture and input. Secure windows, wallpaper, protected buffers
+native margin) is excluded from all taps and swipes; hidden zero-size
+placeholder WebViews with no visible descendants are ignored safely. Other
+non-root in-game WebViews (such as interstitial ad overlays) that expose
+visible accessible descendants, and opaque same-package
+secondary ad activities (`numActivities <= 2`, with both `baseActivity` and
+`topActivity` in the verified game package; `*WebViewActivity` names remain
+blocked), remain subject to all password,
+editability, text-action, ownership, opacity, and sensitive-text (`PRIVATE`)
+guards so the agent can dismiss clearly visible close (`X`) controls without
+interacting with sign-in, purchases, permissions, or ad install links. The helper requests a fresh task snapshot without updating
+Recents. The game must occupy one or two same-package opaque activities
+(focused and visible on top, with unchanged stack depth) throughout capture
+and input. Secure windows, wallpaper, protected buffers
 and snapshots containing a keyboard surface are rejected.
 
 Android 16's [task snapshot metadata](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-16.0.0_r1/services/core/java/com/android/server/wm/AbsAppSnapshotController.java#L342-L355)

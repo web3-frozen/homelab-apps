@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "8a2cc7e38e48a51a4285e17ca13c408163065a44fa4ff9f56e6795a44dffa8b8"
+DIGEST = "acb1757b85987e210448eacf4423483667d266350b7afca9e00aa5a11692799b"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -90,7 +90,7 @@ PRIVATE = re.compile(
     r"auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
     r"verif(?:y|ication)|otp\b|one.time|pin[_ ]?code|wallet|seed phrase|recovery phrase|"
     r"password|payment|paywall|checkout|purchase|billing|credit.card|paypal|banking|"
-    r"permission|consent|webview|browser|adactivity|interstitial|rewarded.?ad|"
+    r"permission|consent|webview|browser|"
     r"edittext|autocomplete|chat|@[\w-]+\.\w+|密碼|密钥|密鑰|驗證|验证|登[入錄录]|"
     r"付款|結帳|结账|購買|购买|錢包|钱包|帳戶|账户|賬戶|授权|授權|助記詞|助记词",
     re.IGNORECASE,

@@ -98,6 +98,7 @@ class USB:
         self.before = lambda: None
         self.after = lambda: None
         self.result = 0
+        self.activity = "example.game.Main"
 
     def adb(self, *args, **kw):
         assert args[0] == "shell" and args[1:] in self.replies
@@ -150,7 +151,13 @@ class USB:
                 else:
                     assert input == b"\1"
                 assert values[1:3] == (10600, 41)
-                assert wire[37:] == b"\0\x0cexample.game\0\x11example.game.Main"
+                expected_wire = (
+                    struct.pack(">H", len(GAME))
+                    + GAME.encode()
+                    + struct.pack(">H", len(transport.activity))
+                    + transport.activity.encode()
+                )
+                assert wire[37:] == expected_wire
                 transport.packets.append(values)
                 transport.released.append(values[0])
                 self.returncode = transport.result
@@ -478,6 +485,16 @@ def test_one_snapshot_one_gesture(device, landscape):
             FOCUS,
             b"cur=1200x2670\n mCurrentFocus=Window{beef u0 example.game/.LoginActivity}\n",
         ),
+        (
+            "sensitive",
+            FOCUS,
+            b"cur=1200x2670\n mCurrentFocus=Window{beef u0 example.game/.BrowserActivity}\n",
+        ),
+        (
+            "sensitive",
+            FOCUS,
+            b"cur=1200x2670\n mCurrentFocus=Window{beef u0 example.game/.InAppWebViewActivity}\n",
+        ),
     ],
 )
 def test_state_denials_are_bounded(device, state, key, value):
@@ -490,6 +507,27 @@ def test_state_denials_are_bounded(device, state, key, value):
     assert not u.released and UI not in u.calls and g._frame is None
     if state in ("locked", "asleep"):
         assert FOCUS not in u.calls
+
+
+def test_same_package_ad_activity_is_ready(device):
+    c, _g, u = device
+    u.activity = "com.google.android.gms.ads.AdActivity"
+    ad_window = b"Window{beef u0 example.game/com.google.android.gms.ads.AdActivity}"
+    u.replies[FOCUS] = (
+        b"  init=1200x2670 cur=1200x2670 app=1200x2670\n mCurrentFocus="
+        + ad_window
+        + b"\n"
+    )
+    u.replies[WINDOWS] = layer(0, name=ad_window).replace(
+        b"example.game/example.game.Main",
+        b"example.game/com.google.android.gms.ads.AdActivity",
+    )
+    assert c.dispatch(["game-status"]) == {
+        "state": "ready",
+        "package": GAME,
+        "width": 600,
+        "height": 1335,
+    }
 
 
 @pytest.mark.parametrize(
