@@ -302,6 +302,71 @@ def parse_hidden_bar(
     return bar
 
 
+def denied_layer(above: bool, body: bytes) -> str:
+    """Classify an already refused surface. Never use this to admit a window."""
+    if not above:
+        return "layer_below"
+    params = re.split(rb"(?m)^[ \t]*paramsForRotation:[ \t]*\r?$", body, maxsplit=1)[0]
+    if (
+        params.count(b"mAttrs=") != 1
+        or len(re.findall(rb"(?m)^[ \t]*fl=", params)) != 1
+    ):
+        return "layer_above"
+    # Bind the flags to the still-open layout, never a later dump section.
+    layout = re.search(
+        rb"(?m)^[ \t]*mAttrs=\{([^\r\n]+)\r?\n[ \t]+fl=([^}\r\n]+)\}?[ \t]*\r?$",
+        params,
+    )
+    if not layout:
+        return "layer_above"
+    flags = layout[2].split()
+    if not flags:
+        return "layer_above"
+    # WindowManager.LayoutParams can include a residual 32-bit mask.
+    # https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE
+    no_touch = False
+    for flag in flags:
+        if flag in (b"SECURE", b"FLAG_SECURE"):
+            return "layer_above"
+        if re.fullmatch(rb"0[xX][0-9a-fA-F]{1,8}", flag):
+            mask = int(flag, 16)
+            if mask & 0x2000:  # FLAG_SECURE
+                return "layer_above"
+            no_touch |= bool(mask & 0x10)  # FLAG_NOT_TOUCHABLE
+        elif re.fullmatch(rb"[A-Z][A-Z0-9_]*", flag):
+            no_touch |= flag in (b"NOT_TOUCHABLE", b"FLAG_NOT_TOUCHABLE")
+        else:
+            return "layer_above"
+    # A nested soft input mode (sim={...}) does not close mAttrs.
+    header = re.sub(rb"(?:^|[ \t])sim=\{[^{}]*\}(?=[ \t]|$)", b" ", layout[1])
+    if b"}" in header or b"{" in header:
+        return "layer_above"
+    kinds = re.findall(rb"(?:^|[ \t])ty=([^ \t]+)", header)
+    if len(kinds) != 1:
+        return "layer_above"
+    kind = kinds[0]
+    if kind in (b"BASE_APPLICATION", b"APPLICATION", b"APPLICATION_STARTING"):
+        return "layer_above_app_no_touch" if no_touch else "layer_above_app"
+    if kind in (
+        b"APPLICATION_PANEL",
+        b"APPLICATION_SUB_PANEL",
+        b"APPLICATION_ATTACHED_DIALOG",
+        b"APPLICATION_ABOVE_SUB_PANEL",
+        b"APPLICATION_MEDIA",
+        b"APPLICATION_MEDIA_OVERLAY",
+    ):
+        return "layer_above_child_no_touch" if no_touch else "layer_above_child"
+    if kind in (b"APPLICATION_OVERLAY", b"ACCESSIBILITY_OVERLAY", b"SYSTEM_ALERT"):
+        return "layer_above_overlay_no_touch" if no_touch else "layer_above_overlay"
+    if kind in (b"INPUT_METHOD", b"INPUT_METHOD_DIALOG"):
+        return "layer_above_input"
+    if kind in (b"NOTIFICATION_SHADE", b"TOAST"):
+        return "layer_above_notice"
+    if kind in (b"NAVIGATION_BAR_PANEL", b"STATUS_BAR_PANEL", b"DISPLAY_OVERLAY"):
+        return "layer_above_system"
+    return "layer_above"
+
+
 def window() -> Window:
     identity, width, height = foreground()
     focus = re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 ([\w.]+/[\w.$]+)\}", identity)
@@ -410,11 +475,8 @@ def window() -> Window:
                 bottom = min(bottom, y1)
             taskbar = True
             continue
-        misplaced = "layer_above" if main is None else "layer_below"
-        require(
-            package in (b"android", b"com.android.systemui") and int(uid) < 100000,
-            check=misplaced,
-        )
+        if package not in (b"android", b"com.android.systemui") or int(uid) >= 100000:
+            raise Blocked("obstructed", denied_layer(main is None, body))
         if device.screen_decoration(name, package, body):
             continue
         params = body.partition(b"paramsForRotation:")[0]
@@ -435,7 +497,9 @@ def window() -> Window:
         elif kind == b"NAVIGATION_BAR" and x1 >= width - 220:
             right = min(right, x1)
         else:
-            raise Blocked("obstructed", "system_bar" if bar else misplaced)
+            raise Blocked(
+                "obstructed", "system_bar" if bar else denied_layer(main is None, body)
+            )
     if main is None:
         raise Blocked("obstructed", "app_missing")
     return Window(
@@ -748,6 +812,15 @@ CHECKS = frozenset(
         "taskbar",
         "decoration",
         "layer_above",
+        "layer_above_app",
+        "layer_above_app_no_touch",
+        "layer_above_child",
+        "layer_above_child_no_touch",
+        "layer_above_overlay",
+        "layer_above_overlay_no_touch",
+        "layer_above_input",
+        "layer_above_notice",
+        "layer_above_system",
         "layer_below",
         "system_layout",
         "system_bounds",

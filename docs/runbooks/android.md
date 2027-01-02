@@ -204,6 +204,24 @@ means the identity checks passed, and the separate screen checks still apply.
   Other `app_*` or `activity_*` results identify the failed app window check.
 - `layer_above` and `layer_below` indicate an unverified layer relative to
   the focused window. Neither identifies it or indicates that it is safe.
+  For a layer above the window, the controller can also report the Android
+  layout type using the fixed categories below. These are refusal codes.
+  They disclose no names, labels, coordinates or owner identities.
+
+  | Code | Window type reported by Android |
+  | --- | --- |
+  | `layer_above_app` | Application or starting window |
+  | `layer_above_child` | Attached dialog, media surface or application panel |
+  | `layer_above_overlay` | Application overlay, accessibility overlay or system alert |
+  | `layer_above_input` | Input method or its dialog |
+  | `layer_above_notice` | Notification shade or toast |
+  | `layer_above_system` | Bar panel or display overlay |
+
+  The first three categories may end in `_no_touch` when the current
+  layout declares `NOT_TOUCHABLE`. This flag proves neither visibility to
+  the owner nor the safety of a screenshot. Do not assume a prompt is
+  waiting, ask the owner to keep dismissing prompts, or send a gesture.
+  An unrecognized type or a secure layer keeps the general refusal.
 - `system_*`, `taskbar` and `decoration` indicate an unverified system surface.
   `handset_start` or `handset_finish` indicates an incomplete helper exchange.
 - `transition_*` and `detached_*` indicate conflicting visibility signals
