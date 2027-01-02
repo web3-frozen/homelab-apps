@@ -702,6 +702,8 @@ def test_extra_layer_is_never_permission_to_observe_or_act(device, kind, reason)
     [
         (b"ty=APPLICATION", b"ty=APPLICATION ty=TOAST", "layer_above"),
         (b"ty=APPLICATION", b"ty=APPLICATION.fake", "layer_above"),
+        (b"ty=APPLICATION", b"ty=APPLICATION{future}", "layer_above"),
+        (b"ty=APPLICATION", b"ty=APPLICATIONsim={adjust=resize}", "layer_above"),
         (b"ty=APPLICATION", b"sim={adjust=resize} ty=APPLICATION", "layer_above_app"),
         (b"ty=APPLICATION", b"sim={adjust=resize ty=APPLICATION}", "layer_above"),
         (b"ty=APPLICATION", b"other=APPLICATION", "layer_above"),

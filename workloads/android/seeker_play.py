@@ -338,7 +338,7 @@ def denied_layer(above: bool, body: bytes) -> str:
         else:
             return "layer_above"
     # A nested soft input mode (sim={...}) does not close mAttrs.
-    header = re.sub(rb"\{[^{}]*\}", b" ", layout[1])
+    header = re.sub(rb"(?:^|[ \t])sim=\{[^{}]*\}(?=[ \t]|$)", b" ", layout[1])
     if b"}" in header or b"{" in header:
         return "layer_above"
     kinds = re.findall(rb"(?:^|[ \t])ty=([^ \t]+)", header)
