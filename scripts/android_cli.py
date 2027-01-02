@@ -271,12 +271,14 @@ def game_preflight(phone: Phone) -> Any:
 
 
 @game.command("observe")
-@click.pass_obj
-def game_observe(phone: Phone) -> Any:
+@click.pass_context
+def game_observe(ctx: click.Context) -> None:
     """With game --expect PACKAGE, check controls and save one private PNG."""
+    compact = ctx.find_root().params["compact"]
     with Path(__file__).open("rb") as lock:
         require_lock(lock)
-        return phone.game_observe()
+        phone: Phone = ctx.obj
+        phone.game_observe(lambda result: emit({"ok": True, **result}, compact))
 
 
 @game.command("screenshot")
@@ -426,7 +428,33 @@ def repl(ctx: click.Context) -> None:
             main(["--help"] if args == ["help"] else [*defaults, *args], in_repl=True)
 
 
+class OutputUnavailable(Exception):
+    """The CLI cannot deliver a result to the caller."""
+
+
+def emit(body: dict[str, Any], compact: bool) -> None:
+    payload = json.dumps(
+        body,
+        ensure_ascii=False,
+        indent=None if compact else 2,
+        separators=(",", ":") if compact else None,
+    )
+    if sys.stdout is None or sys.stdout.closed:
+        raise OutputUnavailable
+    try:
+        click.echo(payload)
+    except (OSError, ValueError):
+        raise OutputUnavailable from None
+
+
 def main(argv: list[str], *, in_repl: bool = False) -> int:
+    try:
+        return dispatch(argv, in_repl=in_repl)
+    except OutputUnavailable:
+        return 1
+
+
+def dispatch(argv: list[str], *, in_repl: bool) -> int:
     if not argv and sys.stdin.isatty():
         argv = ["repl"]
     phone = Phone()
@@ -452,15 +480,7 @@ def main(argv: list[str], *, in_repl: bool = False) -> int:
             body["check"] = err.check
     if code and phone.effect:
         body["effect"] = phone.effect
-    compact = "--json" in argv
-    click.echo(
-        json.dumps(
-            body,
-            ensure_ascii=False,
-            indent=None if compact else 2,
-            separators=(",", ":") if compact else None,
-        )
-    )
+    emit(body, "--json" in argv)
     return code
 
 

@@ -931,7 +931,7 @@ def test_observe_storage_failure_is_private(observation, capsys, monkeypatch, st
         )
     else:
 
-        def interrupted(path, data):
+        def interrupted(path, data, *, deliver):
             # A different file could have arrived. Never remove it recursively.
             (path.parent / "unrelated").touch()
             raise android_ui.Failure("invalid_output")
@@ -947,6 +947,42 @@ def test_observe_storage_failure_is_private(observation, capsys, monkeypatch, st
         assert len(list(root.glob("*/unrelated"))) == 1
     else:
         assert not list(root.iterdir())
+
+
+@pytest.mark.parametrize(
+    "error", [BrokenPipeError(), OSError("closed"), ValueError("closed")]
+)
+def test_observe_discards_undeliverable_image(observation, monkeypatch, capsys, error):
+    _, send, root = observation
+    echo = Mock(side_effect=error)
+    monkeypatch.setattr(cli.click, "echo", echo)
+    assert cli.main(["--json", *PINNED, "observe"]) == 1
+    assert send.call_count == 3
+    echo.assert_called_once()
+    assert not list(root.iterdir())
+    assert capsys.readouterr() == ("", "")
+
+
+def test_failed_delivery_does_not_unlink_a_replacement(observation, monkeypatch):
+    _, _, root = observation
+
+    def replace_before_error(payload):
+        path = Path(json.loads(payload)["path"])
+        assert path.parent.parent == root
+        path.unlink()
+        path.write_bytes(b"other")
+        raise BrokenPipeError
+
+    def deliver(payload):
+        if json.loads(payload)["ok"]:
+            replace_before_error(payload)
+        else:
+            assert json.loads(payload)["error"] == "check_partial_output"
+
+    monkeypatch.setattr(cli.click, "echo", deliver)
+    assert cli.main(["--json", *PINNED, "observe"]) == 1
+    [path] = root.glob("*/game.png")
+    assert path.read_bytes() == b"other"
 
 
 @pytest.mark.parametrize("args", [["observe"], *[args for args, _ in GESTURES]])

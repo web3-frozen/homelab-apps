@@ -565,7 +565,9 @@ def _open_new_file(path: Path) -> tuple[int, int]:
         raise
 
 
-def write_new_file(path: Path, data: bytes) -> None:
+def write_new_file(
+    path: Path, data: bytes, *, deliver: Callable[[], None] | None = None
+) -> None:
     dir_fd, file_fd = _open_new_file(path)
     try:
         view = memoryview(data)
@@ -577,7 +579,11 @@ def write_new_file(path: Path, data: bytes) -> None:
             if written <= 0:
                 raise Failure("invalid_output")
             view = view[written:]
-    except Failure:
+        # Keep both descriptors until the consumer has the generated path.
+        # A broken pipe is a failed delivery, even after a complete write.
+        if deliver is not None:
+            deliver()
+    except BaseException:
         try:
             entry = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
             if os.path.samestat(entry, os.fstat(file_fd)):
@@ -843,7 +849,7 @@ class Phone:
         write_new_file(path, data)
         return {**meta, "filename": filename}
 
-    def game_observe(self) -> dict[str, Any]:
+    def game_observe(self, deliver: Callable[[dict[str, Any]], None]) -> None:
         if self.expected_game is None:
             raise Failure("expected_game_required")
         # Pin both reads to one verified identity. A changed app, size or
@@ -855,14 +861,15 @@ class Phone:
             raise Failure("invalid_output") from None
         path = folder / "game.png"
         try:
-            write_new_file(path, data)
+            write_new_file(
+                path, data, deliver=lambda: deliver({**meta, "path": str(path)})
+            )
         except BaseException:
             try:
                 folder.rmdir()
             except OSError:
                 raise Failure("check_partial_output") from None
             raise
-        return {**meta, "path": str(path)}
 
     def _check_controls(self, package: str) -> dict[str, str]:
         check = parse_game_preflight(read("game-preflight", package))

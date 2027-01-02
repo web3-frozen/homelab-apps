@@ -225,14 +225,16 @@ Inspect the image privately. Use the actual pixel coordinates in this PNG
 bars. Send **one** intended gesture using the returned reference, for example
 `cli-anything-android --json game --expect "$pkg" tap --frame "$frame" "$x" "$y"`,
 `cli-anything-android --json game --expect "$pkg" swipe --frame "$frame" "$x1" "$y1" "$x2" "$y2" --duration-ms 350`, or
-`cli-anything-android --json game --expect "$pkg" back --frame "$frame"` (UID-targeted `KEYCODE_BACK` to dismiss an in-game overlay or completed interstitial ad).
+`cli-anything-android --json game --expect "$pkg" back --frame "$frame"` (UID-targeted `KEYCODE_BACK` to leave a verified in-game menu).
 Swipes take 80–1000 ms. Never use `--app` or generic taps for a game.
 Delete the private image after inspection and keep it out of Git, logs and chat.
 
-For an in-game ad, prefer a clearly visible close X or Skip. Never guess a
-corner or confuse a multiplier with a close control. Recheck the game after
-one gesture. Count any one-off interaction as spent on dispatch, even if the
-reply is lost. Preserve that fact on handoff without saving the frame.
+Close an in-game ad only with a clearly visible X, Close or Skip. If none
+is visible, leave it alone. Never probe with Back, guess a corner or confuse
+a multiplier with a close control. Recheck the game after one gesture.
+Record any separately requested one-off interaction as spent in a private
+handoff before dispatch, without saving the frame. Never replay it after
+an interrupted handoff or a lost reply.
 
 If capture in `observe` or `screenshot` returns `game_frame_unavailable`, the same failed
 request may include a fixed `check` code. A missing code leaves the cause

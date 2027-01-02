@@ -12,9 +12,10 @@ game logic separate from the shared CLI. Never use general capture, raw ADB,
 
 ## Identify the game
 
-1. Read the latest user scope and any handoff. Preserve spent attempts, including
-   inconclusive ones, across agents and restarts. On this host check the latest
-   relevant entry in `~/.local/share/t3-android/cli-verification.md` if present.
+1. Read the latest user scope and any handoff. Check the latest relevant
+   entry in `~/.local/share/t3-android/cli-verification.md` if present.
+   Treat a prior attempt with an unclear outcome or interrupted handoff as
+   spent. Switching agents, games or sessions cannot renew it.
 2. Run `cli-anything-android --json game status`. Only `ready` identifies the
    foreground game. It does not certify screen contents. Do not launch yuu
    over a game or ask for a title the CLI can identify.
@@ -49,7 +50,7 @@ game logic separate from the shared CLI. Never use general capture, raw ADB,
 | --- | --- |
 | Select a visible target | `cli-anything-android --json game --expect "$pkg" tap --frame "$frame" "$x" "$y"` |
 | Swipe between visible points | `cli-anything-android --json game --expect "$pkg" swipe --frame "$frame" "$x1" "$y1" "$x2" "$y2" --duration-ms 350` |
-| Dismiss a verified overlay where Back is appropriate | `cli-anything-android --json game --expect "$pkg" back --frame "$frame"` |
+| Leave a verified in-game menu where Back is appropriate | `cli-anything-android --json game --expect "$pkg" back --frame "$frame"` |
 
 - Count an attempt at dispatch, even if the command fails. A cancelled gesture
   can have a partial effect. Do not replay an uncertain input, including a
@@ -67,10 +68,12 @@ game logic separate from the shared CLI. Never use general capture, raw ADB,
   A multiplier such as ×30, a targeting reticle or a decorative cross is not
   a close control. If no close is visible, leave the ad alone. Never tap
   install, download, external links or promotional play buttons.
-- A separate explicit request for one playable-area interaction applies only
-  to that identifiable area on that ad. It expires on dispatch, even on failure.
-  It never carries over to another ad, game or session. It does not prevent
-  closing a newly visible, unmistakable X.
+- Only a separate explicit request can allow one interaction with an isolated
+  playable area on that particular ad. **Before dispatch**, record the package,
+  intended target and spent allowance in the private handoff above. If the
+  note cannot be saved or a prior dispatch is uncertain, do not tap. Never
+  restore an allowance on failure. A newly visible, unmistakable X may still
+  be closed once. Do not send Back to probe an ad.
 - Stop input on an unclear target, login, private mode, lock, purchase,
   permission, store, `wrong_game` or any refusal. Do not relax checks or
   change device security settings. For a known transition only, follow the
