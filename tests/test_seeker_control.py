@@ -1569,6 +1569,17 @@ def web_tabs(
     return xml(*parts)
 
 
+def rounded_tabs(**kwargs):
+    """Adjacent CSS boxes enclosed before scaling to Seeker pixels."""
+    return (
+        web_tabs(**kwargs)
+        .replace(b"[400,2500]", b"[402,2500]")
+        .replace(b"[400,2250]", b"[399,2250]")
+        .replace(b"[800,2500]", b"[801,2500]")
+        .replace(b"[800,2250]", b"[798,2250]")
+    )
+
+
 @pytest.mark.parametrize(
     "page",
     [
@@ -1576,6 +1587,12 @@ def web_tabs(
         web_tabs(prefix=APP + ":id/"),
         web_tabs(title=False),
         web_tabs(labels=("Apps", "In progress", "Help")),
+        rounded_tabs(title=False),
+        rounded_tabs(help_tab=False),
+        rounded_tabs(prefix=APP + ":id/"),
+        rounded_tabs(labels=("Apps", "In Progress", "Help")),
+        rounded_tabs().replace(b"[399,2250]", b"[398,2250]"),
+        rounded_tabs().replace(b"[399,2250]", b"[401,2250]"),
     ],
 )
 def test_scoped_webview_markers_confirm_game_choice_but_never_a_tap(
@@ -1608,8 +1625,24 @@ def test_scoped_webview_markers_confirm_game_choice_but_never_a_tap(
         (web_tabs().replace(b"simple-tab-0", b"unrelated"), "play_tabs_partial"),
         (web_tabs().replace(b"simple-tab-1", b"simple-tab-0"), "play_tabs_ambiguous"),
         (web_tabs().replace(b"[440,2300]", b"[140,2300]"), "play_tabs_bounds"),
-        (web_tabs().replace(b"[400,2250]", b"[220,2250]"), "play_tabs_bounds"),
+        (web_tabs().replace(b"[400,2250]", b"[220,2250]"), "play_tabs_overlap"),
         (web_tabs().replace(b"[400,2250]", b"[500,2230]"), "play_tabs_bounds"),
+        (rounded_tabs().replace(b"[399,2250]", b"[397,2250]"), "play_tabs_overlap"),
+        (rounded_tabs().replace(b"[798,2250]", b"[796,2250]"), "play_tabs_overlap"),
+        (rounded_tabs().replace(b"[798,2250]", b"[802,2250]"), "play_tabs_overlap"),
+        (rounded_tabs().replace(b"[0,2250]", b"[12,2250]"), "play_tabs_overlap"),
+        (rounded_tabs().replace(b"[1200,2500]", b"[1190,2500]"), "play_tabs_overlap"),
+        (rounded_tabs().replace(b"[399,2250]", b"[399,2249]"), "play_tabs_row"),
+        (rounded_tabs().replace(b"[801,2500]", b"[801,2501]"), "play_tabs_row"),
+        (rounded_tabs().replace(b"2250", b"1950"), "play_tabs_position"),
+        (rounded_tabs().replace(b"[399,2250]", b"[399,2500]"), "play_tabs_owner_box"),
+        (rounded_tabs().replace(b"[440,2300]", b"[440,2470]"), "play_tabs_label_box"),
+        (rounded_tabs().replace(b"[440,2300]", b"[398,2300]"), "play_tabs_bounds"),
+        (rounded_tabs(title=False, help_tab=False), "play_title_missing"),
+        (
+            rounded_tabs().replace(b"simple-tab-2", b"simple-tab-0"),
+            "play_tabs_ambiguous",
+        ),
         (
             web_tabs().replace(b'clickable="false"', b'clickable="true"'),
             "play_tabs_ambiguous",
@@ -1639,6 +1672,43 @@ def test_public_tab_refusals_do_not_issue_choices(device, monkeypatch, page, rea
     assert str(refused.value) == reason
     assert phone._choice is None and not inputs(phone) and not starts(phone)
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["list", "start", "release"])
+def test_rounded_tabs_bind_the_actual_edges(device, monkeypatch, stage):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
+    original = replies[NAV_UI] = rounded_tabs()
+    changed = original.replace(b"[399,2250]", b"[398,2250]")
+
+    def swap(n):
+        assert n == 1
+        replies[NAV_UI] = changed
+        return b"V"
+
+    if stage == "list":
+
+        def metadata(*args, **kwargs):
+            replies[NAV_UI] = changed
+            return phone.subprocess.CompletedProcess([], 0, stdout=PLAY_GAMES)
+
+        run.side_effect = metadata
+        request = ["play-games"]
+    else:
+        ref = phone.dispatch(["play-games"])["selection"]
+        request = ["play-start", "example.one", ref]
+        if stage == "start":
+            replies[NAV_UI] = changed
+        else:
+            helper.return_value.stdout.read.side_effect = swap
+
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(request)
+    assert str(refused.value) == phone.GAME_UNAVAILABLE
+    assert phone._choice is None and not starts(phone) and not inputs(phone)
+    assert run.call_count == (2 if stage == "release" else 1)
+    assert helper.call_count == int(stage == "release")
+    helper.return_value.communicate.assert_not_called()
 
 
 @pytest.mark.parametrize("reason", ["private", "editable", "other-owner", "changed"])
@@ -2833,16 +2903,25 @@ def test_trusted_resume_masks_private_controller_diagnostics(
     assert not inputs(phone)
 
 
-@pytest.mark.parametrize("has_evidence", [True, False])
+@pytest.mark.parametrize(
+    "page,has_evidence",
+    [
+        (web_tabs(title=False), True),
+        (web_tabs(title=False, help_tab=False), False),
+        (rounded_tabs(title=False), True),
+        (rounded_tabs(title=False, help_tab=False), False),
+        (rounded_tabs().replace(b"[399,2250]", b"[397,2250]"), False),
+    ],
+)
 def test_resume_verifies_webview_tabs_without_exposing_diagnostics(
-    device, monkeypatch, has_evidence
+    device, monkeypatch, page, has_evidence
 ):
     phone, _, _ = trusted_helper(device, monkeypatch, b"AO")
     original = phone.adb.side_effect
 
     def inspect(*cmd, **kwargs):
         if cmd[1:] == NAV_UI:
-            return web_tabs(title=False, help_tab=has_evidence)
+            return page
         return original(*cmd, **kwargs)
 
     phone.adb.side_effect = inspect

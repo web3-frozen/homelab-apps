@@ -1541,8 +1541,8 @@ _INTERACTIVE_CHILD_FLAGS = ("clickable", *_NON_TAB_ACTIONS, *_TAB_STATES)
 def _play_tab(owner: ET.Element) -> PlayTab:
     """Recognize an exact tab or its single noninteractive WebView label."""
     bounds = _node_bounds(owner)
-    if not bounds:
-        raise Refused("play_tabs_bounds")
+    if bounds is None:
+        raise Refused("play_tabs_owner_box")
     if owner.get("class") not in _TAB_ROLES:
         raise Refused("play_tabs_role")
     if (
@@ -1573,7 +1573,9 @@ def _play_tab(owner: ET.Element) -> PlayTab:
         if node.get("enabled") != "true":
             raise Refused("play_tabs_state")
         box = _node_bounds(node)
-        if box is None or not (
+        if box is None:
+            raise Refused("play_tabs_label_box")
+        if not (
             bounds[0] <= box[0] < box[2] <= bounds[2]
             and bounds[1] <= box[1] < box[3] <= bounds[3]
         ):
@@ -1589,6 +1591,35 @@ def _play_tab(owner: ET.Element) -> PlayTab:
         # flags and label structure. Never retain the XML or hash the page.
         hashlib.sha256(ET.tostring(owner, encoding="utf-8")).digest(),
     )
+
+
+def _check_tab_row(tabs: tuple[PlayTab, ...]) -> None:
+    width, height = SEEKER_SIZE
+    _, top, _, bottom = tabs[0].bounds
+    overlaps: list[int] = []
+    for i, tab in enumerate(tabs):
+        left, y, right, end = tab.bounds
+        if y < height * 3 // 4 or not (
+            i * width // 3 < (left + right) // 2 < (i + 1) * width // 3
+        ):
+            raise Refused("play_tabs_position")
+        if (y, end) != (top, bottom):
+            raise Refused("play_tabs_row")
+        if i:
+            overlaps.append(tabs[i - 1].bounds[2] - left)
+    if max(overlaps) <= 0:
+        return
+
+    # WebView can enclose fractional CSS edges before scaling to screen
+    # pixels. Only a regular strip of full-width thirds can share a seam.
+    # Keep every original edge in the proof. Never use these boxes for input.
+    seam = 4
+    if not all(0 <= overlap <= seam for overlap in overlaps) or any(
+        abs(tab.bounds[0] - i * width // 3) > seam
+        or abs(tab.bounds[2] - (i + 1) * width // 3) > seam
+        for i, tab in enumerate(tabs)
+    ):
+        raise Refused("play_tabs_overlap")
 
 
 def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bytes | None]:
@@ -1645,17 +1676,7 @@ def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bytes | None]:
         title = hashlib.sha256(ET.tostring(marker, encoding="utf-8")).digest()
     elif len(tabs) != 3:
         raise Refused("play_title_missing")
-    width, height = SEEKER_SIZE
-    for i, tab in enumerate(tabs):
-        left, top, right, bottom = tab.bounds
-        if (
-            top < height * 3 // 4
-            or not i * width // 3 < (left + right) // 2 < (i + 1) * width // 3
-            or top != tabs[0].bounds[1]
-            or bottom != tabs[0].bounds[3]
-            or (i and left < tabs[i - 1].bounds[2])
-        ):
-            raise Refused("play_tabs_bounds")
+    _check_tab_row(tabs)
     return tabs, title
 
 
