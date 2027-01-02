@@ -171,6 +171,8 @@ means the identity checks passed, and the separate screen checks still apply.
 The diagnostic never grants permission to bypass a refusal. On a lock,
 private mode or a sensitive screen, stop without issuing any input.
 
+#### Game preflight
+
 For an already verified game, use `cli-anything-android --json game --expect "$pkg" preflight`
 to check the current controls once without taking a screenshot. It checks
 identity, binds the request to that package and checks task isolation, input
@@ -191,7 +193,7 @@ following codes. Each stops the operation. None authorizes another probe.
 | `input_changed` | Android's input window or geometry changed. |
 | `observer_busy` | Registration could not reach 175 ms of silence within 1.25 seconds. |
 | `observer_initial` | The initial accessibility window could not be bound stably. |
-| `observer_changed` | The bound observer or its callback barrier could not confirm stability. |
+| `observer_changed` | Android reported a change after binding, or the callback queue could not confirm stability. |
 | `window_changed` | The handset could not confirm the same focused window. |
 
 The initial idle wait runs once with input monitoring active. A changed input
@@ -223,6 +225,8 @@ Do not fall back to another request.
   `task_isolation` and `obstructed` all block the request.
   Stop without trying to dismiss anything. The check concerns the current
   instant and cannot pinpoint the cause of an earlier refusal.
+
+#### Capture and input
 
 In [immersive mode](https://developer.android.com/develop/ui/views/layout/immersive)
 Android can keep the system bar's surface on screen while the app requests
@@ -283,15 +287,19 @@ another capture route.
 - `input_*` concerns Android's input geometry or its availability.
 - `observer_*` and `window_*` concern the temporary UI observer and its
   view of the active windows. A change during capture invalidates the image.
-  Before binding the initial window or reading controls, the helper allows
-  up to 450 ms for a 100 ms quiet period after observer registration.
+  Before binding the initial window or reading controls, the helper waits
+  for the same initial quiet period described under [preflight](#game-preflight).
   The listener starts before the first window query. One initial addition
   on the primary display must match the verified application window ID if
   reported. The helper allows 75 ms for that notification after the ID
   arrives. Other changes, repeated additions and all additions after
   binding invalidate the operation. Before releasing an image or sending
   input it checks that queued listener callbacks have run. If a callback
-  queue check takes longer than 250 ms, the operation stops.
+  queue check takes longer than 250 ms or cannot be scheduled, the operation
+  stops. On a bound window either failure can give the same
+  `observer_changed` result as a content update. The code alone cannot
+  distinguish a moving game, an ad, or a busy callback queue. Extending
+  the initial wait does not address these later failures.
   At startup Android may still be registering the game's accessibility
   window. For one second the helper can refresh window metadata if the
   first application window ID is absent. Android can take longer to answer
