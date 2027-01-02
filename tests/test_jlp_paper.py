@@ -232,6 +232,8 @@ def test_metrics_cover_an_unready_pod_and_a_missing_first_poll():
     assert 'jlp_bot_last_poll_timestamp_seconds{namespace="jlp-hedge-bot"} == 0' in expr["JlpHedgeBotPollStale"]
     assert "jlp_bot_notification_failures_total" in expr["JlpNotificationFailure"]
     assert "jlp_bot_pending" in expr["JlpPendingAction"]
+    assert 'unless (jlp_bot_pacifica_exact_balance_wait{namespace="jlp-hedge-bot"} == 1)' in expr["JlpPendingAction"]
+    assert expr["JlpPacificaExactBalanceWait"].strip() == 'jlp_bot_pacifica_exact_balance_wait{namespace="jlp-hedge-bot"} == 1'
     assert "jlp_bot_account_ok" in expr["JlpAccountUnavailable"]
     assert "kube_deployment_spec_replicas" in expr["JlpHedgeBotDown"]
 
@@ -1298,8 +1300,8 @@ def bind_quota_release(docs, pod, cfg, release):
 def approved_quota_profile():
     docs, pod, cfg, _ = pacifica_docs(live=True)
     release = (
-        "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:c3d0e22897c51b9af46a3cf7ca05bd2c9d10c7cb801ba21b7041fe95e93299b6 "
-        "787cd13d14103e99ae98446fae46ecaae0ab8d33 53254153592/1"
+        "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:95568a7edbe42ee390b5cdc27688ae3fc52cbf45f14f85db2cdbf4be625c3093 "
+        "737b99e6b1ebab03914b4af45c199ca49fdc2b4e 53271929482/1"
     )
     bind_quota_release(docs, pod, cfg, release)
     return docs, pod, cfg, release
