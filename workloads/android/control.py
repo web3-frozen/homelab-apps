@@ -1106,7 +1106,9 @@ def play_label(value: str) -> str:
 
 
 def phone_navigation(
-    *, layers: list[PlayLayer] | None = None
+    *,
+    layers: list[PlayLayer] | None = None,
+    expected_page: tuple[int, str] | None = None,
 ) -> tuple[Surface, list[dict[str, str]]]:
     before: list[PlayLayer] | None = [] if layers is not None else None
     window = (
@@ -1114,6 +1116,10 @@ def phone_navigation(
         if before is not None
         else require_yuu_window()
     )
+    if expected_page is not None and (
+        not before or (_play_task_id(before[0]), window[0]) != expected_page
+    ):
+        raise Refused("Cannot verify the foreground window.")
     try:
         controls = navigation_controls(hierarchy())
     finally:
@@ -1689,14 +1695,18 @@ def trusted_resume() -> dict[str, bool | str]:
     # No task identifiers leave the controller. Check both sides of the
     # hierarchy read under this same private-session lock.
     layers: list[PlayLayer] = []
-    page, items = phone_navigation(layers=layers)
-    if (
-        not layers
-        or _play_task_id(layers[0]) != task
-        or page[0] != (PLAY_COMPONENT if play else HOME_COMPONENT)
-        or on_play_tab(items) != bool(play)
-    ):
-        raise Refused(error)
+    expected = (task, PLAY_COMPONENT if play else HOME_COMPONENT)
+    try:
+        page, items = phone_navigation(layers=layers, expected_page=expected)
+        if (
+            not layers
+            or (_play_task_id(layers[0]), page[0]) != expected
+            or on_play_tab(items) != bool(play)
+        ):
+            raise Refused(error)
+    except Refused:
+        # A failed resume must not identify an obstruction or private field.
+        raise Refused(error) from None
     return {"woke": asleep, "state": "verified_yuu", "cover_dismissed": covered}
 
 

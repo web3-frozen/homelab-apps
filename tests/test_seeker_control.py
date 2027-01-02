@@ -2435,3 +2435,42 @@ def test_playtime_immersive_standalone_binds_activity_and_task(device, field):
     with pytest.raises(phone.Refused):
         phone.dispatch(["tap", 600, 2375])
     assert not inputs(phone)
+
+
+@pytest.mark.parametrize("proof", [14, 17])
+def test_trusted_resume_must_match_proof_before_hierarchy(device, monkeypatch, proof):
+    phone, _replies, launch = trusted_helper(device, monkeypatch, b"AO")
+    launch.return_value.communicate.return_value = (struct.pack(">Q", proof), None)
+    original = phone.adb.side_effect
+
+    def protected(*cmd, **kwargs):
+        if cmd[1:] == NAV_UI:
+            return xml(element("password", extra='password="true"'))
+        return original(*cmd, **kwargs)
+
+    phone.adb.side_effect = protected
+    with pytest.raises(phone.Refused, match="Cannot verify trusted display"):
+        phone.dispatch(["resume-trusted-yuu"])
+    assert not any(c.args[1:] == NAV_UI for c in phone.adb.call_args_list)
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_trusted_resume_masks_private_controller_diagnostics(
+    device, monkeypatch, changed
+):
+    phone, replies, _launch = trusted_helper(device, monkeypatch, b"AO")
+    original = phone.adb.side_effect
+
+    def protected(*cmd, **kwargs):
+        if cmd[1:] == NAV_UI:
+            if changed:
+                replies[WINDOWS] = play_layer(0, PLAY_ACTIVITY, b"beef", task=32)
+            return xml(element("password", extra='password="true"'))
+        return original(*cmd, **kwargs)
+
+    phone.adb.side_effect = protected
+    with pytest.raises(phone.Refused, match="Cannot verify trusted display"):
+        phone.dispatch(["resume-trusted-yuu"])
+    assert sum(c.args[1:] == NAV_UI for c in phone.adb.call_args_list) == 1
+    assert not inputs(phone)
