@@ -124,6 +124,21 @@ the identity of the game without reading its UI. A screenshot or gesture
 can still be refused, for example if a password form is visible. `asleep`,
 `locked`, `not_game`, `obstructed`, `sensitive`, `unsupported` and `unavailable`
 do not include an app name. Stop on private mode or a locked device.
+
+Use the shared [gameplay skill](../../skills/android-gameplay/SKILL.md) for
+board decisions and verified moves. Match the requested game and set `pkg`
+once. Put `--expect` before the subcommand. For example, to check Bloom
+Tiles without creating a screenshot or sending input, run
+
+```bash
+pkg=com.jc.flowermatch.tiles.puzzlegame
+cli-anything-android --json game --expect "$pkg" preflight
+```
+
+Use the intended package for each game. A different verified game gives
+`wrong_game` without returning its name or sending a gesture. Never replace
+`pkg` automatically on a mismatch. The option never launches or switches
+apps. Use `game diagnose` without it for identity diagnostics only.
 Do not ask the owner to keep switching apps to diagnose an unsupported game.
 
 If status keeps returning `obstructed` or `unavailable`, run
@@ -186,12 +201,21 @@ navigation strip. Portrait Taskbars still have to occupy the bottom edge.
 A bar reappearing invalidates the frame. The game itself must still pass
 both visibility checks. Unknown or partially hidden layers block the request.
 
-To take one game-only PNG after checking status, use a private temporary directory.
+For routine play use `cli-anything-android --json game --expect "$pkg" observe`.
+It requires the package, checks status and controls, then requests one
+game-only frame if clear. A refusal stops the sequence. Keep stdout private.
+The result includes `package`, `width`, `height`, `frame` and an absolute
+`path` to a new mode 0600 PNG in a fresh private directory under `/dev/shm`.
+Delete that exact image and its empty directory after inspection, even on
+errors. The image does not expire with the frame. Never use a wildcard.
+
+For callers managing their own new file, the existing screenshot command
+remains available. Never use it to bypass a refusal.
 
 ```bash
 umask 077
 work=$(mktemp -d /dev/shm/seeker.XXXXXXXX)
-cli-anything-android --json game screenshot --output "$work/game.png"
+cli-anything-android --json game --expect "$pkg" screenshot --output "$work/game.png"
 ```
 
 The client creates a new file with mode 0600. It refuses to overwrite a file
@@ -199,13 +223,18 @@ or follow symlinks. The JSON result includes `frame`, `width` and `height`.
 Inspect the image privately. Use the actual pixel coordinates in this PNG
 (600 × 1335 or 1335 × 600, origin at the top left). Avoid status and navigation
 bars. Send **one** intended gesture using the returned reference, for example
-`cli-anything-android --json game tap --frame "$frame" "$x" "$y"`,
-`cli-anything-android --json game swipe --frame "$frame" "$x1" "$y1" "$x2" "$y2" --duration-ms 350`, or
-`cli-anything-android --json game back --frame "$frame"` (UID-targeted `KEYCODE_BACK` to dismiss an in-game overlay or completed interstitial ad).
+`cli-anything-android --json game --expect "$pkg" tap --frame "$frame" "$x" "$y"`,
+`cli-anything-android --json game --expect "$pkg" swipe --frame "$frame" "$x1" "$y1" "$x2" "$y2" --duration-ms 350`, or
+`cli-anything-android --json game --expect "$pkg" back --frame "$frame"` (UID-targeted `KEYCODE_BACK` to dismiss an in-game overlay or completed interstitial ad).
 Swipes take 80–1000 ms. Never use `--app` or generic taps for a game.
 Delete the private image after inspection and keep it out of Git, logs and chat.
 
-If `game screenshot` returns `game_frame_unavailable`, the same failed
+For an in-game ad, prefer a clearly visible close X or Skip. Never guess a
+corner or confuse a multiplier with a close control. Recheck the game after
+one gesture. Count any one-off interaction as spent on dispatch, even if the
+reply is lost. Preserve that fact on handoff without saving the frame.
+
+If capture in `observe` or `screenshot` returns `game_frame_unavailable`, the same failed
 request may include a fixed `check` code. A missing code leaves the cause
 unknown. The CLI writes no PNG on a refusal. Do not retry a gesture or use
 another capture route.
@@ -265,7 +294,7 @@ After a lost response inspect a fresh frame, even when the previous gesture
 looked harmless. An acknowledgement does not prove a game result or a reward.
 There is no autoplay, reward collection or input retry.
 
-During active work `cli-anything-android --json game keep-awake --seconds 180`
+During active work `cli-anything-android --json game --expect "$pkg" keep-awake --seconds 180`
 can run in another terminal. It sends a native activity signal about every
 15 seconds for 1–600 seconds. Every signal checks the original package and
 must pass the same display and UI checks. The controller and handset both
@@ -909,7 +938,8 @@ openssl x509 -in workloads/android/client.crt -noout -dates
 
 To add or refresh the CLI in that environment, install reviewed copies with
 no gestures in flight. Click is already pinned in the client lock. Keep the
-[Android skill](../../skills/cli-anything-android/SKILL.md) in the shared
+[Android skill](../../skills/cli-anything-android/SKILL.md) and
+[gameplay skill](../../skills/android-gameplay/SKILL.md) in the shared
 T3 skills directory. The following links are for the initial installation.
 When updating, verify existing links instead of replacing unrelated files.
 
@@ -920,6 +950,10 @@ install -m 0600 scripts/android_cli.py scripts/android_ui.py "$phone/"
 install -m 0700 scripts/cli-anything-android "$phone/cli-anything-android"
 skill="$HOME/.agents/skills/cli-anything-android"
 install -D -m 0600 skills/cli-anything-android/SKILL.md "$skill/SKILL.md"
+game_skill="$HOME/.agents/skills/android-gameplay"
+for file in SKILL.md agents/openai.yaml references/bloom-tiles.md; do
+  install -D -m 0600 "skills/android-gameplay/$file" "$game_skill/$file"
+done
 for bin in "$HOME/.local/bin" "$HOME/.local/share/t3-harness/bin"; do
   mkdir -p "$bin"
   entry="$bin/cli-anything-android"

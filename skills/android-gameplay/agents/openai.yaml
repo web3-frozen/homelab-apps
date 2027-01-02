@@ -1,0 +1,4 @@
+interface:
+  display_name: "Android Gameplay"
+  short_description: "Play a verified Android game one move at a time"
+  default_prompt: "Use $android-gameplay to inspect my current game and verify one move at a time."

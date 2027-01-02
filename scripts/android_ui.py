@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any
 
 import android_mcp as bridge
@@ -385,7 +386,7 @@ def validate_frame(value: Any, error: str = "invalid_reply") -> str:
     return value
 
 
-def validate_game_package(value: Any) -> str:
+def validate_game_package(value: Any, error: str = "invalid_reply") -> str:
     if (
         not isinstance(value, str)
         or len(value) > 160
@@ -393,7 +394,7 @@ def validate_game_package(value: Any) -> str:
         or value == YUU
         or value.startswith(("android.", "com.android.", "com.google.android."))
     ):
-        raise Failure("invalid_reply")
+        raise Failure(error)
     return value
 
 
@@ -640,6 +641,7 @@ def diagnostics(action: str) -> dict[str, Any]:
 class Phone:
     def __init__(self, app: str = YUU, timeout: int = 20):
         self.app = app
+        self.expected_game: str | None = None
         self.timeout = timeout
         self.effect: str | None = None
         self.viewport: tuple[int, int] | None = None
@@ -801,7 +803,20 @@ class Phone:
         self.effect = "acknowledged"
 
     def game_status(self) -> dict[str, Any]:
-        return parse_game_status(read("game-status"))
+        status = parse_game_status(read("game-status"))
+        if (
+            self.expected_game is not None
+            and status["state"] == "ready"
+            and status["package"] != self.expected_game
+        ):
+            raise Failure("wrong_game")
+        return status
+
+    def require_game(self) -> dict[str, Any]:
+        status = self.game_status()
+        if status["state"] != "ready":
+            raise Failure(status["state"])
+        return status
 
     def game_diagnose(self) -> dict[str, str]:
         raw = read("game-diagnose")
@@ -812,34 +827,54 @@ class Phone:
             raise Failure("invalid_reply")
         return {"check": code}
 
+    def _game_frame(self, *, preflight: bool) -> tuple[dict[str, Any], bytes]:
+        status = self.require_game()
+        package = status["package"]
+        if preflight:
+            self._check_controls(package)
+        return parse_game_screen(
+            read("game-screen", package), package, status["width"], status["height"]
+        )
+
     def game_screenshot(self, output: str) -> dict[str, Any]:
         path, filename = normalize_output(output)
         check_output_new(path)
-        status = self.game_status()
-        if status["state"] != "ready":
-            raise Failure(status["state"])
-        package = status["package"]
-        width, height = status["width"], status["height"]
-        meta, data = parse_game_screen(
-            read("game-screen", package), package, width, height
-        )
+        meta, data = self._game_frame(preflight=False)
         write_new_file(path, data)
         return {**meta, "filename": filename}
 
-    def game_preflight(self) -> dict[str, str]:
-        status = self.game_status()
-        if status["state"] != "ready":
-            raise Failure(status["state"])
-        check = parse_game_preflight(read("game-preflight", status["package"]))
+    def game_observe(self) -> dict[str, Any]:
+        if self.expected_game is None:
+            raise Failure("expected_game_required")
+        # Pin both reads to one verified identity. A changed app, size or
+        # refusal leaves no local image. Never retry a capture or send input.
+        meta, data = self._game_frame(preflight=True)
+        try:
+            folder = Path(mkdtemp(prefix="android-game-", dir="/dev/shm"))
+        except OSError:
+            raise Failure("invalid_output") from None
+        path = folder / "game.png"
+        try:
+            write_new_file(path, data)
+        except BaseException:
+            try:
+                folder.rmdir()
+            except OSError:
+                raise Failure("check_partial_output") from None
+            raise
+        return {**meta, "path": str(path)}
+
+    def _check_controls(self, package: str) -> dict[str, str]:
+        check = parse_game_preflight(read("game-preflight", package))
         if check != "controls_clear":
             raise PreflightRefused(check)
         return {"check": check}
 
+    def game_preflight(self) -> dict[str, str]:
+        return self._check_controls(self.require_game()["package"])
+
     def game_keep_awake(self, seconds: int) -> dict[str, int]:
-        status = self.game_status()
-        if status["state"] != "ready":
-            raise Failure(status["state"])
-        package = status["package"]
+        package = self.require_game()["package"]
         deadline = time.monotonic() + seconds
         until_ms = time.time_ns() // 1_000_000 + seconds * 1000
         signals = 0

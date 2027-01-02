@@ -811,3 +811,428 @@ def test_partial_file_removed_on_write_failure(tmp_path, monkeypatch):
     with pytest.raises(android_ui.Failure, match="invalid_output"):
         android_ui.write_new_file(path, b"dummy")
     assert not path.exists()
+
+
+GAME_A = "com.acme.racer"
+GAME_B = "org.example.puzzle"
+OBSERVE_FRAME = "abcdef0123456789abcdef01"
+PINNED = ("game", "--expect", GAME_A)
+GESTURES = [
+    (["tap", "--frame", FRAME, "1", "2"], call("game-tap", FRAME, 1, 2)),
+    (
+        ["swipe", "--frame", FRAME, "1", "2", "3", "4"],
+        call("game-swipe", FRAME, 1, 2, 3, 4, 350),
+    ),
+    (["back", "--frame", FRAME], call("game-back", FRAME)),
+]
+
+
+def ready_status(package, width=600, height=1335):
+    return {**READY, "package": package, "width": width, "height": height}
+
+
+@pytest.fixture
+def observation(phone, monkeypatch, tmp_path):
+    """Use a private stand-in for /dev/shm without enumerating other sessions."""
+    state, send = phone
+    state["game-status"] = ready_status(GAME_A)
+    state["game-preflight"] = {"check": "controls_clear"}
+    state["game-screen"] = screen_reply(package=GAME_A)
+    create = android_ui.mkdtemp
+
+    def private_dir(*, prefix, dir):
+        assert dir == "/dev/shm" and prefix == "android-game-"
+        return create(prefix=prefix, dir=tmp_path)
+
+    monkeypatch.setattr(android_ui, "mkdtemp", private_dir)
+    return state, send, tmp_path
+
+
+def test_observe_requires_expect_without_rpc(phone, capsys):
+    _, send = phone
+    result = run(capsys, "game", "observe", success=False)
+    assert result == {"ok": False, "error": "expected_game_required"}
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "package",
+    [
+        "",
+        "game",
+        "com.example.game!",
+        ".com.example",
+        "com..example",
+        "com.example.",
+        "1com.example",
+        "x." + "a" * 159,
+        "com.android.vending",
+        "com.google.android.gms",
+        "com.android.systemui",
+        "com.yuurewards.app",
+        "android.foo",
+        "com.android.foo",
+        "com.google.android.foo",
+    ],
+)
+def test_expect_observe_rejects_invalid_or_protected_package(phone, capsys, package):
+    _, send = phone
+    result = run(capsys, "game", "--expect", package, "observe", success=False)
+    assert result == {"ok": False, "error": "invalid_package"}
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("package", [GAME_A, GAME_B])
+@pytest.mark.parametrize("width,height", [(600, 1335), (1335, 600)])
+def test_expect_observe_writes_private_frame(
+    observation, capsys, package, width, height
+):
+    state, send, root = observation
+    state["game-status"] = ready_status(package, width, height)
+    state["game-screen"] = screen_reply(
+        width, height, package=package, frame=OBSERVE_FRAME
+    )
+    result = run(capsys, "game", "--expect", package, "observe")
+    path = Path(result["path"])
+    assert result == {
+        "ok": True,
+        "package": package,
+        "width": width,
+        "height": height,
+        "frame": OBSERVE_FRAME,
+        "path": str(path),
+    }
+    assert path.parent.parent == root and path.name == "game.png"
+    assert stat.S_ISDIR(path.parent.lstat().st_mode)
+    assert stat.S_IMODE(path.parent.stat().st_mode) & 0o777 == 0o700
+    assert stat.S_ISREG(path.lstat().st_mode)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert path.read_bytes() == make_png(width, height)
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-preflight", package),
+        call("game-screen", package),
+    ]
+    path.unlink()
+    path.parent.rmdir()
+    assert not list(root.iterdir())
+
+
+@pytest.mark.parametrize("stage", ["mkdir", "write", "partial"])
+def test_observe_storage_failure_is_private(observation, capsys, monkeypatch, stage):
+    _, send, root = observation
+    if stage == "mkdir":
+        monkeypatch.setattr(
+            android_ui, "mkdtemp", Mock(side_effect=OSError("private path"))
+        )
+    elif stage == "write":
+        monkeypatch.setattr(
+            android_ui.os, "write", Mock(side_effect=OSError("disk full"))
+        )
+    else:
+
+        def interrupted(path, data):
+            # A different file could have arrived. Never remove it recursively.
+            (path.parent / "unrelated").touch()
+            raise android_ui.Failure("invalid_output")
+
+        monkeypatch.setattr(android_ui, "write_new_file", interrupted)
+    result = run(capsys, *PINNED, "observe", success=False)
+    assert result == {
+        "ok": False,
+        "error": "check_partial_output" if stage == "partial" else "invalid_output",
+    }
+    assert send.call_count == 3
+    if stage == "partial":
+        assert len(list(root.glob("*/unrelated"))) == 1
+    else:
+        assert not list(root.iterdir())
+
+
+@pytest.mark.parametrize("args", [["observe"], *[args for args, _ in GESTURES]])
+def test_pinned_commands_respect_gesture_lock(phone, capsys, args):
+    _, send = phone
+    with Path(cli.__file__).open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = run(capsys, *PINNED, *args, success=False)
+    assert result == {"ok": False, "error": "cli_busy"}
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("args", [["observe"], *[args for args, _ in GESTURES]])
+@pytest.mark.parametrize("state_name", sorted(android_ui.GAME_STATES))
+def test_pinned_commands_require_ready_status(observation, capsys, state_name, args):
+    state, send, root = observation
+    state["game-status"] = {"state": state_name}
+    assert run(capsys, *PINNED, *args, success=False) == {
+        "ok": False,
+        "error": state_name,
+    }
+    assert not list(root.iterdir())
+    assert send.call_args_list == [call("game-status")]
+
+
+@pytest.mark.parametrize(
+    "verb,reply,error",
+    [
+        *(
+            ("game-status", reply, error)
+            for reply, error in [
+                (bridge.ToolError("Private mode. Operator in control."), "private"),
+                (bridge.ToolError("Game check unavailable."), "game_check_unavailable"),
+                (bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
+                (None, "invalid_reply"),
+                ({"state": "ready", "package": GAME_A}, "invalid_reply"),
+                (
+                    {
+                        "state": "ready",
+                        "package": GAME_A,
+                        "width": 601,
+                        "height": 1335,
+                    },
+                    "invalid_reply",
+                ),
+                (
+                    {**ready_status(GAME_A), "extra": "private diagnostic"},
+                    "invalid_reply",
+                ),
+                ({"state": "unknown"}, "invalid_reply"),
+            ]
+        ),
+        *(
+            ("game-preflight", reply, error)
+            for reply, error in [
+                (bridge.ToolError("Private mode. Operator in control."), "private"),
+                (bridge.ToolError("Game check unavailable."), "game_check_unavailable"),
+                (bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
+                (None, "invalid_reply"),
+                ({}, "invalid_reply"),
+                ({"check": []}, "invalid_reply"),
+                ({"check": "ready"}, "invalid_reply"),
+                ({"check": "controls_clear "}, "invalid_reply"),
+                ({"check": "controls_clear", "package": GAME_A}, "invalid_reply"),
+                (
+                    {"check": "controls_policy", "extra": "private diagnostic"},
+                    "invalid_reply",
+                ),
+            ]
+        ),
+        *(
+            ("game-screen", reply, error)
+            for reply, error in [
+                (bridge.ToolError("Private mode. Operator in control."), "private"),
+                (
+                    bridge.ToolError("Game capture failed. controls_policy extra"),
+                    "bridge_unavailable",
+                ),
+                (bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
+                (None, "invalid_reply"),
+                ({}, "invalid_reply"),
+                (
+                    screen_reply(package=GAME_A) | {"extra": "private diagnostic"},
+                    "invalid_reply",
+                ),
+                (screen_reply(package=GAME_B), "invalid_reply"),
+                (screen_reply(package=GAME_A) | {"width": 601}, "invalid_reply"),
+                (
+                    screen_reply(package=GAME_A) | {"frame": FRAME.upper()},
+                    "invalid_reply",
+                ),
+                (
+                    screen_reply(package=GAME_A) | {"png": "not-base64!"},
+                    "invalid_reply",
+                ),
+                (screen_reply(package=GAME_A) | {"png": ""}, "invalid_reply"),
+                (
+                    {
+                        k: v
+                        for k, v in screen_reply(package=GAME_A).items()
+                        if k != "png"
+                    },
+                    "invalid_reply",
+                ),
+                (
+                    screen_reply(
+                        image=make_png(1335, 600), package=GAME_A, frame=OBSERVE_FRAME
+                    ),
+                    "invalid_reply",
+                ),
+            ]
+        ),
+    ],
+)
+def test_observe_rejects_malformed_or_lost_reply(
+    observation, capsys, verb, reply, error
+):
+    state, send, root = observation
+    state[verb] = reply
+    result = run(capsys, *PINNED, "observe", success=False)
+    assert result == {"ok": False, "error": error}
+    assert not list(root.iterdir())
+    sequence = [
+        call("game-status"),
+        call("game-preflight", GAME_A),
+        call("game-screen", GAME_A),
+    ]
+    assert (
+        send.call_args_list
+        == sequence[: ["game-status", "game-preflight", "game-screen"].index(verb) + 1]
+    )
+
+
+@pytest.mark.parametrize("check", sorted(android_ui.GAME_PREFLIGHT_CHECKS))
+@pytest.mark.parametrize("verb", ["preflight", "observe"])
+def test_pinned_controls_denials_stop_before_capture(observation, capsys, check, verb):
+    state, send, root = observation
+    state["game-preflight"] = {"check": check}
+    result = run(capsys, *PINNED, verb, success=False)
+    assert result == {"ok": False, "error": "game_preflight_blocked", "check": check}
+    assert not list(root.iterdir())
+    assert send.call_args_list == [call("game-status"), call("game-preflight", GAME_A)]
+
+
+@pytest.mark.parametrize("check", sorted(android_ui.CAPTURE_CHECKS))
+def test_observe_capture_denials_leave_no_image(observation, capsys, check):
+    state, send, root = observation
+    state["game-screen"] = bridge.ToolError("Game capture failed. " + check)
+    result = run(capsys, *PINNED, "observe", success=False)
+    assert result == {"ok": False, "error": "game_frame_unavailable", "check": check}
+    assert not list(root.iterdir())
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-preflight", GAME_A),
+        call("game-screen", GAME_A),
+    ]
+
+
+def test_expect_scoped_keep_awake_uses_expected_package(phone, capsys, monkeypatch):
+    state, send = phone
+    state["game-status"] = ready_status(GAME_A)
+    tick = [0.0]
+    delays = []
+
+    def advance(delay):
+        delays.append(delay)
+        tick[0] += delay
+
+    from android_ui import time as ui_time
+
+    monkeypatch.setattr(ui_time, "monotonic", lambda: tick[0])
+    monkeypatch.setattr(ui_time, "time_ns", lambda: int((tick[0] + 1) * 1_000_000_000))
+    monkeypatch.setattr(ui_time, "sleep", advance)
+    result = run(
+        capsys,
+        "game",
+        "--expect",
+        GAME_A,
+        "keep-awake",
+        "--seconds",
+        "1",
+    )
+    assert result == {"ok": True, "signals": 1}
+    assert delays == [1]
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-activity", GAME_A, 2000),
+    ]
+
+
+@pytest.mark.parametrize("package", [GAME_A, GAME_B])
+@pytest.mark.parametrize("args,gesture", GESTURES)
+def test_pinned_gesture_once_and_stop_on_switch(capsys, phone, package, args, gesture):
+    state, send = phone
+    state["game-status"] = ready_status(package)
+    assert run(capsys, "game", "--expect", package, *args) == {"ok": True}
+    assert send.call_args_list == [call("game-status"), gesture]
+    send.reset_mock()
+    state["game-status"] = dict(READY)
+    assert run(capsys, "game", "--expect", package, *args, success=False) == {
+        "ok": False,
+        "error": "wrong_game",
+    }
+    assert send.call_args_list == [call("game-status")]
+
+
+@pytest.mark.parametrize("args,gesture", GESTURES)
+def test_pinned_gesture_validates_frame_before_rpc(phone, capsys, args, gesture):
+    _, send = phone
+    invalid = [args[0], "--frame", FRAME.upper(), *args[3:]]
+    assert run(capsys, *PINNED, *invalid, success=False) == {
+        "ok": False,
+        "error": "invalid_frame",
+    }
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("args,gesture", GESTURES)
+@pytest.mark.parametrize(
+    "reply",
+    [
+        bridge.ToolError("lost reply"),
+        {"ok": 1},
+        {"ok": True, "extra": "private diagnostic"},
+        None,
+    ],
+)
+def test_pinned_gesture_unknown_effect_never_retries(
+    phone, capsys, args, gesture, reply
+):
+    state, send = phone
+    state["game-status"] = ready_status(GAME_A)
+    state["game-" + args[0]] = reply
+    result = run(capsys, *PINNED, *args, success=False)
+    assert result == {"ok": False, "error": "check_before_retry", "effect": "unknown"}
+    assert send.call_args_list == [call("game-status"), gesture]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["status"],
+        ["preflight"],
+        ["observe"],
+        ["screenshot"],
+        ["keep-awake", "--seconds", "1"],
+    ],
+)
+def test_pinned_reads_and_activity_stop_on_switch(observation, capsys, args):
+    state, send, root = observation
+    state["game-status"] = ready_status(GAME_B)
+    if args == ["screenshot"]:
+        args = [*args, "--output", str(root / "out.png")]
+    assert run(capsys, *PINNED, *args, success=False) == {
+        "ok": False,
+        "error": "wrong_game",
+    }
+    assert not list(root.iterdir())
+    assert send.call_args_list == [call("game-status")]
+
+
+def test_pinned_status_preflight_and_custom_output(observation, capsys):
+    state, send, root = observation
+    assert run(capsys, *PINNED, "status") == {"ok": True, **ready_status(GAME_A)}
+    assert run(capsys, *PINNED, "preflight") == {"ok": True, "check": "controls_clear"}
+    path = root / "custom.png"
+    run(capsys, *PINNED, "screenshot", "--output", str(path))
+    assert path.read_bytes() == make_png()
+    state["game-screen"] = screen_reply(package=GAME_B)
+    other = root / "other.png"
+    result = run(capsys, *PINNED, "screenshot", "--output", str(other), success=False)
+    assert result == {"ok": False, "error": "invalid_reply"}
+    assert not other.exists()
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-status"),
+        call("game-preflight", GAME_A),
+        call("game-status"),
+        call("game-screen", GAME_A),
+        call("game-status"),
+        call("game-screen", GAME_A),
+    ]
+
+
+def test_expect_rejects_on_diagnose_without_rpc(phone, capsys):
+    _, send = phone
+    result = run(capsys, *PINNED, "diagnose", success=False)
+    assert result["error"] == "usage"
+    send.assert_not_called()
