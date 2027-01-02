@@ -229,6 +229,8 @@ def test_preflight_has_no_frame_no_touch_and_no_activity(device):
         (b"!window_changed", "changing"),
         (b"!controls_changed", "changing"),
         (b"!controls_owner", "obstructed"),
+        (b"!controls_root", "unavailable"),
+        (b"!controls_child", "unavailable"),
         (b"!controls_clear", "unavailable"),
         (b"!controls_embedded\\n", "unavailable"),
         (b"!private.example", "unavailable"),
@@ -246,12 +248,26 @@ def test_preflight_denial_is_fixed_and_never_grants_an_action(device, reply, che
     assert u.released == [5] and g._frame is None
 
 
+@pytest.mark.parametrize(
+    "early,check",
+    [
+        (b"!task_isolation", "task_isolation"),
+        (b"!input_changed", "changing"),
+        (b"!input_changed!", "unavailable"),
+        (b"!controls_embedded", "unavailable"),
+        (b"!observer_changed", "unavailable"),
+        (b"!controls_clear", "unavailable"),
+    ],
+)
+def test_preflight_early_failure_never_releases_the_observer(device, early, check):
+    c, g, u = device
+    u.first = early
+    assert c.dispatch(["game-preflight", GAME]) == {"check": check}
+    assert not u.released and g._frame is None
+
+
 def test_preflight_failure_modes(device):
     c, g, u = device
-    u.first = b"!task_isolation"
-    assert c.dispatch(["game-preflight", GAME]) == {"check": "task_isolation"}
-    assert not u.released
-    u.first = b"0"
     u.result = 1
     assert c.dispatch(["game-preflight", GAME]) == {"check": "unavailable"}
     u.result = 0

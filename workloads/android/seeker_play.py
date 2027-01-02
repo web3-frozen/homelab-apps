@@ -70,15 +70,18 @@ CAPTURE_CHECKS = frozenset(
 _CAPTURE_MARKERS = {b"!" + code.encode("ascii"): code for code in CAPTURE_CHECKS}
 # Preflight accepts its own fixed denial markers. No marker is a success,
 # and snapshot diagnostics are impossible on this path.
+_PREFLIGHT_EARLY_MARKERS = {
+    b"!task_isolation": "task_isolation",
+    b"!input_changed": "changing",
+}
 _PREFLIGHT_MARKERS = {
+    **_PREFLIGHT_EARLY_MARKERS,
     b"!controls_embedded": "controls_embedded",
     b"!controls_policy": "controls_policy",
     b"!controls_limit": "controls_limit",
-    b"!task_isolation": "task_isolation",
     b"!controls_owner": "obstructed",
     b"!observer_changed": "changing",
     b"!controls_changed": "changing",
-    b"!input_changed": "changing",
     b"!window_changed": "changing",
 }
 _MARKER_LIMIT = max(map(len, _CAPTURE_MARKERS.keys() | _PREFLIGHT_MARKERS.keys()))
@@ -519,10 +522,9 @@ def run(
                     if not part:
                         if action == "game-preflight":
                             # The observer has not been released yet.
-                            check = (
-                                "task_isolation" if marker == b"!task_isolation" else ""
+                            raise Blocked(
+                                "unavailable", _PREFLIGHT_EARLY_MARKERS.get(marker, "")
                             )
-                            raise Blocked("unavailable", check)
                         raise Blocked("unavailable", _CAPTURE_MARKERS.get(marker, ""))
                     marker += part
                 raise Blocked("unavailable")

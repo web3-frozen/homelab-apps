@@ -163,8 +163,9 @@ reply. The command returns no labels, app name, digest, image or frame.
   Leave the screen alone. After a transition in a known game, allow it to
   settle before a separate, bounded preflight. Never loop on a refusal.
 - `controls_limit` means control data exceeded a size or traversal limit.
-  `controls_policy` includes other policy refusals and incomplete reads.
-  `task_isolation`, `obstructed` and `unavailable` also block the request.
+  `controls_policy` means a control failed a privacy or validation check.
+  A missing root or child node yields `unavailable`. This code,
+  `task_isolation` and `obstructed` all block the request.
   Stop without trying to dismiss anything. The check concerns the current
   instant and cannot pinpoint the cause of an earlier refusal.
 
