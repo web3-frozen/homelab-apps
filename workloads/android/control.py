@@ -1379,7 +1379,11 @@ def _game_request(
             check=False,
             timeout=display_timeout(20),
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        if surface is not None and launch is None:
+            raise Refused("Playtime verification timed out.") from None
+        raise Refused(error) from None
+    except OSError:
         raise Refused(error) from None
     if result.returncode or len(result.stdout) > 16384:
         raise Refused(error)
@@ -1526,7 +1530,11 @@ def _play_tab(owner: ET.Element) -> PlayTab:
     label_bounds = bounds
     for node in owner.iter("node"):
         if node is not owner and (
-            node.get("clickable") == "true" or node.get("resource-id")
+            node.get("resource-id")
+            or any(
+                node.get(flag, "false") != "false"
+                for flag in ("clickable", "long-clickable", "scrollable", "checkable")
+            )
         ):
             raise Refused("play_tabs_ambiguous")
         values = {node.get(k, "").strip() for k in ("text", "content-desc")} - {""}
@@ -1560,7 +1568,11 @@ def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bool]:
     labels = False
     for node in tree.iter("node"):
         rid = node.get("resource-id", "")
-        if rid == PLAY_TILE or node.get("class") == "android.widget.EditText":
+        if (
+            rid == PLAY_TILE
+            or node.get("editable", "false") != "false"
+            or node.get("class", "").endswith(("EditText", "AutoCompleteTextView"))
+        ):
             raise Refused("play_tabs_ambiguous")
         for field in ("text", "content-desc"):
             text = node.get(field, "").strip()
@@ -1671,6 +1683,12 @@ def play_games(
         if _game_request(surface=surface, launch=launch) != b"S":
             raise Refused(GAME_UNAVAILABLE)
         return {"ok": True}
+    except subprocess.TimeoutExpired:
+        # A read timeout never issues a choice. Do not infer the result of a
+        # start from a timeout, even if the last known page was still public.
+        if start:
+            raise Refused(GAME_UNAVAILABLE) from None
+        raise Refused("Playtime verification timed out.") from None
     finally:
         _display_deadline.reset(budget)
 

@@ -31,7 +31,8 @@ From a known Playtime page use `cli-anything-android --json yuu installed-games`
 directly. Its public tab checks also recognize a label inside its button.
 `play_no_tabs`, `play_title_only`, `play_labels_only`, `play_tabs_partial` and
 `play_title_missing` indicate missing public markers. Other `play_tabs_*`
-codes, `play_tab_unverified` and `navigation_limit` also block selection.
+codes, `play_tab_unverified`, `play_task_unverified`, `play_check_timeout`,
+`controller_rejected` and `navigation_limit` also block selection.
 Record only the code. Leave the screen untouched until the state changes.
 Do not infer an empty list, a network outage or permission to tap.
 

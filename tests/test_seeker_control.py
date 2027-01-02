@@ -1660,6 +1660,65 @@ def test_playtime_marker_diagnostics_require_a_public_stable_window(
     run.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        'long-clickable="true"',
+        'scrollable="true"',
+        'checkable="true"',
+        'editable="true"',
+        'class="android.widget.AutoCompleteTextView"',
+        'class="android.widget.MultiAutoCompleteTextView"',
+        'class="com.google.android.material.textfield.TextInputEditText"',
+    ],
+)
+@pytest.mark.parametrize("resume", [False, True])
+def test_playtime_rejects_interactive_children_and_editable_fields(
+    device, monkeypatch, attribute, resume
+):
+    if resume:
+        phone, _, _ = trusted_helper(device, monkeypatch, b"AO")
+    else:
+        phone, _, run = game_list_page(device, monkeypatch)
+    original = phone.adb.side_effect
+
+    def inspect(*cmd, **kwargs):
+        if cmd[1:] != NAV_UI:
+            return original(*cmd, **kwargs)
+        if attribute.startswith(("class=", "editable=")):
+            field = element("", extra=attribute).encode()
+            return web_tabs().replace(b"</hierarchy>", field + b"</hierarchy>")
+        return web_tabs().replace(
+            b'clickable="false"', b'clickable="false" ' + attribute.encode(), 1
+        )
+
+    phone.adb.side_effect = inspect
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["resume-trusted-yuu" if resume else "play-games"])
+    assert str(refused.value) == (
+        "Cannot verify trusted display." if resume else "play_tabs_ambiguous"
+    )
+    if not resume:
+        run.assert_not_called()
+    assert not starts(phone) and not inputs(phone) and phone._choice is None
+
+
+@pytest.mark.parametrize("stage", ["tree", "game-list"])
+def test_playtime_read_timeout_has_no_selection_or_private_detail(
+    device, monkeypatch, stage
+):
+    phone, _, run = game_list_page(device, monkeypatch)
+    timeout = phone.subprocess.TimeoutExpired("private", 2)
+    if stage == "tree":
+        monkeypatch.setattr(phone, "read_hierarchy", Mock(side_effect=timeout))
+    else:
+        run.side_effect = timeout
+    with pytest.raises(phone.Refused, match="^Playtime verification timed out[.]$"):
+        phone.dispatch(["play-games"])
+    assert phone._choice is None and not inputs(phone) and not starts(phone)
+    assert phone._display_deadline.get() is None
+
+
 @pytest.mark.parametrize("when", ["after-list", "before-start", "release"])
 def test_playtime_change_invalidates_selection_even_on_same_task(
     device, monkeypatch, when

@@ -349,8 +349,18 @@ def read(action: str, *args: str | int) -> Any:
             raise Failure("private") from None
         if message == "Game check unavailable.":
             raise Failure("game_check_unavailable") from None
-        if action == "play-games" and message in PLAY_TAB_CHECKS:
-            raise Failure(message) from None
+        if action == "play-games":
+            if message in PLAY_TAB_CHECKS:
+                raise Failure(message) from None
+            if message == "Cannot verify Playtime task.":
+                raise Failure("play_task_unverified") from None
+            if message in (
+                "Display activity expired.",
+                "Playtime verification timed out.",
+            ):
+                raise Failure("play_check_timeout") from None
+            if message == "Invalid request or timed out device operation.":
+                raise Failure("controller_rejected") from None
         if (
             action in ("ui", "play-games")
             and message == "Cannot verify the yuu Play tab."

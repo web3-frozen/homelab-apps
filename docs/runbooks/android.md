@@ -131,8 +131,11 @@ public page could not be established. `play_tabs_ambiguous`,
 `play_tabs_state`, `play_tabs_labels` and `play_tabs_bounds` mean a control
 failed verification. Older controllers may return `play_tab_unverified`.
 All of these stop selection. A filtered view that exceeds the permitted
-size returns `navigation_limit`. None of these errors establishes the number
-of installed games or the contents of a tab.
+size returns `navigation_limit`. `play_task_unverified` indicates a failed
+task check and `play_check_timeout` indicates a read timeout. An older
+controller can return `controller_rejected` for either an invalid request
+or a timeout. None of these errors establishes the number of installed
+games or the contents of a tab. A lost launch reply remains uncertain.
 
 Keep the device dedicated and do not switch apps during a session. The
 viewer checks the foreground window, its bounds, obstructions and its
