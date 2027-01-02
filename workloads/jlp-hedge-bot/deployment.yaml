@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: jlp-hedge-bot
   annotations:
-    jlp.dummysui.monster/proof-quota: prepare
+    jlp.dummysui.monster/proof-quota: verified-sha256:84e9cfa433984eec4c7963bcb021eab5eec453ec303b2b04d5f427b0ff599506
   labels:
     app: jlp-hedge-bot
     app.kubernetes.io/name: jlp-hedge-bot
@@ -111,6 +111,11 @@ spec:
                 secretKeyRef:
                   name: jlp-pacifica-telegram-8db7fa62ca750ce6f0d735fc79896263
                   key: TELEGRAM_CHAT_ID
+            - name: PACIFICA_API_CONFIG_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jlp-pacifica-quota-862c41311b67a6e67f07b039c83f1372
+                  key: PACIFICA_API_CONFIG_KEY
 
           resources:
             requests:
