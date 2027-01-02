@@ -501,9 +501,10 @@ attempts. Do not interrupt unsaved play, sign-in or a sensitive view.
    launching only the installed Play copy of yuu. The controller never
    sends a second launch when the acknowledgement arrives. Use
    `cli-anything-android --json health` to confirm the actual foreground.
-2. From the verified yuu home or Playtime, use
-   `cli-anything-android --json yuu games --active`. On the public Playtime
-   page run `cli-anything-android --json yuu installed-games`. The client
+2. From the verified yuu home, enter Playtime with
+   `cli-anything-android --json yuu games --active`. If already on Playtime,
+   skip that navigation step. Run `cli-anything-android --json yuu installed-games`
+   directly on the public Playtime page. The client
    receives only game package IDs and, for a nonempty result, a single-use
    selection. This is a list of launchable Play games on the device.
    It does not identify yuu campaigns, uninstalled offers or rewards.
