@@ -238,13 +238,11 @@ public final class SeekerGame {
         String result = installedGames(pm, System.currentTimeMillis());
         if (result == null) return;
         Intent target = null;
-        long deadline = 0;
         IActivityTaskManager tasks = ActivityTaskManager.getService();
         if (launch) {
             // No package, component or intent crosses the input boundary.
             // Select by index only inside this freshly reverified game list.
             int index = in.readUnsignedByte();
-            deadline = in.readLong();
             byte[] expected = new byte[32];
             in.readFully(expected);
             byte[] actual = MessageDigest.getInstance("SHA-256").digest(result.getBytes(StandardCharsets.US_ASCII));
@@ -264,8 +262,18 @@ public final class SeekerGame {
             System.out.print(result);
             return;
         }
-        long now = System.currentTimeMillis();
-        if (deadline <= now || deadline > now + 60000) return;
+        // The controller re-reads both the visible windows and public
+        // Playtime controls after this marker, before releasing the start.
+        // Charge the entire round trip against its remaining monotonic
+        // budget. Host and handset wall clocks need not agree.
+        long ready = SystemClock.elapsedRealtime();
+        System.out.write('V');
+        System.out.flush();
+        if (in.read() != 1) return;
+        int remaining = in.readInt();
+        if (remaining <= 0 || remaining > 60000 || installedTask(trust, windows, overHome) != task) return;
+        long waited = SystemClock.elapsedRealtime() - ready;
+        if (waited < 0 || waited >= remaining || waited >= 15000) return;
         int status = tasks.startActivityAsUser(null, "com.android.shell", null, target, null,
                 null, null, -1, 0, null, null, 0);
         if (status == ActivityManager.START_SUCCESS || status == ActivityManager.START_TASK_TO_FRONT

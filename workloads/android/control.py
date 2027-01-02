@@ -1058,7 +1058,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "09e872e597c1ee52becb6f8226794a9f7523a45f0f90e105287cd8c0668edd5d"
+GAME_DIGEST = "14b42943304531b6839c6bd50372a4dc84436d6e07cd99f501925d2ae87d4a2a"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
@@ -1092,6 +1092,49 @@ class GameLaunch(NamedTuple):
     digest: bytes
 
 
+def _release_game(
+    command: str, payload: bytes, surface: GameSurface, launch: GameLaunch
+) -> bytes:
+    """Release exactly one start only after the game's metadata is verified."""
+    with subprocess.Popen(
+        [*adb_prefix(), "shell", "-T", command],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+    ) as proc:
+        try:
+            if (
+                proc.stdin is None
+                or proc.stdout is None
+                or proc.stdin.write(payload) != len(payload)
+                or not select.select([proc.stdout], [], [], display_timeout(10))[0]
+                or proc.stdout.read(1) != b"V"
+                or _play_surface() != surface
+                or STATE.stat().st_mtime_ns != launch.epoch
+            ):
+                raise Refused(GAME_UNAVAILABLE)
+            remaining_ms = int((launch.until - time.monotonic()) * 1000)
+            if not 0 < remaining_ms <= 60000:
+                raise Refused(GAME_UNAVAILABLE)
+            output, _ = proc.communicate(
+                input=struct.pack(">Bi", 1, remaining_ms), timeout=display_timeout(5)
+            )
+            if proc.returncode or output != b"S":
+                raise Refused(GAME_UNAVAILABLE)
+            return output
+        finally:
+            if proc.poll() is None:
+                # EOF before release cannot start a game. The remote trap
+                # removes this invocation's temporary DEX on exit.
+                if proc.stdin is not None:
+                    proc.stdin.close()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
 def _game_request(
     *, surface: GameSurface | None = None, launch: GameLaunch | None = None
 ) -> bytes:
@@ -1118,15 +1161,14 @@ def _game_request(
                 command += "-home"
             payload += struct.pack(">i", surface.task)
         if launch is not None:
-            remaining_ms = int((launch.until - time.monotonic()) * 1000)
             if (
                 surface is None
-                or not 0 < remaining_ms <= 60000
+                or time.monotonic() >= launch.until
                 or STATE.stat().st_mtime_ns != launch.epoch
             ):
                 raise Refused(error)
-            deadline = time.time_ns() // 1_000_000 + remaining_ms
-            payload += struct.pack(">Bq", launch.position, deadline) + launch.digest
+            payload += bytes([launch.position]) + launch.digest
+            return _release_game(command, payload, surface, launch)
         result = subprocess.run(
             [*adb_prefix(), "shell", "-T", command],
             input=payload,
@@ -1260,7 +1302,7 @@ def play_games(
             raise Refused(GAME_UNAVAILABLE)
         raw = _game_request(surface=surface)
         games = _parse_games(raw)
-        if _play_surface() != surface:
+        if not start and _play_surface() != surface:
             raise Refused(GAME_UNAVAILABLE)
         epoch = STATE.stat().st_mtime_ns
         if not start:

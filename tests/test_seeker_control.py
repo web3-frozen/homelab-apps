@@ -3,7 +3,6 @@
 import hashlib
 import json
 import struct
-import time
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, call
 
@@ -1545,8 +1544,16 @@ def starts(phone):
     ]
 
 
+def game_helper(phone, replies, monkeypatch):
+    helper = active_device(phone, replies, monkeypatch)
+    helper.return_value.stdout.read.return_value = b"V"
+    helper.return_value.communicate.return_value = (b"S", None)
+    return helper
+
+
 def test_playtime_only_observes_verified_games_then_launches_one(device, monkeypatch):
-    phone, _, run = game_list_page(device, monkeypatch)
+    phone, replies, run = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
     games = phone.dispatch(["play-games"])
     ref = games["selection"]
     assert set(games) == {"packages", "selection"}
@@ -1557,26 +1564,74 @@ def test_playtime_only_observes_verified_games_then_launches_one(device, monkeyp
     assert run.call_args.args[0][-1].endswith(" homelab.android.SeekerGame --installed")
     dex = (ROOT / "SeekerGame.dex").read_bytes()
     assert run.call_args.kwargs["input"] == dex + struct.pack(">i", 7)
-    run.side_effect = [
-        run.return_value,
-        phone.subprocess.CompletedProcess([], 0, stdout=b"S"),
-    ]
     request = ["play-start", "org.other.game", ref]
-    now = time.time_ns() // 1_000_000
+    monkeypatch.setattr(phone.time, "time_ns", lambda: 10**30)
     assert phone.dispatch(request) == {"ok": True}
-    assert run.call_count == 3
-    script = run.call_args.args[0][-1]
+    assert run.call_count == 2
+    script = helper.call_args.args[0][-1]
     assert script.endswith(" homelab.android.SeekerGame --start")
     assert "org.other.game" not in script and "am start" not in script
-    packet = run.call_args.kwargs["input"]
+    proc = helper.return_value
+    packet = proc.stdin.write.call_args.args[0]
     assert packet.startswith(dex)
-    task, index, expiry, digest = struct.unpack(">iBq32s", packet[len(dex) :])
+    task, index, digest = struct.unpack(">iB32s", packet[len(dex) :])
     assert (task, index) == (7, 1)
-    assert now < expiry <= now + 60000
+    release, remaining = struct.unpack(
+        ">Bi", proc.communicate.call_args.kwargs["input"]
+    )
+    assert release == 1 and 0 < remaining <= 60000
     assert digest == hashlib.sha256(PLAY_GAMES).digest()
     with pytest.raises(phone.Refused):
         phone.dispatch(request)
-    assert run.call_count == 3 and not starts(phone) and not inputs(phone)
+    assert (
+        run.call_count == 2
+        and helper.call_count == 1
+        and not starts(phone)
+        and not inputs(phone)
+    )
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["overlay", "private-view", "task", "epoch", "expired", "bad-marker", "timeout"],
+)
+def test_game_release_rechecks_public_ui_after_metadata(device, monkeypatch, reason):
+    phone, replies, _ = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
+    proc = helper.return_value
+    ref = phone.dispatch(["play-games"])["selection"]
+
+    def ready(size):
+        assert size == 1
+        windows = ("dumpsys", "window", "windows")
+        if reason == "overlay":
+            replies[windows] += window(2, "other.app")
+        elif reason == "private-view":
+            replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(element("Sign In"))
+        elif reason == "task":
+            replies[windows] = (
+                replies[windows]
+                .replace(b"taskId=7", b"taskId=8")
+                .replace(b" t7}", b" t8}")
+            )
+        elif reason == "epoch":
+            (phone.STATE / "changed").touch()
+        elif reason == "expired":
+            now = phone.time.monotonic()
+            monkeypatch.setattr(phone.time, "monotonic", lambda: now + 61)
+        elif reason == "bad-marker":
+            return b"S"
+        elif reason == "timeout":
+            raise phone.subprocess.TimeoutExpired("synthetic", 5)
+        return b"V"
+
+    proc.stdout.read.side_effect = ready
+    proc.poll.return_value = None
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-start", "example.one", ref])
+    assert phone._choice is None and not starts(phone)
+    proc.stdin.close.assert_called_once()
+    proc.communicate.assert_not_called()
 
 
 def test_empty_game_list_does_not_issue_launch_authority(device, monkeypatch):
@@ -1735,6 +1790,7 @@ def test_explicit_launch_consumes_selection_and_stops_on_change(
     device, monkeypatch, reason
 ):
     phone, replies, run = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
     ref = phone.dispatch(["play-games"])["selection"]
     args = ["play-start", "example.one", ref]
     if reason == "private":
@@ -1766,16 +1822,11 @@ def test_explicit_launch_consumes_selection_and_stops_on_change(
     if reason == "wrong-ui":
         replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(element("Sign In"))
     if reason == "lost-reply":
-        run.side_effect = [
-            run.return_value,
-            phone.subprocess.CompletedProcess([], 0, stdout=b""),
-        ]
+        helper.return_value.communicate.return_value = (b"", None)
     with pytest.raises(phone.Refused):
         phone.dispatch(args)
     assert phone._choice is None
     with pytest.raises(phone.Refused):
         phone.dispatch(["play-start", "example.one", ref])
-    assert sum(c.args[0][-1].endswith(" --start") for c in run.call_args_list) == int(
-        reason == "lost-reply"
-    )
+    assert helper.return_value.communicate.call_count == int(reason == "lost-reply")
     assert not starts(phone) and not inputs(phone)

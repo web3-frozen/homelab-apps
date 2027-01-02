@@ -421,8 +421,10 @@ attempts. Do not interrupt unsaved play, sign-in or a sensitive view.
    within 60 seconds with no intervening phone command. Stop any previous
    display hold before listing. The controller verifies the same Playtime
    window, session and game metadata again. The handset matches the task
-   ID, list digest, selected index and expiry, then starts only the matching
-   exported launcher from its own list. A failure consumes the selection.
+   ID, list digest and selected index. Once the handset is ready, the
+   controller rechecks the visible windows and public Playtime controls
+   before releasing the start. Both sides use monotonic clocks. Only the
+   matching exported launcher can start. A failure consumes the selection.
 4. Verify `cli-anything-android --json game --expect "$pkg" status` and
    inspect a fresh checked frame. Acknowledgement does not prove a launch
    or gameplay. Confirm a move on the new board. Keep a private checklist

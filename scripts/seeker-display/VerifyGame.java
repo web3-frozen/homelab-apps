@@ -36,6 +36,7 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
     private boolean locked, safeMode, showing, asleep;
     private int launches, launchResult;
     private byte[] request;
+    private Runnable onRelease = () -> {};
 
     public ActivityTaskManager.RootTaskInfo getFocusedRootTaskInfo() {
         taskQueries++;
@@ -45,7 +46,7 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
     public int startActivityAsUser(android.app.IApplicationThread caller, String callingPackage,
             String feature, Intent intent, String type, IBinder resultTo, String resultWho,
             int code, int flags, android.app.ProfilerInfo profiler, android.os.Bundle options, int user) {
-        assert !showing && !locked && !asleep && task.taskId == 77 && taskQueries == 2;
+        assert !showing && !locked && !asleep && task.taskId == 77 && taskQueries == 3;
         assert caller == null && "com.android.shell".equals(callingPackage) && feature == null;
         assert type == null && resultTo == null && resultWho == null && code == -1;
         assert flags == 0 && profiler == null && options == null && user == 0;
@@ -175,7 +176,12 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         InputStream input = System.in;
         try {
             System.setOut(new PrintStream(output));
-            System.setIn(new ByteArrayInputStream(request == null ? ByteBuffer.allocate(4).putInt(77).array() : request));
+            System.setIn(new ByteArrayInputStream(request == null ? ByteBuffer.allocate(4).putInt(77).array() : request) {
+                public synchronized int read() {
+                    if (available() == 5 && output.toString().equals("V")) onRelease.run();
+                    return super.read();
+                }
+            });
             SeekerGame.main(args);
         } finally {
             System.setOut(original);
@@ -187,6 +193,7 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
     private void resetInstalled() {
         launches = launchResult = 0;
         request = null;
+        onRelease = () -> {};
         rows.clear();
         packages.clear();
         sourceOverrides.clear();
@@ -574,7 +581,7 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         check("unavailable\n", "--installed");
         assert queried == 0;
         for (boolean home : new boolean[]{true, false}) {
-            for (int i = 0; i < 10; i++) {
+            for (int i = 0; i < 14; i++) {
                 resetInstalled();
                 if (home) {
                     task.baseActivity = new ComponentName("com.yuurewards.app", "com.dfg.anfield.activity.MainActivity");
@@ -586,20 +593,27 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
                 String list = "games 2\ncom.a.game 10705 " + OLD + " com.a.game.Main\n"
                         + "com.z.game 10706 " + OLD + " com.z.game.Main\n";
                 byte[] digest = MessageDigest.getInstance("SHA-256").digest(list.getBytes(StandardCharsets.US_ASCII));
-                request = ByteBuffer.allocate(45).putInt(77).put((byte) 1)
-                        .putLong(System.currentTimeMillis() + 30000).put(digest).array();
+                request = ByteBuffer.allocate(42).putInt(77).put((byte) 1)
+                        .put(digest).put((byte) 1).putInt(30000).array();
                 switch (i) {
                     case 1 -> request[4] = 2;
-                    case 2 -> request[44] ^= 1;
+                    case 2 -> request[36] ^= 1;
                     case 3 -> change = () -> task.taskId++;
                     case 4 -> change = () -> locked = true;
                     case 5 -> change = () -> task.topActivity = new ComponentName("other.pkg", "other.Main");
-                    case 6 -> ByteBuffer.wrap(request).putLong(5, System.currentTimeMillis() - 1);
-                    case 7 -> ByteBuffer.wrap(request).putLong(5, System.currentTimeMillis() + 120000);
+                    case 6 -> ByteBuffer.wrap(request).putInt(38, 0);
+                    case 7 -> ByteBuffer.wrap(request).putInt(38, 60001);
                     case 8 -> launchResult = -1;
                     case 9 -> addRow("com.z.game", "com.z.game.Main$Other", 10706);
+                    case 10 -> request[37] = 0;
+                    case 11 -> onRelease = () -> task.taskId++;
+                    case 12 -> onRelease = () -> locked = true;
+                    case 13 -> {
+                        ByteBuffer.wrap(request).putInt(38, 300);
+                        onRelease = () -> SystemClock.elapsed += 300;
+                    }
                 }
-                check(i == 0 ? "S" : "", home ? "--start-home" : "--start");
+                check(i == 0 ? "VS" : (i >= 6 && i != 9 ? "V" : ""), home ? "--start-home" : "--start");
                 assert launches == ((i == 0 || i == 8) ? 1 : 0);
             }
         }
