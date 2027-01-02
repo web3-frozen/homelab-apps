@@ -93,6 +93,7 @@ class USB:
         self.controls = hashlib.sha256(b"Play").digest()
         self.denied = None
         self.capture_error = None
+        self.preflight_reply = b"C"
         self.last_check = lambda: None
         self.before = lambda: None
         self.after = lambda: None
@@ -158,6 +159,8 @@ class USB:
                     return transport.capture_error, None
                 if transport.denied == values[0]:
                     return b"", None
+                if values[0] == 5:
+                    return transport.preflight_reply, None
                 return (
                     transport.expiry + transport.controls + transport.data
                     if values[0] == 1
@@ -199,6 +202,91 @@ def device(tmp_path, monkeypatch):
 
 def capture(control):
     return control.dispatch(["game-screen", GAME])
+
+
+def test_preflight_has_no_frame_no_touch_and_no_activity(device):
+    c, g, u = device
+    ref = capture(c)["frame"]
+    u.packets.clear()
+    u.released.clear()
+    assert c.dispatch(["game-preflight", GAME]) == {"check": "controls_clear"}
+    assert u.packets == [(5, 10600, 41, 1200, 2670, 0, 0, 0, 0, 0)]
+    assert g._frame is None
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-tap", ref, 100, 100])
+    assert u.released == [5]
+
+
+@pytest.mark.parametrize(
+    "reply,check",
+    [
+        (b"!controls_policy", "controls_policy"),
+        (b"!controls_limit", "controls_limit"),
+        (b"!controls_embedded", "controls_embedded"),
+        (b"!task_isolation", "task_isolation"),
+        (b"!observer_changed", "changing"),
+        (b"!input_changed", "changing"),
+        (b"!window_changed", "changing"),
+        (b"!controls_changed", "changing"),
+        (b"!controls_owner", "obstructed"),
+        (b"!controls_root", "unavailable"),
+        (b"!controls_child", "unavailable"),
+        (b"!controls_clear", "unavailable"),
+        (b"!controls_embedded\\n", "unavailable"),
+        (b"!private.example", "unavailable"),
+        (b"!snapshot_policy", "unavailable"),
+        (b"", "unavailable"),
+        (b"K", "unavailable"),
+        (b"C!", "unavailable"),
+        (png(), "unavailable"),
+    ],
+)
+def test_preflight_denial_is_fixed_and_never_grants_an_action(device, reply, check):
+    c, g, u = device
+    u.preflight_reply = reply
+    assert c.dispatch(["game-preflight", GAME]) == {"check": check}
+    assert u.released == [5] and g._frame is None
+
+
+@pytest.mark.parametrize(
+    "early,check",
+    [
+        (b"!task_isolation", "task_isolation"),
+        (b"!input_changed", "changing"),
+        (b"!input_changed!", "unavailable"),
+        (b"!controls_embedded", "unavailable"),
+        (b"!observer_changed", "unavailable"),
+        (b"!controls_clear", "unavailable"),
+    ],
+)
+def test_preflight_early_failure_never_releases_the_observer(device, early, check):
+    c, g, u = device
+    u.first = early
+    assert c.dispatch(["game-preflight", GAME]) == {"check": check}
+    assert not u.released and g._frame is None
+
+
+def test_preflight_failure_modes(device):
+    c, g, u = device
+    u.result = 1
+    assert c.dispatch(["game-preflight", GAME]) == {"check": "unavailable"}
+    u.result = 0
+    u.after = lambda: u.replies.update({WINDOWS: layer(0).replace(b"10600", b"10601")})
+    assert c.dispatch(["game-preflight", GAME]) == {"check": "changing"}
+    assert u.released == [5, 5] and g._frame is None
+
+
+def test_preflight_is_game_bound_and_respects_private_mode(device):
+    c, g, u = device
+    assert c.dispatch(["game-preflight", "other.game"]) == {"check": "obstructed"}
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-preflight", GAME, 42])
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-preflight"])
+    (c.STATE / "private").touch()
+    with pytest.raises(c.Refused, match="Private mode"):
+        c.dispatch(["game-preflight", GAME])
+    assert not u.released and g._frame is None
 
 
 @pytest.mark.parametrize("early", [True, False])

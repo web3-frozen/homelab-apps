@@ -21,7 +21,7 @@ from android_ui import (
     PRIVATE,
     WIDTH,
     YUU,
-    CaptureRefused,
+    CheckRefused,
     Failure,
     Phone,
     diagnostics,
@@ -252,6 +252,13 @@ def game_diagnose(phone: Phone) -> Any:
     return phone.game_diagnose()
 
 
+@game.command("preflight")
+@click.pass_obj
+def game_preflight(phone: Phone) -> Any:
+    """Check game control readiness once without capturing or touching it."""
+    return phone.game_preflight()
+
+
 @game.command("screenshot")
 @click.option("--output", required=True, help="New file path for the PNG frame.")
 @click.pass_obj
@@ -408,7 +415,7 @@ def main(argv: list[str], *, in_repl: bool = False) -> int:
         )
     except Failure as err:
         body, code = {"ok": False, "error": str(err)}, 1
-        if isinstance(err, CaptureRefused):
+        if isinstance(err, CheckRefused):
             body["check"] = err.check
     if code and phone.effect:
         body["effect"] = phone.effect

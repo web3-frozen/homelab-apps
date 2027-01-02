@@ -53,7 +53,7 @@ import java.util.regex.Pattern;
 
 public final class SeekerPlay extends WindowInfosListener
         implements UiAutomation.OnAccessibilityEventListener {
-    private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4;
+    private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4, PREFLIGHT = 5;
     private static final String STORE = "com.android.vending";
     private static final Pattern PRIVATE = Pattern.compile(
             "auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
@@ -270,8 +270,12 @@ public final class SeekerPlay extends WindowInfosListener
         if (action == TAP) return point(x, y) && endX == x && endY == y && duration == 0;
         if (action == SWIPE) return point(x, y) && point(endX, endY)
                 && duration >= 80 && duration <= 1000 && (x != endX || y != endY);
-        return (action == CHECK || action == SCREEN || action == ACTIVITY)
+        return (action == CHECK || action == SCREEN || action == ACTIVITY || action == PREFLIGHT)
                 && x == 0 && y == 0 && endX == 0 && endY == 0 && duration == 0;
+    }
+
+    private boolean needsGeometry() {
+        return action == SCREEN || action == TAP || action == SWIPE || action == PREFLIGHT;
     }
 
     private boolean matches(ComponentName name) {
@@ -295,7 +299,7 @@ public final class SeekerPlay extends WindowInfosListener
         // A task snapshot is isolated from other tasks, but can include other
         // activities in this task. Require a single opaque activity throughout
         // capture and input, including before DOWN and before UP.
-        if ((action == SCREEN || action == TAP || action == SWIPE)
+        if (needsGeometry()
                 && (!top.isFocused || !top.isVisibleRequested || top.numActivities != 1
                     || !matches(top.baseActivity) || top.isTopActivityTransparent
                     || top.isActivityStackTransparent)) return refuse("task_isolation");
@@ -348,7 +352,7 @@ public final class SeekerPlay extends WindowInfosListener
                         || bounds.left < 0 || bounds.top < 0 || bounds.right > width
                         || bounds.bottom > height || (bounds.bottom > 180 && bounds.right > 220
                             && bounds.top < height - 220 && bounds.left < width - 220)) return invalidWindow("window_system");
-                if (action != SCREEN && bounds.left <= Math.max(x, endX)
+                if (action != SCREEN && action != PREFLIGHT && bounds.left <= Math.max(x, endX)
                         && bounds.top <= Math.max(y, endY) && bounds.right > Math.min(x, endX)
                         && bounds.bottom > Math.min(y, endY)) return INVALID_WINDOW;
             }
@@ -393,12 +397,17 @@ public final class SeekerPlay extends WindowInfosListener
         return unchanged();
     }
 
-    private static boolean field(MessageDigest digest, CharSequence text) {
+    private boolean overLimit() {
+        return refuse(action == PREFLIGHT ? "controls_limit" : "controls_policy");
+    }
+
+    private boolean field(MessageDigest digest, CharSequence text) {
         if (text == null) {
             digest.update((byte) 0xff);
             return true;
         }
-        if (text.length() > 2048 || PRIVATE.matcher(text).find()) return false;
+        if (text.length() > 2048) return overLimit();
+        if (PRIVATE.matcher(text).find()) return false;
         byte[] value = text.toString().getBytes(StandardCharsets.UTF_8);
         digest.update((byte) (value.length >> 8));
         digest.update((byte) value.length);
@@ -411,19 +420,26 @@ public final class SeekerPlay extends WindowInfosListener
         if (node.getWindowId() != gameWindow || node.getPackageName() == null
                 || !app.contentEquals(node.getPackageName())) return refuse("controls_owner");
         captureCheck = "controls_policy";
-        if (node.isPassword() || node.isEditable() || node.isTextEntryKey() || node.isAccessibilityDataSensitive()
-                || ++nodeCount > 1024 || depth > 64 || !unchanged()) return false;
+        if (node.isPassword() || node.isEditable() || node.isTextEntryKey()
+                || node.isAccessibilityDataSensitive()) return false;
+        if (++nodeCount > 1024 || depth > 64) return overLimit();
+        if (!unchanged()) return false;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         int children = node.getChildCount();
-        if (children < 0 || children > 1024) return false;
+        if (children < 0 || children > 1024) return overLimit();
+        // Only a structural class can produce this coarse denial. A label
+        // mentioning a browser remains indistinguishable from private text.
+        CharSequence className = node.getClassName();
+        if (action == PREFLIGHT && className != null
+                && "android.webkit.WebView".contentEquals(className)) return refuse("controls_embedded");
         String viewId = node.getViewIdResourceName();
         if (viewId != null && viewId.startsWith(app + ":id/")) {
             viewId = viewId.substring(app.length() + 4);
         }
         AccessibilityNodeInfo.CollectionItemInfo item = node.getCollectionItemInfo();
         AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
-        for (CharSequence text : new CharSequence[]{node.getClassName(), viewId, node.getUniqueId(),
+        for (CharSequence text : new CharSequence[]{className, viewId, node.getUniqueId(),
                 node.getText(), node.getContentDescription(), node.getHintText(),
                 node.getPaneTitle(), node.getStateDescription(), node.getError(),
                 node.getContainerTitle(), node.getTooltipText(), node.getSupplementalDescription(),
@@ -433,7 +449,8 @@ public final class SeekerPlay extends WindowInfosListener
             if (!field(digest, text)) return false;
         }
         List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
-        if (actions == null || actions.size() > 128) return false;
+        if (actions == null) return false;
+        if (actions.size() > 128) return overLimit();
         digest.update((byte) actions.size());
         for (AccessibilityNodeInfo.AccessibilityAction action : actions) {
             if (action == null || !field(digest, Integer.toString(action.getId()))
@@ -640,13 +657,21 @@ public final class SeekerPlay extends WindowInfosListener
                     if (action == SCREEN) {
                         byte[] controls = currentControls();
                         if (controls != null) screen(controls);
+                    } else if (action == PREFLIGHT) {
+                        // Never take a snapshot, emit a control digest or
+                        // signal user activity. The result grants no input.
+                        if (currentControls() == null) return;
+                        captureCheck = "window_changed";
+                        if (!observedFocus()) return;
+                        captureCheck = null;
+                        System.out.write('C');
                     } else if (action == ACTIVITY) {
                         if (currentControls() == null || !observedFocus()) return;
                         long now = System.currentTimeMillis();
                         if (holdUntil <= now || holdUntil > now + 600000) return;
                         power.userActivity(0, SystemClock.uptimeMillis(), 0, 0);
                         System.out.write('K');
-                    } else if (gesture(expected)) {
+                    } else if ((action == TAP || action == SWIPE) && gesture(expected)) {
                         System.out.write('K');
                     }
                 } finally {
@@ -670,7 +695,7 @@ public final class SeekerPlay extends WindowInfosListener
             System.out.write('N');
             return;
         }
-        boolean needsGeometry = action == SCREEN || action == TAP || action == SWIPE;
+        boolean needsGeometry = needsGeometry();
         if (needsGeometry) {
             captureCheck = "input_permission";
             if (ActivityManager.checkUidPermission("android.permission.ACCESS_SURFACE_FLINGER",
@@ -711,7 +736,7 @@ public final class SeekerPlay extends WindowInfosListener
         } finally {
             // A denial is disjoint from the rotation byte and frame proof.
             // Never append to an image, or diagnose a gesture or status call.
-            if (play.action == SCREEN && play.captureCheck != null) {
+            if ((play.action == SCREEN || play.action == PREFLIGHT) && play.captureCheck != null) {
                 System.out.print("!" + play.captureCheck);
             }
             System.out.flush();

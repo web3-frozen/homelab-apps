@@ -20,13 +20,20 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "018b800a4995d68d80423d810d831516dac6e40b6d52b5a77b3fdb8fa4ea4273"
+DIGEST = "dd47cdb06df9f5c2df26a584b08d2216ee73d55d990d9c9b008dfd25f059b716"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
 FRAME_SECONDS = 30
 MAX_PNG = 3_500_000
-ACTIONS = ("game-status", "game-screen", "game-tap", "game-swipe", "game-activity")
+ACTIONS = (
+    "game-status",
+    "game-screen",
+    "game-tap",
+    "game-swipe",
+    "game-activity",
+    "game-preflight",
+)
 CAPTURE_CHECKS = frozenset(
     {
         "task_isolation",
@@ -61,7 +68,23 @@ CAPTURE_CHECKS = frozenset(
     }
 )
 _CAPTURE_MARKERS = {b"!" + code.encode("ascii"): code for code in CAPTURE_CHECKS}
-_MARKER_LIMIT = max(map(len, _CAPTURE_MARKERS))
+# Preflight accepts its own fixed denial markers. No marker is a success,
+# and snapshot diagnostics are impossible on this path.
+_PREFLIGHT_EARLY_MARKERS = {
+    b"!task_isolation": "task_isolation",
+    b"!input_changed": "changing",
+}
+_PREFLIGHT_MARKERS = {
+    **_PREFLIGHT_EARLY_MARKERS,
+    b"!controls_embedded": "controls_embedded",
+    b"!controls_policy": "controls_policy",
+    b"!controls_limit": "controls_limit",
+    b"!controls_owner": "obstructed",
+    b"!observer_changed": "changing",
+    b"!controls_changed": "changing",
+    b"!window_changed": "changing",
+}
+_MARKER_LIMIT = max(map(len, _CAPTURE_MARKERS.keys() | _PREFLIGHT_MARKERS.keys()))
 PACKAGE = re.compile(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", re.ASCII)
 PRIVATE = re.compile(
     r"auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
@@ -482,7 +505,7 @@ def run(
             first = proc.stdout.read(1)
             if first == b"N":
                 raise Blocked("not_game")
-            if action == "game-screen" and first == b"!":
+            if action in ("game-screen", "game-preflight") and first == b"!":
                 # Never release the helper or read an image on this path.
                 # Require the entire fixed marker followed by EOF.
                 proc.stdin.close()
@@ -497,6 +520,11 @@ def run(
                         break
                     part = proc.stdout.read(_MARKER_LIMIT + 1 - len(marker))
                     if not part:
+                        if action == "game-preflight":
+                            # The observer has not been released yet.
+                            raise Blocked(
+                                "unavailable", _PREFLIGHT_EARLY_MARKERS.get(marker, "")
+                            )
                         raise Blocked("unavailable", _CAPTURE_MARKERS.get(marker, ""))
                     marker += part
                 raise Blocked("unavailable")
@@ -569,7 +597,7 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         ):
             raise Blocked("unavailable")
         coords = args[1:]
-    elif action in ("game-screen", "game-activity"):
+    elif action in ("game-screen", "game-activity", "game-preflight"):
         require(
             len(args) == (2 if action == "game-activity" else 1)
             and isinstance(args[0], str)
@@ -594,9 +622,15 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     target = window()
     if frame:
         require(frame.window == target)
-    if action in ("game-screen", "game-activity"):
+    if action in ("game-screen", "game-activity", "game-preflight"):
         require(args[0] == target.app)
     rotation, data = run(target, action, coords, frame, hold)
+    if action == "game-preflight":
+        # A distinct one-byte reply, never a frame proof or an input ACK.
+        if data != b"C":
+            raise Blocked("unavailable", _PREFLIGHT_MARKERS.get(data, ""))
+        require(window() == target, check="changed")
+        return {"check": "controls_clear"}
     if _frame and (_frame.window != target or _frame.rotation != rotation):
         forget()
     if action != "game-screen":
@@ -724,6 +758,12 @@ def dispatch(request: list[Any]) -> dict[str, Any]:
         return {"check": code if code in CHECKS else "unavailable"}
     if request == ["game-status"]:
         return {"state": state}
+    if action == "game-preflight" and len(args) == 1:
+        if check in _PREFLIGHT_MARKERS.values():
+            return {"check": check}
+        if check == "changed":
+            return {"check": "changing"}
+        return {"check": "obstructed" if state == "obstructed" else "unavailable"}
     if action == "game-screen" and check in CAPTURE_CHECKS:
         raise device.Refused("Game capture failed. " + check)
     raise device.Refused(

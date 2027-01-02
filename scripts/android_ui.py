@@ -128,6 +128,17 @@ GAME_CHECKS = frozenset(
         "handset_finish",
     ]
 )
+GAME_PREFLIGHT_CHECKS = frozenset(
+    {
+        "controls_embedded",
+        "controls_policy",
+        "controls_limit",
+        "task_isolation",
+        "changing",
+        "unavailable",
+        "obstructed",
+    }
+)
 GAME_FRAME = re.compile(r"[0-9a-f]{24}", re.ASCII)
 MAX_PNG_BYTES = 3_500_000
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -175,10 +186,20 @@ class Failure(Exception):
     """Only fixed, non-personal reason codes cross the CLI boundary."""
 
 
-class CaptureRefused(Failure):
+class CheckRefused(Failure):
+    error = ""
+
     def __init__(self, check: str):
-        super().__init__("game_frame_unavailable")
+        super().__init__(self.error)
         self.check = check
+
+
+class CaptureRefused(CheckRefused):
+    error = "game_frame_unavailable"
+
+
+class PreflightRefused(CheckRefused):
+    error = "game_preflight_blocked"
 
 
 @dataclass(frozen=True)
@@ -402,6 +423,17 @@ def parse_game_status(raw: Any) -> dict[str, Any]:
         "width": width,
         "height": height,
     }
+
+
+def parse_game_preflight(raw: Any) -> str:
+    if not isinstance(raw, dict) or set(raw) != {"check"}:
+        raise Failure("invalid_reply")
+    check = raw["check"]
+    if not isinstance(check, str):
+        raise Failure("invalid_reply")
+    if check != "controls_clear" and check not in GAME_PREFLIGHT_CHECKS:
+        raise Failure("invalid_reply")
+    return check
 
 
 def valid_png(data: bytes, width: int, height: int) -> bool:
@@ -793,6 +825,15 @@ class Phone:
         )
         write_new_file(path, data)
         return {**meta, "filename": filename}
+
+    def game_preflight(self) -> dict[str, str]:
+        status = self.game_status()
+        if status["state"] != "ready":
+            raise Failure(status["state"])
+        check = parse_game_preflight(read("game-preflight", status["package"]))
+        if check != "controls_clear":
+            raise PreflightRefused(check)
+        return {"check": check}
 
     def game_keep_awake(self, seconds: int) -> dict[str, int]:
         status = self.game_status()

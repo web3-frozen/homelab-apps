@@ -147,6 +147,28 @@ means the identity checks passed, and the separate screen checks still apply.
 The diagnostic never grants permission to bypass a refusal. On a lock,
 private mode or a sensitive screen, stop without issuing any input.
 
+For an already verified game, use `cli-anything-android --json game preflight`
+to check the current controls once without taking a screenshot. It checks
+identity, binds the request to that package and checks task isolation, input
+geometry, window stability and exposed controls on the handset. It sends
+no gestures or activity signals. The controller discards the old frame when
+it receives the preflight request. Discard local references even on a lost
+reply. The command returns no labels, app name, digest, image or frame.
+
+- Only `controls_clear` exits successfully. The snapshot itself still has to
+  pass all checks. Take a new game screenshot and verify the game and result
+  of the previous operation before choosing the next move.
+- `changing` indicates a failed stability check. `controls_embedded` means
+  that an Android WebView was encountered. It does not identify its contents.
+  Leave the screen alone. After a transition in a known game, allow it to
+  settle before a separate, bounded preflight. Never loop on a refusal.
+- `controls_limit` means control data exceeded a size or traversal limit.
+  `controls_policy` means a control failed a privacy or validation check.
+  A missing root or child node yields `unavailable`. This code,
+  `task_isolation` and `obstructed` all block the request.
+  Stop without trying to dismiss anything. The check concerns the current
+  instant and cannot pinpoint the cause of an earlier refusal.
+
 In [immersive mode](https://developer.android.com/develop/ui/views/layout/immersive)
 Android can keep the system bar's surface on screen while the app requests
 hidden insets. Android 16's [WindowState](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-16.0.0_r1/services/core/java/com/android/server/wm/WindowState.java)
@@ -205,7 +227,10 @@ another capture route.
   a lock or a later window loss stops the operation without waiting again.
   No touch or screenshot is retried.
 - `controls_*` means the game controls could not be verified or changed.
-  Stop on `controls_policy` as the screen may contain sensitive content.
+  Stop capture and input on `controls_policy` as the screen may contain
+  sensitive content. If this happened during a transition on a known game
+  board, use the separate non-capturing preflight above after it settles.
+  Never use it to inspect a known sensitive screen.
 - `snapshot_*` concerns the task image, its identity, or encoding. Stop on
   `snapshot_policy` for an unsuitable or protected image, `snapshot_format`
   if opacity cannot be verified or `snapshot_alpha` for a non-opaque pixel.
