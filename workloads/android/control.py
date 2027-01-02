@@ -1105,11 +1105,12 @@ def play_label(value: str) -> str:
     return value if value in PLAY_LABELS else ""
 
 
-def phone_navigation(
+def _checked_navigation(
     *,
     layers: list[PlayLayer] | None = None,
     expected_page: tuple[int, str] | None = None,
-) -> tuple[Surface, list[dict[str, str]]]:
+) -> tuple[Surface, list[dict[str, str]], ET.Element]:
+    """Keep the tree local. Check ownership and private fields before classification."""
     before: list[PlayLayer] | None = [] if layers is not None else None
     window = (
         unlocked_window(purpose="agent", layers=before)
@@ -1121,7 +1122,8 @@ def phone_navigation(
     ):
         raise Refused("Cannot verify the foreground window.")
     try:
-        controls = navigation_controls(hierarchy())
+        tree = hierarchy()
+        controls = navigation_controls(tree)
     finally:
         # A newly obscured or replaced window invalidates errors from the
         # hierarchy too. Never reveal a sign-in hint through an obstruction.
@@ -1130,6 +1132,17 @@ def phone_navigation(
             or before != layers
         ):
             raise Refused("Cannot verify the foreground window.") from None
+    return window, controls, tree
+
+
+def phone_navigation(
+    *,
+    layers: list[PlayLayer] | None = None,
+    expected_page: tuple[int, str] | None = None,
+) -> tuple[Surface, list[dict[str, str]]]:
+    window, controls, _ = _checked_navigation(
+        layers=layers, expected_page=expected_page
+    )
     if b"\0" in window[1]:
         if not on_play_tab(controls) or any(
             sum(it["resource-id"] == rid for it in controls) != 1 for rid in PLAY_TABS
@@ -1137,6 +1150,20 @@ def phone_navigation(
             raise Refused("Cannot verify the yuu Play tab.")
         controls = [it for it in controls if it["text"] != "item"]
     return window, controls
+
+
+def _node_bounds(node: ET.Element) -> tuple[int, int, int, int] | None:
+    match = re.fullmatch(
+        r"\[(\d{1,4}),(\d{1,4})\]\[(\d{1,4}),(\d{1,4})\]", node.get("bounds", "")
+    )
+    if not match:
+        return None
+    left, top, right, bottom = map(int, match.groups())
+    if not (
+        0 <= left < right <= SEEKER_SIZE[0] and 0 <= top < bottom <= SEEKER_SIZE[1]
+    ):
+        return None
+    return left, top, right, bottom
 
 
 def navigation_controls(tree: ET.Element) -> list[dict[str, str]]:
@@ -1155,14 +1182,7 @@ def navigation_controls(tree: ET.Element) -> list[dict[str, str]]:
         # of their content. This cannot establish that a game is available.
         if not (label or detail or (clickable and (text or desc))):
             continue
-        coords = node.get("bounds", "")
-        match = re.fullmatch(r"\[(\d{1,4}),(\d{1,4})\]\[(\d{1,4}),(\d{1,4})\]", coords)
-        if not match:
-            continue
-        left, top, right, bottom = map(int, match.groups())
-        if not (
-            0 <= left < right <= SEEKER_SIZE[0] and 0 <= top < bottom <= SEEKER_SIZE[1]
-        ):
+        if _node_bounds(node) is None:
             continue
         if len(controls) >= 149:
             raise Refused("Too many visible items to verify.")
@@ -1172,7 +1192,7 @@ def navigation_controls(tree: ET.Element) -> list[dict[str, str]]:
                 "content-desc": detail,
                 "package": YUU,
                 "resource-id": rid if rid in PLAY_TABS or rid == PLAY_TILE else "",
-                "bounds": coords,
+                "bounds": node.attrib["bounds"],
                 "clickable": "true" if clickable else "false",
                 "enabled": "true" if node.get("enabled") == "true" else "false",
             }
@@ -1243,10 +1263,21 @@ GAME_COMMAND = HELPER_COMMAND.replace("@digest@", GAME_DIGEST).replace(
 )
 
 
+class PlayTab(NamedTuple):
+    resource: str
+    label: str
+    bounds: tuple[int, int, int, int]
+    label_bounds: tuple[int, int, int, int]
+    selected: bool
+    identity: bytes
+
+
 class GameSurface(NamedTuple):
     window: Surface
     task: int
     over_home: bool
+    tabs: tuple[PlayTab, ...]
+    title: bytes | None
 
 
 class GameLaunch(NamedTuple):
@@ -1349,7 +1380,11 @@ def _game_request(
             check=False,
             timeout=display_timeout(20),
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        if surface is not None and launch is None:
+            raise Refused("Playtime verification timed out.") from None
+        raise Refused(error) from None
+    except OSError:
         raise Refused(error) from None
     if result.returncode or len(result.stdout) > 16384:
         raise Refused(error)
@@ -1397,8 +1432,10 @@ _choice: GameChoice | None = None
 GAME_UNAVAILABLE = "Game check unavailable."
 
 
-def _play_task_id(layer: PlayLayer) -> int:
+def _play_task_id(layer: PlayLayer, *, selection: bool = False) -> int:
     if not re.fullmatch(rb"[1-9][0-9]{0,9}", layer.task) or int(layer.task) >= 2**31:
+        if selection:
+            raise Refused("Cannot verify Playtime task.")
         raise Refused(GAME_UNAVAILABLE)
     return int(layer.task)
 
@@ -1477,15 +1514,164 @@ def _parse_games(data: bytes) -> dict[str, InstalledGame]:
     return games
 
 
-def _play_surface() -> GameSurface:
+_PLAY_STRIPS = (
+    ("應用程式", "進行中", "幫助"),
+    ("Apps", "In progress", "Help"),
+    ("Apps", "In Progress", "Help"),
+)
+_TAB_IDS = (*PLAY_TABS, "simple-tab-2")
+_TAB_ROLES = {"android.view.View", "android.widget.Button", "android.widget.TextView"}
+_STATIC_TAB_CHILDREN = {
+    "android.view.View",
+    "android.widget.TextView",
+    "android.widget.ImageView",
+}
+_NON_TAB_ACTIONS = (
+    "long-clickable",
+    "context-clickable",
+    "scrollable",
+    "checkable",
+    "checked",
+    "dismissable",
+)
+_TAB_STATES = ("focusable", "focused", "selected")
+_INTERACTIVE_CHILD_FLAGS = ("clickable", *_NON_TAB_ACTIONS, *_TAB_STATES)
+
+
+def _play_tab(owner: ET.Element) -> PlayTab:
+    """Recognize an exact tab or its single noninteractive WebView label."""
+    bounds = _node_bounds(owner)
+    if not bounds:
+        raise Refused("play_tabs_bounds")
+    if owner.get("class") not in _TAB_ROLES:
+        raise Refused("play_tabs_role")
+    if (
+        owner.get("clickable") != "true"
+        or owner.get("enabled") != "true"
+        or any(owner.get(flag, "false") != "false" for flag in _NON_TAB_ACTIONS)
+        or any(
+            owner.get(flag, "false") not in ("true", "false") for flag in _TAB_STATES
+        )
+    ):
+        raise Refused("play_tabs_state")
+    label = ""
+    label_bounds = bounds
+    for node in owner.iter("node"):
+        if node is not owner and (
+            node.get("class") not in _STATIC_TAB_CHILDREN
+            or node.get("resource-id")
+            or any(
+                node.get(flag, "false") != "false" for flag in _INTERACTIVE_CHILD_FLAGS
+            )
+        ):
+            raise Refused("play_tabs_ambiguous")
+        values = {node.get(k, "").strip() for k in ("text", "content-desc")} - {""}
+        if not values:
+            continue
+        if label or len(values) != 1:
+            raise Refused("play_tabs_ambiguous")
+        if node.get("enabled") != "true":
+            raise Refused("play_tabs_state")
+        box = _node_bounds(node)
+        if box is None or not (
+            bounds[0] <= box[0] < box[2] <= bounds[2]
+            and bounds[1] <= box[1] < box[3] <= bounds[3]
+        ):
+            raise Refused("play_tabs_bounds")
+        label, label_bounds = values.pop(), box
+    return PlayTab(
+        owner.attrib["resource-id"],
+        label,
+        bounds,
+        label_bounds,
+        owner.get("selected") == "true",
+        # Bind each complete verified button, including role, interaction
+        # flags and label structure. Never retain the XML or hash the page.
+        hashlib.sha256(ET.tostring(owner, encoding="utf-8")).digest(),
+    )
+
+
+def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bytes | None]:
+    # This evidence is for a non-touching task switch only. Never synthesize
+    # navigation targets, return WebView text or classify an arbitrary app.
+    owners: dict[str, ET.Element] = {}
+    heading: ET.Element | None = None
+    labels = False
+    for node in tree.iter("node"):
+        rid = node.get("resource-id", "")
+        if (
+            rid == PLAY_TILE
+            or node.get("editable", "false") != "false"
+            or node.get("class", "").endswith(("EditText", "AutoCompleteTextView"))
+        ):
+            raise Refused("play_tabs_ambiguous")
+        for field in ("text", "content-desc"):
+            text = node.get(field, "").strip()
+            if text == "Playtime" and _node_bounds(node):
+                if heading is not None and heading is not node:
+                    raise Refused("play_tabs_ambiguous")
+                heading = node
+            if any(text in row[:2] for row in _PLAY_STRIPS):
+                labels = True
+        key = rid.removeprefix(YUU + ":id/")
+        if key in _TAB_IDS:
+            if key in owners:
+                raise Refused("play_tabs_ambiguous")
+            owners[key] = node
+    if not owners:
+        if labels:
+            raise Refused("play_labels_only")
+        raise Refused("play_title_only" if heading is not None else "play_no_tabs")
+    if not all(key in owners for key in PLAY_TABS):
+        raise Refused("play_tabs_partial")
+    tabs = tuple(_play_tab(owners[key]) for key in _TAB_IDS if key in owners)
+    if not any(
+        tuple(t.label for t in tabs) == row[: len(tabs)] for row in _PLAY_STRIPS
+    ):
+        raise Refused("play_tabs_labels")
+    if sum(t.selected for t in tabs) > 1:
+        raise Refused("play_tabs_state")
+    # Without the WebView title, require all three independently identified
+    # controls, including Help. Two bare labels cannot establish a public page.
+    title = None
+    if heading is not None:
+        if heading.get("class") not in _STATIC_TAB_CHILDREN | {
+            "android.webkit.WebView"
+        }:
+            raise Refused("play_tabs_role")
+        # A WebView can also own the entire page. Bind all attributes of
+        # the heading itself, including interaction state, without its children.
+        marker = ET.Element(heading.tag, heading.attrib)
+        title = hashlib.sha256(ET.tostring(marker, encoding="utf-8")).digest()
+    elif len(tabs) != 3:
+        raise Refused("play_title_missing")
+    width, height = SEEKER_SIZE
+    for i, tab in enumerate(tabs):
+        left, top, right, bottom = tab.bounds
+        if (
+            top < height * 3 // 4
+            or not i * width // 3 < (left + right) // 2 < (i + 1) * width // 3
+            or top != tabs[0].bounds[1]
+            or bottom != tabs[0].bounds[3]
+            or (i and left < tabs[i - 1].bounds[2])
+        ):
+            raise Refused("play_tabs_bounds")
+    return tabs, title
+
+
+def _play_surface(*, expected_page: tuple[int, str] | None = None) -> GameSurface:
     layers: list[PlayLayer] = []
-    surface, controls = phone_navigation(layers=layers)
-    if surface[0] != PLAY_COMPONENT or not on_play_tab(controls) or not layers:
+    surface, _, tree = _checked_navigation(layers=layers, expected_page=expected_page)
+    if surface[0] != PLAY_COMPONENT or not layers:
         raise Refused(GAME_UNAVAILABLE)
+    task = _play_task_id(layers[0], selection=True)
+    tabs, title = _play_strip(tree)
     return GameSurface(
         surface,
-        _play_task_id(layers[0]),
+        task,
         len(layers) == 2 and layers[1].component == HOME_COMPONENT.encode(),
+        tabs,
+        title,
     )
 
 
@@ -1541,6 +1727,12 @@ def play_games(
         if _game_request(surface=surface, launch=launch) != b"S":
             raise Refused(GAME_UNAVAILABLE)
         return {"ok": True}
+    except subprocess.TimeoutExpired:
+        # A read timeout never issues a choice. Do not infer the result of a
+        # start from a timeout, even if the last known page was still public.
+        if start:
+            raise Refused(GAME_UNAVAILABLE) from None
+        raise Refused("Playtime verification timed out.") from None
     finally:
         _display_deadline.reset(budget)
 
@@ -1697,13 +1889,16 @@ def trusted_resume() -> dict[str, bool | str]:
     layers: list[PlayLayer] = []
     expected = (task, PLAY_COMPONENT if play else HOME_COMPONENT)
     try:
-        page, items = phone_navigation(layers=layers, expected_page=expected)
-        if (
-            not layers
-            or (_play_task_id(layers[0]), page[0]) != expected
-            or on_play_tab(items) != bool(play)
-        ):
-            raise Refused(error)
+        if play:
+            _play_surface(expected_page=expected)
+        else:
+            page, items = phone_navigation(layers=layers, expected_page=expected)
+            if (
+                not layers
+                or (_play_task_id(layers[0]), page[0]) != expected
+                or on_play_tab(items)
+            ):
+                raise Refused(error)
     except Refused:
         # A failed resume must not identify an obstruction or private field.
         raise Refused(error) from None

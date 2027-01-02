@@ -707,8 +707,40 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         }
     }
 
+    // A real accessibility update and an unresolved local callback barrier
+    // are both post-binding denials. Neither is evidence about screen content.
+    private static void testBoundPreflight(boolean landscape) throws Exception {
+        String denied = (landscape ? "1" : "0") + "!observer_changed";
+        for (int kind : new int[]{AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED}) {
+            VerifyPlay changed = new VerifyPlay(landscape);
+            UiAutomation.onRoot = () -> {
+                AccessibilityEvent event = new AccessibilityEvent();
+                event.type = kind;
+                event.windowId = UiAutomation.windows.get(0).getId();
+                Handler.pending = () -> UiAutomation.listener.onAccessibilityEvent(event);
+            };
+            changed.check(5, denied);
+            assert UiAutomation.rootReads == 1 && Handler.pending == null;
+            changed.noEffects();
+        }
+        for (boolean blocked : new boolean[]{true, false}) {
+            VerifyPlay stalled = new VerifyPlay(landscape);
+            UiAutomation.onRoot = () -> {
+                Handler.blocked = blocked;
+                Handler.reject = !blocked;
+            };
+            stalled.check(5, denied);
+            assert UiAutomation.rootReads == 1;
+            stalled.noEffects();
+        }
+    }
+
     private static void testPreflight() throws Exception {
         for (boolean landscape : new boolean[]{false, true}) {
+            testBoundPreflight(landscape);
             VerifyPlay clean = new VerifyPlay(landscape);
             clean.check(5, landscape ? "1C" : "0C");
             assert UiAutomation.rootReads == 1;

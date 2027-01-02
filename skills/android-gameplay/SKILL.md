@@ -43,12 +43,17 @@ verified play in this run. Keep played, uncertain and blocked titles separate.
    stopping the game. Do not interrupt a purchase, login or unsaved round.
    Check `cli-anything-android --json health` for yuu in front. Stop on an
    uncertain switch until the actual foreground is known.
-2. From the verified yuu home or Playtime page, use
-   `cli-anything-android --json yuu games --active`. On Playtime run
+2. From the verified yuu home, enter Playtime with
+   `cli-anything-android --json yuu games --active`. Skip this step if
+   already on Playtime. On Playtime run
    `cli-anything-android --json yuu installed-games` privately. It lists
    installed, launchable Google Play games on this dedicated phone. It cannot
    establish membership in a campaign, rewards, or which titles are offered
    for download. Do not treat an installation as proof of yuu eligibility.
+   The list command can verify a split WebView tab label without granting
+   a tap on that label.
+   On a public tab verification error, record the fixed code. No selection
+   was issued. Do not retry an unchanged page or guess a button position.
    If a covered Playtime page blocks navigation, leave it untouched. For a
    one-pass checklist, `cli-anything-android --json yuu game-count` can
    independently count verified installed games without reading the UI. A

@@ -1099,9 +1099,19 @@ def play_page(device):
         (APP + "/.Main").encode(), PLAY_ACTIVITY.encode()
     )
     replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(
-        element("Playtime"),
-        element("應用程式", "simple-tab-0", bounds="[0,2250][400,2500]"),
-        element("進行中", "simple-tab-1", bounds="[400,2250][800,2500]"),
+        element("Playtime", extra='class="android.webkit.WebView"'),
+        element(
+            "應用程式",
+            "simple-tab-0",
+            bounds="[0,2250][400,2500]",
+            extra='class="android.widget.Button"',
+        ),
+        element(
+            "進行中",
+            "simple-tab-1",
+            bounds="[400,2250][800,2500]",
+            extra='class="android.widget.Button"',
+        ),
     )
     return phone, replies
 
@@ -1536,6 +1546,353 @@ def game_list_page(device, monkeypatch, response=PLAY_GAMES):
     return phone, replies, run
 
 
+def web_tabs(
+    *, prefix="", title=True, help_tab=True, labels=("應用程式", "進行中", "幫助")
+):
+    parts = (
+        [element("Playtime", extra='class="android.webkit.WebView"')] if title else []
+    )
+    for i, label in enumerate(labels[: 3 if help_tab else 2]):
+        x = i * 400
+        owner = element(
+            "",
+            f"{prefix}simple-tab-{i}",
+            bounds=f"[{x},2250][{x + 400},2500]",
+            extra='class="android.widget.Button"',
+        )
+        child = element(
+            label,
+            bounds=f"[{x + 40},2300][{x + 360},2470]",
+            extra='class="android.widget.TextView"',
+        ).replace('clickable="true"', 'clickable="false"')
+        parts.append(owner[:-2] + ">" + child + "</node>")
+    return xml(*parts)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        web_tabs(help_tab=False),
+        web_tabs(prefix=APP + ":id/"),
+        web_tabs(title=False),
+        web_tabs(labels=("Apps", "In progress", "Help")),
+    ],
+)
+def test_scoped_webview_markers_confirm_game_choice_but_never_a_tap(
+    device, monkeypatch, page
+):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    play_edges(replies, play_edge())
+    replies[NAV_UI] = page
+    for request in (["ui"], ["tap", 200, 2375], ["back"]):
+        with pytest.raises(phone.Refused):
+            phone.dispatch(request)
+    helper = game_helper(phone, replies, monkeypatch)
+    games = phone.dispatch(["play-games"])
+    assert games["packages"] == ["example.one", "org.other.game"]
+    assert phone.dispatch(["play-start", "example.one", games["selection"]]) == {
+        "ok": True
+    }
+    assert run.call_count == 2 and helper.call_count == 1
+    assert not inputs(phone) and not starts(phone)
+
+
+@pytest.mark.parametrize(
+    "page,reason",
+    [
+        (xml(element("unrecognized-private-value")), "play_no_tabs"),
+        (xml(element("Playtime")), "play_title_only"),
+        (xml(element("應用程式"), element("進行中")), "play_labels_only"),
+        (web_tabs(prefix="unrelated:id/"), "play_labels_only"),
+        (web_tabs(title=False, help_tab=False), "play_title_missing"),
+        (web_tabs().replace(b"simple-tab-0", b"unrelated"), "play_tabs_partial"),
+        (web_tabs().replace(b"simple-tab-1", b"simple-tab-0"), "play_tabs_ambiguous"),
+        (web_tabs().replace(b"[440,2300]", b"[140,2300]"), "play_tabs_bounds"),
+        (web_tabs().replace(b"[400,2250]", b"[220,2250]"), "play_tabs_bounds"),
+        (web_tabs().replace(b"[400,2250]", b"[500,2230]"), "play_tabs_bounds"),
+        (
+            web_tabs().replace(b'clickable="false"', b'clickable="true"'),
+            "play_tabs_ambiguous",
+        ),
+        (web_tabs().replace(b'enabled="true"', b'enabled="false"'), "play_tabs_state"),
+        (web_tabs(labels=("應用程式", "Help", "進行中")), "play_tabs_labels"),
+        (web_tabs(labels=("Apps", "進行中", "Help")), "play_tabs_labels"),
+        (web_tabs(labels=("private-value", "進行中", "幫助")), "play_tabs_labels"),
+        (
+            web_tabs().replace(
+                b"</hierarchy>",
+                (
+                    element("主頁")
+                    + element("yuu 玩樂", APP + ":id/serviceNameTextView")
+                    + "</hierarchy>"
+                ).encode(),
+            ),
+            "play_tabs_ambiguous",
+        ),
+    ],
+)
+def test_public_tab_refusals_do_not_issue_choices(device, monkeypatch, page, reason):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    replies[NAV_UI] = page
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["play-games"])
+    assert str(refused.value) == reason
+    assert phone._choice is None and not inputs(phone) and not starts(phone)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["private", "editable", "other-owner", "changed"])
+def test_playtime_marker_diagnostics_require_a_public_stable_window(
+    device, monkeypatch, reason
+):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    original = phone.adb.side_effect
+
+    def inspect(*cmd, **kwargs):
+        if cmd[1:] != NAV_UI:
+            return original(*cmd, **kwargs)
+        if reason == "changed":
+            replies[WINDOWS] = play_layer(0, PLAY_ACTIVITY, b"beef", task=32)
+        field = {
+            "editable": element(
+                "private-value", extra='class="android.widget.EditText"'
+            ),
+            "other-owner": element("private-value", package="other.app"),
+        }.get(reason, element("private-value", extra='password="true"'))
+        return web_tabs().replace(b"</hierarchy>", field.encode() + b"</hierarchy>")
+
+    phone.adb.side_effect = inspect
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["play-games"])
+    assert (
+        str(refused.value)
+        == {
+            "private": "Password field visible. Use private mode.",
+            "editable": "play_tabs_ambiguous",
+            "other-owner": "window_mixed_ui",
+            "changed": "Cannot verify the foreground window.",
+        }[reason]
+    )
+    assert phone._choice is None and not inputs(phone)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        'long-clickable="true"',
+        'scrollable="true"',
+        'checkable="true"',
+        'focusable="true"',
+        'focused="true"',
+        'checked="true"',
+        'editable="true"',
+        'class="android.widget.AutoCompleteTextView"',
+        'class="android.widget.MultiAutoCompleteTextView"',
+        'class="com.google.android.material.textfield.TextInputEditText"',
+    ],
+)
+@pytest.mark.parametrize("resume", [False, True])
+def test_playtime_rejects_interactive_children_and_editable_fields(
+    device, monkeypatch, attribute, resume
+):
+    if resume:
+        phone, _, _ = trusted_helper(device, monkeypatch, b"AO")
+    else:
+        phone, _, run = game_list_page(device, monkeypatch)
+    original = phone.adb.side_effect
+
+    def inspect(*cmd, **kwargs):
+        if cmd[1:] != NAV_UI:
+            return original(*cmd, **kwargs)
+        if attribute.startswith(("class=", "editable=")):
+            field = element("", extra=attribute).encode()
+            return web_tabs().replace(b"</hierarchy>", field + b"</hierarchy>")
+        return web_tabs().replace(
+            b'clickable="false"', b'clickable="false" ' + attribute.encode(), 1
+        )
+
+    phone.adb.side_effect = inspect
+    with pytest.raises(phone.Refused) as refused:
+        phone.dispatch(["resume-trusted-yuu" if resume else "play-games"])
+    assert str(refused.value) == (
+        "Cannot verify trusted display." if resume else "play_tabs_ambiguous"
+    )
+    if not resume:
+        run.assert_not_called()
+    assert not starts(phone) and not inputs(phone) and phone._choice is None
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        b'focusable="true" class="android.widget.SeekBar"',
+        b'class="android.widget.SeekBar"',
+        b'class="other.Unknown"',
+        b"",
+    ],
+)
+def test_tab_child_replacement_prevents_release(device, monkeypatch, role):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
+    page = replies[NAV_UI] = web_tabs(title=False)
+    ref = phone.dispatch(["play-games"])["selection"]
+
+    def replace_child(n):
+        assert n == 1
+        replies[NAV_UI] = page.replace(b'class="android.widget.TextView"', role, 1)
+        return b"V"
+
+    helper.return_value.stdout.read.side_effect = replace_child
+    with pytest.raises(phone.Refused, match="play_tabs_ambiguous"):
+        phone.dispatch(["play-start", "example.one", ref])
+    assert phone._choice is None and not inputs(phone) and not starts(phone)
+    assert run.call_count == 2
+    helper.return_value.communicate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        b'focusable="true" class="android.widget.SeekBar"',
+        b'class="android.widget.SeekBar"',
+        b'class="android.widget.Button" long-clickable="true"',
+        b'class="android.widget.Button" scrollable="true"',
+        b'class="android.widget.Button" checkable="true"',
+        b'class="android.widget.Button" selected="invalid"',
+        b'class="other.Unknown"',
+        b"",
+    ],
+)
+def test_tab_requires_verified_owner_before_listing(device, monkeypatch, role):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    replies[NAV_UI] = web_tabs(title=False).replace(
+        b'class="android.widget.Button"', role, 1
+    )
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-games"])
+    assert phone._choice is None and not inputs(phone)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (b"android.widget.Button", b"android.widget.SeekBar"),
+        (b"android.widget.Button", b"android.view.View"),
+        (
+            b'class="android.widget.Button"',
+            b'class="android.widget.Button" focusable="true"',
+        ),
+        (b"android.widget.TextView", b"android.view.View"),
+        (b"android.webkit.WebView", b"android.widget.SeekBar"),
+        (b"android.webkit.WebView", b"android.view.View"),
+        *(
+            (
+                b'class="android.webkit.WebView"',
+                b'class="android.webkit.WebView" ' + flag + b'="true"',
+            )
+            for flag in (
+                b"long-clickable",
+                b"scrollable",
+                b"checkable",
+                b"checked",
+                b"context-clickable",
+                b"dismissable",
+            )
+        ),
+        (b"[100,100][300,200]", b"[100,110][300,200]"),
+    ],
+)
+def test_changed_public_marker_stops_last_release(device, monkeypatch, old, new):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
+    page = replies[NAV_UI] = web_tabs(help_tab=False)
+    ref = phone.dispatch(["play-games"])["selection"]
+
+    def replace_control(n):
+        assert n == 1 and old in page
+        replies[NAV_UI] = page.replace(old, new, 1)
+        return b"V"
+
+    helper.return_value.stdout.read.side_effect = replace_control
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-start", "example.one", ref])
+    assert phone._choice is None and not inputs(phone) and not starts(phone)
+    assert run.call_count == 2
+    helper.return_value.communicate.assert_not_called()
+
+
+def test_title_proof_never_binds_unrelated_webview_contents(device, monkeypatch):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    header = element("Playtime", extra='class="android.webkit.WebView"')
+    tabs = web_tabs(title=False, help_tab=False)
+
+    def page(text):
+        return tabs.replace(
+            b'<hierarchy rotation="0">',
+            b'<hierarchy rotation="0">'
+            + header[:-2].encode()
+            + b">"
+            + element(text).encode(),
+        ).replace(b"</hierarchy>", b"</node></hierarchy>")
+
+    replies[NAV_UI] = page("arbitrary-first-card")
+    games = phone.dispatch(["play-games"])
+    assert "arbitrary-first-card" not in repr(phone._choice.surface)
+    helper = game_helper(phone, replies, monkeypatch)
+    replies[NAV_UI] = page("arbitrary-second-card")
+    assert phone.dispatch(["play-start", "example.one", games["selection"]]) == {
+        "ok": True
+    }
+    assert run.call_count == 2 and helper.call_count == 1
+    assert not starts(phone) and not inputs(phone)
+
+
+@pytest.mark.parametrize("stage", ["tree", "game-list"])
+def test_playtime_read_timeout_has_no_selection_or_private_detail(
+    device, monkeypatch, stage
+):
+    phone, _, run = game_list_page(device, monkeypatch)
+    timeout = phone.subprocess.TimeoutExpired("private", 2)
+    if stage == "tree":
+        monkeypatch.setattr(phone, "read_hierarchy", Mock(side_effect=timeout))
+    else:
+        run.side_effect = timeout
+    with pytest.raises(phone.Refused, match="^Playtime verification timed out[.]$"):
+        phone.dispatch(["play-games"])
+    assert phone._choice is None and not inputs(phone) and not starts(phone)
+    assert phone._display_deadline.get() is None
+
+
+@pytest.mark.parametrize("when", ["after-list", "before-start", "release"])
+def test_playtime_change_invalidates_selection_even_on_same_task(
+    device, monkeypatch, when
+):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
+    page = replies[NAV_UI]
+
+    def replace_tabs(result):
+        replies[NAV_UI] = page.replace(b"2250", b"2210")
+        return result
+
+    if when == "after-list":
+        run.side_effect = lambda *a, **k: replace_tabs(run.return_value)
+        with pytest.raises(phone.Refused):
+            phone.dispatch(["play-games"])
+    else:
+        ref = phone.dispatch(["play-games"])["selection"]
+        if when == "before-start":
+            replace_tabs(None)
+        else:
+            helper.return_value.stdout.read.side_effect = lambda n: replace_tabs(b"V")
+        with pytest.raises(phone.Refused):
+            phone.dispatch(["play-start", "example.one", ref])
+    assert phone._choice is None and not starts(phone) and not inputs(phone)
+    helper.return_value.communicate.assert_not_called()
+
+
 def starts(phone):
     return [
         c.args
@@ -1782,7 +2139,7 @@ def test_game_list_rejects_bad_task_without_usb_helper(device, monkeypatch, task
     replies["dumpsys", "window", "windows"] = play_layer(
         0, PLAY_ACTIVITY, b"beef", task=task
     )
-    with pytest.raises(phone.Refused):
+    with pytest.raises(phone.Refused, match="^Cannot verify Playtime task[.]$"):
         phone.dispatch(["play-games"])
     assert not run.called and not starts(phone)
 
@@ -2474,3 +2831,28 @@ def test_trusted_resume_masks_private_controller_diagnostics(
         phone.dispatch(["resume-trusted-yuu"])
     assert sum(c.args[1:] == NAV_UI for c in phone.adb.call_args_list) == 1
     assert not inputs(phone)
+
+
+@pytest.mark.parametrize("has_evidence", [True, False])
+def test_resume_verifies_webview_tabs_without_exposing_diagnostics(
+    device, monkeypatch, has_evidence
+):
+    phone, _, _ = trusted_helper(device, monkeypatch, b"AO")
+    original = phone.adb.side_effect
+
+    def inspect(*cmd, **kwargs):
+        if cmd[1:] == NAV_UI:
+            return web_tabs(title=False, help_tab=has_evidence)
+        return original(*cmd, **kwargs)
+
+    phone.adb.side_effect = inspect
+    if has_evidence:
+        assert phone.dispatch(["resume-trusted-yuu"]) == {
+            "woke": False,
+            "state": "verified_yuu",
+            "cover_dismissed": False,
+        }
+    else:
+        with pytest.raises(phone.Refused, match="^Cannot verify trusted display[.]$"):
+            phone.dispatch(["resume-trusted-yuu"])
+    assert not inputs(phone) and phone._choice is None

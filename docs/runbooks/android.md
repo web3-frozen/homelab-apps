@@ -114,6 +114,31 @@ On this activity,
 of an unverified layer. Both block the read and input. Neither identifies
 the other layer or means the game catalogue is empty.
 
+The installed-game selector and the final Playtime check after trusted
+resume can also recognize WebView tabs with a single noninteractive label
+inside each button. They require the same verified window stack and private
+field checks. Each enabled button must have a unique `simple-tab-N` ID
+(bare or qualified by yuu), an exact label in one language and a distinct
+position on the bottom row. Without the Playtime title all three controls
+including Help must be verified. The selector compares the public title's
+role, geometry and state and each complete tab subtree again before
+releasing a launch. A replacement with an interactive slider invalidates
+the selection even when the visible text and position are unchanged.
+These checks do not create targets for taps, return the tree to the caller
+or grant display activity. Ordinary yuu navigation retains its own checks.
+
+On `yuu installed-games`, `play_no_tabs`, `play_title_only`,
+`play_labels_only`, `play_tabs_partial` and `play_title_missing` mean the
+public page could not be established. `play_tabs_ambiguous`,
+`play_tabs_role`, `play_tabs_state`, `play_tabs_labels` and `play_tabs_bounds` mean a control
+failed verification. Older controllers may return `play_tab_unverified`.
+All of these stop selection. A filtered view that exceeds the permitted
+size returns `navigation_limit`. `play_task_unverified` indicates a failed
+task check and `play_check_timeout` indicates a read timeout. An older
+controller can return `controller_rejected` for either an invalid request
+or a timeout. None of these errors establishes the number of installed
+games or the contents of a tab. A lost launch reply remains uncertain.
+
 Keep the device dedicated and do not switch apps during a session. The
 viewer checks the foreground window, its bounds, obstructions and its
 identity around each frame. Touches include the displayed window reference.
@@ -171,6 +196,8 @@ means the identity checks passed, and the separate screen checks still apply.
 The diagnostic never grants permission to bypass a refusal. On a lock,
 private mode or a sensitive screen, stop without issuing any input.
 
+#### Game preflight
+
 For an already verified game, use `cli-anything-android --json game --expect "$pkg" preflight`
 to check the current controls once without taking a screenshot. It checks
 identity, binds the request to that package and checks task isolation, input
@@ -191,7 +218,7 @@ following codes. Each stops the operation. None authorizes another probe.
 | `input_changed` | Android's input window or geometry changed. |
 | `observer_busy` | Registration could not reach 175 ms of silence within 1.25 seconds. |
 | `observer_initial` | The initial accessibility window could not be bound stably. |
-| `observer_changed` | The bound observer or its callback barrier could not confirm stability. |
+| `observer_changed` | Android reported a change after binding, or the callback queue could not confirm stability. |
 | `window_changed` | The handset could not confirm the same focused window. |
 
 The initial idle wait runs once with input monitoring active. A changed input
@@ -223,6 +250,8 @@ Do not fall back to another request.
   `task_isolation` and `obstructed` all block the request.
   Stop without trying to dismiss anything. The check concerns the current
   instant and cannot pinpoint the cause of an earlier refusal.
+
+#### Capture and input
 
 In [immersive mode](https://developer.android.com/develop/ui/views/layout/immersive)
 Android can keep the system bar's surface on screen while the app requests
@@ -283,15 +312,19 @@ another capture route.
 - `input_*` concerns Android's input geometry or its availability.
 - `observer_*` and `window_*` concern the temporary UI observer and its
   view of the active windows. A change during capture invalidates the image.
-  Before binding the initial window or reading controls, the helper allows
-  up to 450 ms for a 100 ms quiet period after observer registration.
+  Before binding the initial window or reading controls, the helper waits
+  for the same initial quiet period described under [preflight](#game-preflight).
   The listener starts before the first window query. One initial addition
   on the primary display must match the verified application window ID if
   reported. The helper allows 75 ms for that notification after the ID
   arrives. Other changes, repeated additions and all additions after
   binding invalidate the operation. Before releasing an image or sending
   input it checks that queued listener callbacks have run. If a callback
-  queue check takes longer than 250 ms, the operation stops.
+  queue check takes longer than 250 ms or cannot be scheduled, the operation
+  stops. On a bound window either failure can give the same
+  `observer_changed` result as a content update. The code alone cannot
+  distinguish a moving game, an ad, or a busy callback queue. Extending
+  the initial wait does not address these later failures.
   At startup Android may still be registering the game's accessibility
   window. For one second the helper can refresh window metadata if the
   first application window ID is absent. Android can take longer to answer
@@ -468,9 +501,10 @@ attempts. Do not interrupt unsaved play, sign-in or a sensitive view.
    launching only the installed Play copy of yuu. The controller never
    sends a second launch when the acknowledgement arrives. Use
    `cli-anything-android --json health` to confirm the actual foreground.
-2. From the verified yuu home or Playtime, use
-   `cli-anything-android --json yuu games --active`. On the public Playtime
-   page run `cli-anything-android --json yuu installed-games`. The client
+2. From the verified yuu home, enter Playtime with
+   `cli-anything-android --json yuu games --active`. If already on Playtime,
+   skip that navigation step. Run `cli-anything-android --json yuu installed-games`
+   directly on the public Playtime page. The client
    receives only game package IDs and, for a nonempty result, a single-use
    selection. This is a list of launchable Play games on the device.
    It does not identify yuu campaigns, uninstalled offers or rewards.
