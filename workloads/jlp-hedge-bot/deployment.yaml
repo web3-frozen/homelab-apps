@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: jlp-hedge-bot
+  annotations:
+    jlp.dummysui.monster/proof-quota: prepare
   labels:
     app: jlp-hedge-bot
     app.kubernetes.io/name: jlp-hedge-bot
