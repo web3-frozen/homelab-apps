@@ -307,15 +307,27 @@ def denied_layer(above: bool, body: bytes) -> str:
     if not above:
         return "layer_below"
     params = body.partition(b"paramsForRotation:")[0]
-    attrs = re.findall(rb"(?m)^[ \t]*mAttrs=\{([^\r\n]+)", params)
-    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", params)
-    if len(attrs) != 1 or len(flags) != 1 or re.search(rb"\bSECURE\b", flags[0]):
+    if (
+        params.count(b"mAttrs=") != 1
+        or len(re.findall(rb"(?m)^[ \t]*fl=", params)) != 1
+    ):
         return "layer_above"
-    kinds = re.findall(rb"(?:^|[ \t])ty=([^ \t}]+)", attrs[0])
+    # Bind the flags to the still-open layout, never a later dump section.
+    layout = re.search(
+        rb"(?m)^[ \t]*mAttrs=\{([^\r\n]+)\r?\n[ \t]+fl=([^}\r\n]+)\}?[ \t]*\r?$",
+        params,
+    )
+    if not layout or re.search(rb"\bSECURE\b", layout[2]):
+        return "layer_above"
+    # A nested soft input mode (sim={...}) does not close mAttrs.
+    header = re.sub(rb"\{[^{}]*\}", b" ", layout[1])
+    if b"}" in header or b"{" in header:
+        return "layer_above"
+    kinds = re.findall(rb"(?:^|[ \t])ty=([^ \t]+)", header)
     if len(kinds) != 1:
         return "layer_above"
     kind = kinds[0]
-    no_touch = re.search(rb"\bNOT_TOUCHABLE\b", flags[0]) is not None
+    no_touch = re.search(rb"\bNOT_TOUCHABLE\b", layout[2]) is not None
     if kind in (b"BASE_APPLICATION", b"APPLICATION", b"APPLICATION_STARTING"):
         return "layer_above_app_no_touch" if no_touch else "layer_above_app"
     if kind in (

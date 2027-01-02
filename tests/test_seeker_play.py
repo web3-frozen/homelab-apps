@@ -683,6 +683,9 @@ def test_extra_layer_is_never_permission_to_observe_or_act(device, kind, reason)
         kind,
         flags="NOT_TOUCHABLE NOT_FOCUSABLE",
     ) + layer(1)
+    # First try an unspent frame immediately after the obstruction appears.
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-tap", ref, 100, 100])
     assert c.dispatch(["game-diagnose"]) == {"check": reason}
     assert c.dispatch(["game-status"]) == {"state": "obstructed"}
     assert c.dispatch(["game-preflight", GAME]) == {"check": "obstructed"}
@@ -699,8 +702,12 @@ def test_extra_layer_is_never_permission_to_observe_or_act(device, kind, reason)
     [
         (b"ty=APPLICATION", b"ty=APPLICATION ty=TOAST", "layer_above"),
         (b"ty=APPLICATION", b"ty=APPLICATION.fake", "layer_above"),
+        (b"ty=APPLICATION", b"sim={adjust=resize} ty=APPLICATION", "layer_above_app"),
+        (b"ty=APPLICATION", b"sim={adjust=resize ty=APPLICATION}", "layer_above"),
         (b"ty=APPLICATION", b"other=APPLICATION", "layer_above"),
         (b"fl=FULLSCREEN", b"fl=SECURE", "layer_above"),
+        (b"fmt=RGBX_8888", b"fmt=RGBX_8888}", "layer_above"),
+        (b"fl=FULLSCREEN", b"}\n    other={\n      fl=NOT_TOUCHABLE", "layer_above"),
         (b"fl=FULLSCREEN", b"fl=FULLSCREEN\n      fl=NOT_TOUCHABLE", "layer_above"),
         (b"fl=FULLSCREEN", b"fl=IS_NOT_TOUCHABLE", "layer_above_app"),
         (
