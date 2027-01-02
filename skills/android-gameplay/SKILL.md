@@ -49,6 +49,10 @@ verified play in this run. Keep played, uncertain and blocked titles separate.
    installed, launchable Google Play games on this dedicated phone. It cannot
    establish membership in a campaign, rewards, or which titles are offered
    for download. Do not treat an installation as proof of yuu eligibility.
+   If already on Playtime, go directly to `yuu installed-games`. It can
+   verify a split WebView tab label without granting a tap on that label.
+   On a public tab verification error, record the fixed code. No selection
+   was issued. Do not retry an unchanged page or guess a button position.
    If a covered Playtime page blocks navigation, leave it untouched. For a
    one-pass checklist, `cli-anything-android --json yuu game-count` can
    independently count verified installed games without reading the UI. A

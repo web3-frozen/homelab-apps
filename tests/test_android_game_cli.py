@@ -1442,6 +1442,26 @@ def test_playtime_choices_return_only_exact_game_names(phone, capsys, names):
 
 
 @pytest.mark.parametrize(
+    "reason,expected",
+    [
+        *((code, code) for code in sorted(android_ui.PLAY_TAB_CHECKS)),
+        ("Cannot verify the yuu Play tab.", "play_tab_unverified"),
+        ("Too many visible items to verify.", "navigation_limit"),
+        ("play_tabs_bounds private detail", "bridge_unavailable"),
+        ("play_unknown", "bridge_unavailable"),
+    ],
+)
+def test_playtime_failure_only_returns_fixed_denials(phone, capsys, reason, expected):
+    state, send = phone
+    state["play-games"] = bridge.ToolError(reason)
+    assert run(capsys, "yuu", "installed-games", success=False) == {
+        "ok": False,
+        "error": expected,
+    }
+    assert send.call_args_list == [call("play-games")]
+
+
+@pytest.mark.parametrize(
     "reply",
     [
         None,

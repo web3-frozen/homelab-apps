@@ -332,6 +332,26 @@ def test_close_description_is_not_loaded_content(phone, capsys, monkeypatch):
             "private_screen",
         ),
         ("ui", bridge.ToolError("private diagnostic detail"), "bridge_unavailable"),
+        (
+            "ui",
+            bridge.ToolError("Cannot verify the yuu Play tab."),
+            "play_tab_unverified",
+        ),
+        (
+            "ui",
+            bridge.ToolError("Too many visible items to verify."),
+            "navigation_limit",
+        ),
+        (
+            "ui",
+            bridge.ToolError("Device operation failed. Check boot and ADB readiness."),
+            "device_unavailable",
+        ),
+        (
+            "ui",
+            bridge.ToolError("Cannot verify the yuu Play tab. private"),
+            "bridge_unavailable",
+        ),
         ("ui", bridge.ToolError("window_decoration"), "window_decoration"),
         ("ui", bridge.ToolError("window_taskbar_region"), "window_taskbar_region"),
         ("ui", bridge.ToolError("window_play_covered"), "window_play_covered"),

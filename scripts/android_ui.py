@@ -325,6 +325,21 @@ def parse_screen(
     return Screen(visible, len(raw) == 150, viewport)
 
 
+PLAY_TAB_CHECKS = frozenset(
+    {
+        "play_no_tabs",
+        "play_title_only",
+        "play_labels_only",
+        "play_tabs_partial",
+        "play_title_missing",
+        "play_tabs_ambiguous",
+        "play_tabs_state",
+        "play_tabs_labels",
+        "play_tabs_bounds",
+    }
+)
+
+
 def read(action: str, *args: str | int) -> Any:
     try:
         value = bridge.command(action, *args)
@@ -334,6 +349,20 @@ def read(action: str, *args: str | int) -> Any:
             raise Failure("private") from None
         if message == "Game check unavailable.":
             raise Failure("game_check_unavailable") from None
+        if action == "play-games" and message in PLAY_TAB_CHECKS:
+            raise Failure(message) from None
+        if (
+            action in ("ui", "play-games")
+            and message == "Cannot verify the yuu Play tab."
+        ):
+            raise Failure("play_tab_unverified") from None
+        if (
+            action in ("ui", "play-games")
+            and message == "Too many visible items to verify."
+        ):
+            raise Failure("navigation_limit") from None
+        if message == "Device operation failed. Check boot and ADB readiness.":
+            raise Failure("device_unavailable") from None
         if action == "game-screen" and message.startswith("Game capture failed. "):
             check = message.removeprefix("Game capture failed. ")
             if check in CAPTURE_CHECKS:
