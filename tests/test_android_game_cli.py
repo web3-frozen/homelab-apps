@@ -652,6 +652,147 @@ def test_game_rejects_general_app_and_keeps_legacy_commands(phone, capsys):
     }.issubset(cli.cli.commands)
 
 
+def test_game_preflight_success_reads_only_status_and_preflight(phone, capsys):
+    state, send = phone
+    state["game-preflight"] = {"check": "controls_clear"}
+    result = run(capsys, "game", "preflight")
+    assert result == {"ok": True, "check": "controls_clear"}
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-preflight", PACKAGE),
+    ]
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "controls_embedded",
+        "controls_policy",
+        "controls_limit",
+        "task_isolation",
+        "changing",
+        "unavailable",
+        "obstructed",
+    ],
+)
+def test_game_preflight_denials_are_fixed_and_create_no_effect(phone, capsys, check):
+    state, send = phone
+    state["game-preflight"] = {"check": check}
+    result = run(capsys, "game", "preflight", success=False)
+    assert result == {
+        "ok": False,
+        "error": "game_preflight_blocked",
+        "check": check,
+    }
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-preflight", PACKAGE),
+    ]
+
+
+def test_game_preflight_rejects_extra_arguments_and_app_override(phone, capsys):
+    _, send = phone
+    for args in (
+        ["game", "preflight", "extra"],
+        ["game", "preflight", "--frame", FRAME],
+        ["game", "preflight", "--output", "frame.png"],
+    ):
+        result = run(capsys, *args, success=False)
+        assert result["ok"] is False
+    result = run(capsys, "--app", PACKAGE, "game", "preflight", success=False)
+    assert result == {"ok": False, "error": "wrong_app"}
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        None,
+        [],
+        {},
+        {"check": []},
+        {"check": True},
+        {"check": None},
+        {"check": "ready"},
+        {"check": "controls_clear "},
+        {"check": "controls_policy extra"},
+        {"check": "input_permission"},
+        {"check": "controls_clear", "package": PACKAGE},
+        {"check": "controls_policy", "extra": "private diagnostic"},
+        {"state": "ready"},
+    ],
+)
+def test_game_preflight_rejects_malformed_or_unknown_replies(phone, capsys, reply):
+    state, send = phone
+    state["game-preflight"] = reply
+    result = run(capsys, "game", "preflight", success=False)
+    assert result == {"ok": False, "error": "invalid_reply"}
+    assert "diagnostic" not in json.dumps(result)
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-preflight", PACKAGE),
+    ]
+
+
+@pytest.mark.parametrize(
+    "state_name",
+    [
+        "asleep",
+        "locked",
+        "not_game",
+        "obstructed",
+        "sensitive",
+        "unavailable",
+        "unsupported",
+    ],
+)
+def test_game_preflight_requires_ready_status(phone, capsys, state_name):
+    state, send = phone
+    state["game-status"] = {"state": state_name}
+    result = run(capsys, "game", "preflight", success=False)
+    assert result == {"ok": False, "error": state_name}
+    assert send.call_args_list == [call("game-status")]
+
+
+@pytest.mark.parametrize(
+    "action,reply,error",
+    [
+        (
+            "game-status",
+            bridge.ToolError("Private mode. Operator in control."),
+            "private",
+        ),
+        (
+            "game-status",
+            bridge.ToolError("private diagnostic detail"),
+            "bridge_unavailable",
+        ),
+        (
+            "game-preflight",
+            bridge.ToolError("Private mode. Operator in control."),
+            "private",
+        ),
+        (
+            "game-preflight",
+            bridge.ToolError("private diagnostic detail"),
+            "bridge_unavailable",
+        ),
+    ],
+)
+def test_game_preflight_private_and_lost_rpc_never_retry(
+    phone, capsys, action, reply, error
+):
+    state, send = phone
+    state[action] = reply
+    result = run(capsys, "game", "preflight", success=False)
+    assert result == {"ok": False, "error": error}
+    assert "diagnostic" not in json.dumps(result)
+    expected = [call("game-status")]
+    if action == "game-preflight":
+        expected.append(call("game-preflight", PACKAGE))
+    assert send.call_args_list == expected
+
+
 def test_partial_file_removed_on_write_failure(tmp_path, monkeypatch):
     import android_ui
 

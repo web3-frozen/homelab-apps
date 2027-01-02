@@ -632,7 +632,61 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         }
     }
 
+    private static void testPreflight() throws Exception {
+        for (boolean landscape : new boolean[]{false, true}) {
+            VerifyPlay clean = new VerifyPlay(landscape);
+            clean.check(5, landscape ? "1C" : "0C");
+            assert UiAutomation.rootReads == 1;
+            clean.noEffects();
+        }
+        VerifyPlay denied = new VerifyPlay(false);
+        denied.check(5, "0", 0, 0, 0);
+        denied.check(5, "", 1, 0, 1);
+        denied.locked = true;
+        denied.check(5, "");
+        assert UiAutomation.rootReads == 0;
+        denied.noEffects();
+        VerifyPlay obscured = new VerifyPlay(false);
+        obscured.top.numActivities = 2;
+        obscured.check(5, "!task_isolation");
+        assert UiAutomation.rootReads == 0;
+        obscured.noEffects();
+        VerifyPlay missing = new VerifyPlay(false);
+        WindowInfosListener.silent = true;
+        missing.check(5, "!input_timeout");
+        assert UiAutomation.rootReads == 0;
+        missing.noEffects();
+        VerifyPlay embedded = new VerifyPlay(false);
+        UiAutomation.root.child = new AccessibilityNodeInfo() {
+            public CharSequence getClassName() { return "android.webkit.WebView"; }
+        };
+        embedded.check(5, "0!controls_embedded");
+        embedded.check(1, "0!controls_policy");
+        UiAutomation.root.child.password = true;
+        embedded.check(5, "0!controls_policy");
+        embedded.noEffects();
+        VerifyPlay limit = new VerifyPlay(false);
+        UiAutomation.root.text = "x".repeat(2049);
+        limit.check(5, "0!controls_limit");
+        limit.check(1, "0!controls_policy");
+        UiAutomation.root.text = "android.webkit.WebView";
+        limit.check(5, "0!controls_policy");
+        UiAutomation.root.text = "Play";
+        UiAutomation.root.child = UiAutomation.root;
+        limit.check(5, "0!controls_limit");
+        limit.noEffects();
+        VerifyPlay late = new VerifyPlay(false);
+        UiAutomation.onRoot = () -> late.checksUntilQueuedChange = 2;
+        late.check(5, "0!observer_changed");
+        late.noEffects();
+        VerifyPlay changed = new VerifyPlay(false);
+        UiAutomation.onRoot = WindowInfosListener::changed;
+        changed.check(5, "0!input_changed");
+        changed.noEffects();
+    }
+
     public static void main(String[] args) throws Exception {
+        testPreflight();
         testInitialWindows();
         testObserverIdle();
         testInFlightReport();
