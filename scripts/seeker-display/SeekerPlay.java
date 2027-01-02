@@ -55,7 +55,7 @@ import java.util.regex.Pattern;
 
 public final class SeekerPlay extends WindowInfosListener
         implements UiAutomation.OnAccessibilityEventListener {
-    private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4, PREFLIGHT = 5, BACK = 6;
+    private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4, PREFLIGHT = 5, BACK = 6, RETURN_YUU = 7;
     private static final String STORE = "com.android.vending";
     private static final Pattern PRIVATE = Pattern.compile(
             "auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
@@ -288,13 +288,13 @@ public final class SeekerPlay extends WindowInfosListener
         if (action == SWIPE) return point(x, y) && point(endX, endY)
                 && duration >= 80 && duration <= 1000 && (x != endX || y != endY);
         return (action == CHECK || action == SCREEN || action == ACTIVITY
-                || action == PREFLIGHT || action == BACK)
+                || action == PREFLIGHT || action == BACK || action == RETURN_YUU)
                 && x == 0 && y == 0 && endX == 0 && endY == 0 && duration == 0;
     }
 
     private boolean needsGeometry() {
         return action == SCREEN || action == TAP || action == SWIPE
-                || action == PREFLIGHT || action == BACK;
+                || action == PREFLIGHT || action == BACK || action == RETURN_YUU;
     }
 
     private boolean matches(ComponentName name) {
@@ -377,7 +377,8 @@ public final class SeekerPlay extends WindowInfosListener
                         || bounds.left < 0 || bounds.top < 0 || bounds.right > width
                         || bounds.bottom > height || (bounds.bottom > 180 && bounds.right > 220
                             && bounds.top < height - 220 && bounds.left < width - 220)) return invalidWindow("window_system");
-                if (action != SCREEN && action != PREFLIGHT && bounds.left <= Math.max(x, endX)
+                if (action != SCREEN && action != PREFLIGHT && action != RETURN_YUU
+                        && bounds.left <= Math.max(x, endX)
                         && bounds.top <= Math.max(y, endY) && bounds.right > Math.min(x, endX)
                         && bounds.bottom > Math.min(y, endY)) return INVALID_WINDOW;
             }
@@ -860,7 +861,7 @@ public final class SeekerPlay extends WindowInfosListener
         captureCheck = "observer_start";
         byte[] expected = new byte[32];
         long holdUntil = action == ACTIVITY ? in.readLong() : 0;
-        if (action == TAP || action == SWIPE || action == BACK) {
+        if (action == TAP || action == SWIPE || action == BACK || action == RETURN_YUU) {
             frameUntil = in.readLong();
             in.readFully(expected);
         }
@@ -902,6 +903,14 @@ public final class SeekerPlay extends WindowInfosListener
                         if (!observedFocus()) return;
                         captureCheck = null;
                         System.out.write('C');
+                    } else if (action == RETURN_YUU) {
+                        // This proof only permits the controller's fixed yuu launch.
+                        // No system key, game input, snapshot or display signal.
+                        if (!MessageDigest.isEqual(expected, currentControls())
+                                || !observedFocus() || windowsChanged) return;
+                        long now = SystemClock.elapsedRealtime();
+                        if (frameUntil <= now || frameUntil > now + 30000) return;
+                        System.out.write('R');
                     } else if (action == ACTIVITY) {
                         if (currentControls() == null || !observedFocus()) return;
                         long now = System.currentTimeMillis();

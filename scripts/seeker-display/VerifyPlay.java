@@ -183,7 +183,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         d.writeUTF(NAME);
         d.writeByte(release);
         if (action == 4) d.writeLong(System.currentTimeMillis() + holdMs);
-        if (action == 2 || action == 3 || action == 6) {
+        if (action == 2 || action == 3 || action == 6 || action == 7) {
             d.writeLong(SystemClock.elapsed + frameMs);
             d.write(controlSignature);
         }
@@ -193,7 +193,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             System.setIn(new ByteArrayInputStream(request.toByteArray()) {
                 public synchronized int read() {
                     if (result.size() == 1 && available() == (action == 4 ? 9 :
-                            action == 2 || action == 3 || action == 6 ? 41 : 1)) {
+                            action == 2 || action == 3 || action == 6 || action == 7 ? 41 : 1)) {
                         assert result.size() == 1 && result.toByteArray()[0] == 48 + rotation;
                         onRelease.run();
                     }
@@ -1075,6 +1075,27 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         Bitmap.resetTracking();
     }
 
+    private static void testReturnProof() throws Exception {
+        for (boolean landscape : new boolean[]{false, true}) {
+            String prefix = landscape ? "1" : "0";
+            VerifyPlay play = new VerifyPlay(landscape);
+            play.check(1, prefix + "PNG");
+            play.check(7, prefix + "R");
+            assert play.keyEvents.isEmpty() && play.events.isEmpty() && play.captures == 1 && play.signals == 0;
+            VerifyPlay stale = new VerifyPlay(landscape);
+            UiAutomation.root.text = "Changed";
+            stale.check(7, prefix);
+            stale.noEffects();
+            VerifyPlay expired = new VerifyPlay(landscape);
+            expired.frameMs = 0;
+            expired.check(7, prefix);
+            expired.noEffects();
+            VerifyPlay invalid = new VerifyPlay(landscape);
+            invalid.checkPoint(7, "", 1, 10, 0, 0, 0, 0);
+            invalid.noEffects();
+        }
+    }
+
     private static void testBackKey() throws Exception {
         for (boolean landscape : new boolean[]{false, true}) {
             String prefix = landscape ? "1" : "0";
@@ -1111,6 +1132,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     }
 
     public static void main(String[] args) throws Exception {
+        testReturnProof();
         testBackKey();
         testBottomBannerWebView();
         testPreflight();

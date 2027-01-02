@@ -6,6 +6,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.*;
 import android.os.IBinder;
+import android.os.IPowerManager;
 import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.view.IWindowManager;
@@ -17,13 +18,24 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public final class VerifyGame implements IBinder, ITrustManager, IPackageManager, IWindowManager {
+public final class VerifyGame implements IBinder, ITrustManager, IPackageManager, IWindowManager, IPowerManager {
+    private static final long OLD = 1_600_000_000_000L;
     private final ActivityTaskManager.RootTaskInfo task = new ActivityTaskManager.RootTaskInfo();
     private final List<ResolveInfo> rows = new ArrayList<>();
     private final Map<String, PackageInfo> packages = new HashMap<>();
+    private final Map<String, InstallSourceInfo> sourceOverrides = new HashMap<>();
+    private final Map<Integer, String[]> uidOverrides = new HashMap<>();
     private final InstallSourceInfo source = new InstallSourceInfo();
-    private int queried, checked, installs;
-    private boolean locked, safeMode, showing;
+    private int queried, checked, installs, taskQueries;
+    private boolean locked, safeMode, showing, asleep;
+
+    public boolean isDisplayInteractive(int display) {
+        assert display == 0;
+        return !asleep;
+    }
+    public void userActivity(int display, long time, int event, int flags) {
+        throw new AssertionError("Unexpected activity signal");
+    }
     private Runnable onLockRead = () -> {};
     private Runnable change = () -> {};
 
@@ -51,11 +63,23 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         return packages.get(name);
     }
 
+    public String[] getPackagesForUid(int uid) {
+        if (uidOverrides.containsKey(uid)) return uidOverrides.get(uid);
+        List<String> names = new ArrayList<>();
+        for (PackageInfo pkg : packages.values()) {
+            if (pkg != null && pkg.applicationInfo != null && pkg.applicationInfo.uid == uid) {
+                names.add(pkg.packageName);
+            }
+        }
+        return names.toArray(new String[0]);
+    }
+
     public InstallSourceInfo getInstallSourceInfo(String name, int user) {
         assert !name.startsWith("other.") && user == 0;
         installs++;
         change.run();
-        return source;
+        InstallSourceInfo override = sourceOverrides.get(name);
+        return override == null ? source : override;
     }
 
     private PackageInfo add(String name, int category) {
@@ -80,6 +104,43 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         return pkg;
     }
 
+    private ApplicationInfo newApp(String name, int uid) {
+        ApplicationInfo app = new ApplicationInfo();
+        app.packageName = name;
+        app.uid = uid;
+        app.category = ApplicationInfo.CATEGORY_GAME;
+        app.flags = ApplicationInfo.FLAG_INSTALLED;
+        app.enabled = true;
+        return app;
+    }
+
+    private ResolveInfo addRow(String name, String cls, int uid) {
+        ActivityInfo info = new ActivityInfo();
+        info.applicationInfo = newApp(name, uid);
+        info.packageName = name;
+        info.name = cls;
+        info.enabled = info.exported = true;
+        ResolveInfo row = new ResolveInfo();
+        row.activityInfo = info;
+        rows.add(row);
+        return row;
+    }
+
+    private PackageInfo addPackageInfo(String name, int uid, long time) {
+        PackageInfo pkg = new PackageInfo();
+        pkg.applicationInfo = newApp(name, uid);
+        pkg.packageName = name;
+        pkg.firstInstallTime = time;
+        packages.put(name, pkg);
+        return pkg;
+    }
+
+    private ResolveInfo addInstalled(String name, String cls, int uid, long time) {
+        ResolveInfo row = addRow(name, cls, uid);
+        addPackageInfo(name, uid, time);
+        return row;
+    }
+
     private void check(String expected, String... args) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         PrintStream original = System.out;
@@ -92,8 +153,47 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         assert output.toString().equals(expected);
     }
 
+    private void resetInstalled() {
+        rows.clear();
+        packages.clear();
+        sourceOverrides.clear();
+        uidOverrides.clear();
+        queried = checked = installs = taskQueries = 0;
+        locked = safeMode = showing = asleep = false;
+        onLockRead = () -> {};
+        change = () -> {};
+        source.installer = source.initiator = "com.android.vending";
+        source.source = PackageInstaller.PACKAGE_SOURCE_STORE;
+        task.topActivity = new ComponentName("com.yuurewards.app", "io.adjoe.sdk.internal.AdjoeActivity");
+        task.baseActivity = task.topActivity;
+        task.userId = task.displayId = ActivityManager.user = 0;
+        task.isRunning = task.isVisible = task.isFocused = task.isVisibleRequested = true;
+        task.isTopActivityTransparent = task.isActivityStackTransparent = false;
+        task.mode = 1;
+        task.taskId = 77;
+        task.numActivities = 1;
+        SystemClock.elapsed = 500;
+        ActivityTaskManager.service = () -> { taskQueries++; return task; };
+    }
+
+    private void taskReject(Runnable mutate) throws Exception {
+        resetInstalled();
+        addInstalled("com.example.ok", "com.example.ok.Main", 10500, OLD);
+        mutate.run();
+        check("unavailable\n", "--installed");
+        assert queried == 0 && checked == 0 && installs == 0;
+    }
+
+    private void switchReject(Runnable mutate) throws Exception {
+        resetInstalled();
+        addInstalled("com.example.game", "com.example.game.Main", 10800, OLD);
+        change = mutate;
+        check("", "--installed");
+        assert queried == 1 && checked == 1 && installs == 1;
+    }
+
     private void run() throws Exception {
-        for (String name : List.of("package", "trust", "window")) ServiceManager.services.put(name, this);
+        for (String name : List.of("package", "trust", "window", "power")) ServiceManager.services.put(name, this);
         ActivityTaskManager.service = () -> task;
         task.topActivity = new ComponentName("com.yuurewards.app", "io.adjoe.sdk.internal.AdjoeActivity");
         task.userId = task.displayId = ActivityManager.user = 0;
@@ -184,6 +284,280 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         check("candidate example.game\n");
         add("example.second", 0);
         check("ambiguous\n");
+        runInstalled();
+    }
+
+    private void runInstalled() throws Exception {
+        resetInstalled();
+        check("", "--installed", "extra");
+        check("", "");
+        check("", "--Installed");
+        check("", "--installed=1");
+        assert queried == 0 && checked == 0 && installs == 0;
+
+        resetInstalled();
+        safeMode = true;
+        check("unavailable\n", "--installed");
+        assert queried == 0 && checked == 0 && installs == 0 && taskQueries == 0;
+
+        resetInstalled();
+        ActivityManager.user = 10;
+        check("unavailable\n", "--installed");
+        assert queried == 0 && checked == 0 && installs == 0 && taskQueries == 0;
+
+        resetInstalled();
+        locked = showing = true;
+        check("device_locked\n", "--installed");
+        assert queried == 0 && checked == 0 && installs == 0 && taskQueries == 0;
+
+        resetInstalled();
+        locked = true;
+        check("unavailable\n", "--installed");
+        assert queried == 0 && checked == 0 && installs == 0 && taskQueries == 0;
+
+        resetInstalled();
+        showing = true;
+        check("unavailable\n", "--installed");
+        assert queried == 0 && checked == 0 && installs == 0 && taskQueries == 0;
+
+        resetInstalled();
+        onLockRead = () -> locked = true;
+        check("unavailable\n", "--installed");
+        assert queried == 0 && checked == 0 && installs == 0 && taskQueries == 0;
+
+        resetInstalled();
+        onLockRead = () -> ActivityManager.user = 10;
+        check("unavailable\n", "--installed");
+        assert queried == 0 && checked == 0 && installs == 0 && taskQueries == 0;
+
+        taskReject(() -> task.isRunning = false);
+        taskReject(() -> task.isVisible = false);
+        taskReject(() -> task.isFocused = false);
+        taskReject(() -> asleep = true);
+        taskReject(() -> task.isVisibleRequested = false);
+        taskReject(() -> task.baseActivity = new ComponentName("other.app", "other.Main"));
+        taskReject(() -> task.isTopActivityTransparent = true);
+        taskReject(() -> task.isActivityStackTransparent = true);
+        taskReject(() -> task.displayId = 1);
+        taskReject(() -> task.userId = 10);
+        taskReject(() -> task.mode = 6);
+        taskReject(() -> task.topActivity = new ComponentName("com.yuurewards.app", ".Login"));
+        taskReject(() -> task.topActivity = new ComponentName("other.private", "io.adjoe.sdk.internal.AdjoeActivity"));
+        taskReject(() -> ActivityTaskManager.service = () -> null);
+
+        resetInstalled();
+        addInstalled("com.zeta.game", "com.zeta.game.Entry", 10501, OLD + 2);
+        ResolveInfo legacyRow = addInstalled("com.legacy.game", "com.legacy.game.Legacy", 10503, OLD + 3);
+        PackageInfo legacyPkg = packages.get("com.legacy.game");
+        legacyRow.activityInfo.applicationInfo.category = -1;
+        legacyRow.activityInfo.applicationInfo.flags |= ApplicationInfo.FLAG_IS_GAME;
+        legacyPkg.applicationInfo.category = -1;
+        legacyPkg.applicationInfo.flags |= ApplicationInfo.FLAG_IS_GAME;
+        InstallSourceInfo legacySource = new InstallSourceInfo();
+        legacySource.installer = legacySource.initiator = "com.android.vending";
+        legacySource.source = PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED;
+        sourceOverrides.put("com.legacy.game", legacySource);
+        addInstalled("com.alpha.game", "org.vendor.ns.MainActivity", 10502, OLD + 1);
+        check("games 3\n"
+                + "com.alpha.game 10502 " + (OLD + 1) + " org.vendor.ns.MainActivity\n"
+                + "com.legacy.game 10503 " + (OLD + 3) + " com.legacy.game.Legacy\n"
+                + "com.zeta.game 10501 " + (OLD + 2) + " com.zeta.game.Entry\n", "--installed");
+        assert queried == 1 && checked == 3 && installs == 3;
+
+        resetInstalled();
+        check("games 0\n", "--installed");
+        assert queried == 1 && checked == 0 && installs == 0;
+
+        resetInstalled();
+        addInstalled("com.example.good", "com.example.good.Main", 10500, OLD);
+        ResolveInfo r = addInstalled("com.example.system", "com.example.system.Main", 11001, OLD);
+        r.activityInfo.applicationInfo.flags |= ApplicationInfo.FLAG_SYSTEM;
+        packages.get("com.example.system").applicationInfo.flags |= ApplicationInfo.FLAG_SYSTEM;
+
+        r = addInstalled("com.example.updated", "com.example.updated.Main", 11002, OLD);
+        r.activityInfo.applicationInfo.flags |= ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+        packages.get("com.example.updated").applicationInfo.flags |= ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+
+        r = addInstalled("com.example.debug", "com.example.debug.Main", 11003, OLD);
+        r.activityInfo.applicationInfo.flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+        packages.get("com.example.debug").applicationInfo.flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+
+        r = addInstalled("com.example.test", "com.example.test.Main", 11004, OLD);
+        r.activityInfo.applicationInfo.flags |= ApplicationInfo.FLAG_TEST_ONLY;
+        packages.get("com.example.test").applicationInfo.flags |= ApplicationInfo.FLAG_TEST_ONLY;
+
+        r = addInstalled("com.example.suspended", "com.example.suspended.Main", 11005, OLD);
+        r.activityInfo.applicationInfo.flags |= ApplicationInfo.FLAG_SUSPENDED;
+        packages.get("com.example.suspended").applicationInfo.flags |= ApplicationInfo.FLAG_SUSPENDED;
+
+        r = addInstalled("com.example.notinstalled", "com.example.notinstalled.Main", 11006, OLD);
+        r.activityInfo.applicationInfo.flags &= ~ApplicationInfo.FLAG_INSTALLED;
+        packages.get("com.example.notinstalled").applicationInfo.flags &= ~ApplicationInfo.FLAG_INSTALLED;
+
+        r = addInstalled("com.example.disabled", "com.example.disabled.Main", 11007, OLD);
+        r.activityInfo.applicationInfo.enabled = false;
+        packages.get("com.example.disabled").applicationInfo.enabled = false;
+
+        r = addInstalled("com.example.nongame", "com.example.nongame.Main", 11008, OLD);
+        r.activityInfo.applicationInfo.category = -1;
+        packages.get("com.example.nongame").applicationInfo.category = -1;
+
+        r = addInstalled("com.example.uidlow", "com.example.uidlow.Main", 11009, OLD);
+        r.activityInfo.applicationInfo.uid = 999;
+        packages.get("com.example.uidlow").applicationInfo.uid = 999;
+
+        r = addInstalled("com.example.uidhigh", "com.example.uidhigh.Main", 11010, OLD);
+        r.activityInfo.applicationInfo.uid = 20000;
+        packages.get("com.example.uidhigh").applicationInfo.uid = 20000;
+
+        r = addInstalled("com.example.rowpkg", "com.example.rowpkg.Main", 11011, OLD);
+        r.activityInfo.applicationInfo.packageName = "com.example.wrong";
+
+        r = addInstalled("com.example.pkpkg1", "com.example.pkpkg1.Main", 11012, OLD);
+        packages.get("com.example.pkpkg1").packageName = "com.example.mismatch";
+
+        r = addInstalled("com.example.pkpkg2", "com.example.pkpkg2.Main", 11013, OLD);
+        packages.get("com.example.pkpkg2").applicationInfo.packageName = "com.example.mismatch";
+
+        r = addInstalled("com.example.rowexport", "com.example.rowexport.Main", 11014, OLD);
+        r.activityInfo.exported = false;
+
+        r = addInstalled("com.example.rowenabled", "com.example.rowenabled.Main", 11015, OLD);
+        r.activityInfo.enabled = false;
+
+        r = addInstalled("com.example.pkdisabled", "com.example.pkdisabled.Main", 11016, OLD);
+        packages.get("com.example.pkdisabled").applicationInfo.enabled = false;
+
+        r = addInstalled("com.example.pknongame", "com.example.pknongame.Main", 11017, OLD);
+        packages.get("com.example.pknongame").applicationInfo.category = -1;
+
+        r = addInstalled("com.example.rowuid", "com.example.rowuid.Main", 11018, OLD);
+        r.activityInfo.applicationInfo.uid = 11099;
+
+        addInstalled("com.example.timezero", "com.example.timezero.Main", 11020, 0L);
+        addInstalled("com.example.timeneg", "com.example.timeneg.Main", 11021, -5L);
+        addInstalled("com.example.timefuture", "com.example.timefuture.Main", 11022,
+                System.currentTimeMillis() + 3600000L);
+
+        addInstalled("com.example.installer", "com.example.installer.Main", 11023, OLD);
+        InstallSourceInfo bad = new InstallSourceInfo();
+        bad.installer = "other.store";
+        bad.initiator = "com.android.vending";
+        bad.source = PackageInstaller.PACKAGE_SOURCE_STORE;
+        sourceOverrides.put("com.example.installer", bad);
+
+        addInstalled("com.example.initiator", "com.example.initiator.Main", 11024, OLD);
+        bad = new InstallSourceInfo();
+        bad.installer = bad.initiator = "com.android.vending";
+        bad.initiator = "other.initiator";
+        bad.source = PackageInstaller.PACKAGE_SOURCE_STORE;
+        sourceOverrides.put("com.example.initiator", bad);
+
+        addInstalled("com.example.source", "com.example.source.Main", 11025, OLD);
+        bad = new InstallSourceInfo();
+        bad.installer = bad.initiator = "com.android.vending";
+        bad.source = 3;
+        sourceOverrides.put("com.example.source", bad);
+
+        addRow("com.example.badclassnull", null, 11101);
+        addRow("com.example.badclassrel", ".Relative.Main", 11102);
+        addRow("com.example.badclassnodot", "NoDot", 11103);
+        addRow("com.example.badclassdollar", "com.example.Bad$Inner", 11104);
+        addRow("com.example.badclassshell", "com.example.Bad;rm", 11105);
+        addRow("com.example.badclassspace", "com.example.Bad Name", 11106);
+        addRow("com.example.badclassunicode", "com.example.\u00e9", 11107);
+        addRow("com.example.badclasslong", "com.example." + "A".repeat(250), 11108);
+
+        List<String> badNames = List.of(
+                "com.yuurewards.app", "com.yuurewards.app.child",
+                "android.bad", "com.android.bad", "com.android",
+                "com.google.android", "com.google.android.bad", "com.google.android.gms.game",
+                "bad", "com..bad", "1com.bad", "com.example.Bad-Name",
+                "com.example.\u00e9", "com.example.bad\nname",
+                "com.example." + "a".repeat(160));
+        for (int i = 0; i < badNames.size(); i++) {
+            addRow(badNames.get(i), "com.example.Main", 11200 + i);
+        }
+
+        rows.add(null);
+        rows.add(new ResolveInfo());
+        ResolveInfo noApp = new ResolveInfo();
+        noApp.activityInfo = new ActivityInfo();
+        noApp.activityInfo.exported = noApp.activityInfo.enabled = true;
+        noApp.activityInfo.packageName = "com.example.noapp";
+        noApp.activityInfo.name = "com.example.noapp.Main";
+        rows.add(noApp);
+
+        check("games 1\ncom.example.good 10500 " + OLD + " com.example.good.Main\n", "--installed");
+        assert queried == 1 && checked > 1;
+
+        resetInstalled();
+        addInstalled("com.shared.two", "com.shared.two.Main", 10600, OLD);
+        addInstalled("com.shared.one", "com.shared.one.Main", 10600, OLD);
+        addInstalled("com.example.good", "com.example.good.Main", 10601, OLD);
+        addInstalled("com.missing.owner", "com.missing.owner.Main", 10602, OLD);
+        uidOverrides.put(10602, null);
+        addInstalled("com.wrong.owner", "com.wrong.owner.Main", 10603, OLD);
+        uidOverrides.put(10603, new String[]{"com.other.pkg"});
+        check("games 1\ncom.example.good 10601 " + OLD + " com.example.good.Main\n", "--installed");
+
+        resetInstalled();
+        addInstalled("com.dup.game", "com.dup.game.Main", 10700, OLD);
+        addRow("com.dup.game", "com.dup.game.Main", 10700);
+        check("games 1\ncom.dup.game 10700 " + OLD + " com.dup.game.Main\n", "--installed");
+
+        resetInstalled();
+        addInstalled("com.aaa.good", "com.aaa.good.Main", 10701, OLD);
+        addInstalled("com.dup.game", "com.dup.game.Main", 10702, OLD);
+        addRow("com.dup.game", "com.dup.game.Other", 10702);
+        check("", "--installed");
+
+        switchReject(() -> task.taskId++);
+        switchReject(() -> task.topActivity = new ComponentName("com.yuurewards.app", ".Login"));
+        switchReject(() -> task.isVisible = false);
+        switchReject(() -> task.isFocused = false);
+        switchReject(() -> asleep = true);
+        switchReject(() -> task.isVisibleRequested = false);
+        switchReject(() -> task.baseActivity = new ComponentName("other.app", "other.Main"));
+        switchReject(() -> task.isTopActivityTransparent = true);
+        switchReject(() -> task.isActivityStackTransparent = true);
+        switchReject(() -> showing = true);
+        switchReject(() -> locked = true);
+        switchReject(() -> ActivityManager.user = 10);
+        switchReject(() -> task.mode = 6);
+        switchReject(() -> task.displayId = 1);
+        switchReject(() -> ActivityTaskManager.service = () -> null);
+        switchReject(() -> SystemClock.elapsed += 8000);
+
+        resetInstalled();
+        StringBuilder expected = new StringBuilder("games 32\n");
+        for (int i = 0; i < 32; i++) {
+            String name = "com.example.game" + (i < 10 ? "0" : "") + i;
+            int uid = 11000 + i;
+            addInstalled(name, name + ".Main", uid, OLD);
+            expected.append(name).append(' ').append(uid).append(' ').append(OLD)
+                    .append(' ').append(name).append(".Main\n");
+        }
+        check(expected.toString(), "--installed");
+        assert queried == 1 && checked == 32 && installs == 32;
+
+        resetInstalled();
+        for (int i = 0; i < 33; i++) {
+            String name = "com.example.game" + (i < 10 ? "0" : "") + i;
+            addInstalled(name, name + ".Main", 11000 + i, OLD);
+        }
+        check("", "--installed");
+
+        resetInstalled();
+        addInstalled("com.example.one", "com.example.one.Main", 11500, OLD);
+        for (int i = 0; i < 1024; i++) rows.add(null);
+        check("", "--installed");
+        assert queried == 1 && checked == 0 && installs == 0;
+
+        resetInstalled();
+        addInstalled("com.example.one", "com.example.one.Main", 11500, OLD);
+        for (int i = 0; i < 1023; i++) rows.add(null);
+        check("games 1\ncom.example.one 11500 " + OLD + " com.example.one.Main\n", "--installed");
     }
 
     public static void main(String[] args) throws Exception { new VerifyGame().run(); }

@@ -1,7 +1,8 @@
 """One-off actions on the foreground Play-installed game on a dedicated Seeker.
 
 Only control.dispatch calls this module, inside the authenticated session lock.
-No raw ADB, general display capture, keys, text, file access or app launches.
+No general display capture, keys, text, file access or arbitrary app launches.
+The single return destination is the verified yuu launcher.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "e111e86b3716dbd285c0803098d304b30226613545a95c167e56c3b6a0f76e4c"
+DIGEST = "f69e7fcc8bb859cbcf4acec092cadd5f09ba6d50987649a540c26eaaa73fce39"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -34,6 +35,7 @@ ACTIONS = (
     "game-activity",
     "game-preflight",
     "game-back",
+    "game-return-yuu",
 )
 CAPTURE_CHECKS = frozenset(
     {
@@ -586,21 +588,27 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     frame = None
     hold = None
     coords: list[int] = []
-    if action in ("game-tap", "game-swipe", "game-back"):
+    returning = action == "game-return-yuu"
+    if action in ("game-tap", "game-swipe", "game-back") or returning:
         # Consume before checking the USB transport, including on failure.
         frame, _frame = _frame, None
-        expected_len = (
-            1 if action == "game-back" else (3 if action == "game-tap" else 6)
-        )
+        expected_len = {
+            "game-back": 1,
+            "game-return-yuu": 2,
+            "game-tap": 3,
+            "game-swipe": 6,
+        }[action]
         if (
             frame is None
             or len(args) != expected_len
             or args[0] != frame.ref
             or time.monotonic() >= frame.until
-            or any(type(n) is not int for n in args[1:])
+            or (returning and args[1] != frame.window.app)
+            or (not returning and any(type(n) is not int for n in args[1:]))
         ):
             raise Blocked("unavailable")
-        coords = args[1:]
+        if not returning:
+            coords = args[1:]
     elif action in ("game-screen", "game-activity", "game-preflight"):
         require(
             len(args) == (2 if action == "game-activity" else 1)
@@ -623,12 +631,28 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
         device.adb("shell", "getprop", "sys.boot_completed", timeout=2).strip() == b"1",
         "unavailable",
     )
+    if returning:
+        require(device.yuu_installer() == "play")
+        intent = device.yuu_main_intent()
     target = window()
     if frame:
         require(frame.window == target)
     if action in ("game-screen", "game-activity", "game-preflight"):
         require(args[0] == target.app)
     rotation, data = run(target, action, coords, frame, hold)
+    if returning:
+        # A distinct response verifies the handset frame without sending a
+        # key or touching the game. Resolve the fixed intent before this check.
+        if frame is None or data != b"R" or rotation != frame.rotation:
+            raise Blocked("unavailable")
+        require(
+            window() == target
+            and frame.epoch == device.STATE.stat().st_mtime_ns
+            and time.monotonic() < frame.until
+        )
+        result_raw = device.adb("shell", "am", "start", "-W", "--user", "0", *intent)
+        require(b"Status: ok" in result_raw.splitlines(), "unavailable")
+        return {"ok": True}
     if action == "game-preflight":
         # A distinct one-byte reply, never a frame proof or an input ACK.
         if data != b"C":

@@ -1520,3 +1520,227 @@ def test_recent_game_refuses_changes_to_fixed_operation(device, monkeypatch, cas
     assert "sensitive" not in str(err.value)
     assert run.call_count == int(case in ("timeout", "failure"))
     assert not inputs(phone)
+
+
+PLAY_GAMES = b"games 2\nexample.one 10401 1000 example.one.Main\norg.other.game 10402 1234 org.engine.Launcher\n"
+
+
+def game_list_page(device, monkeypatch, response=PLAY_GAMES):
+    phone, replies, run = game_probe(play_page(device), monkeypatch, response)
+    replies["dumpsys", "window", "windows"] = play_layer(
+        0, PLAY_ACTIVITY, b"beef", kind="APPLICATION"
+    ) + play_layer(1, PLAY_ACTIVITY, b"face")
+    monkeypatch.setattr(phone, "_choice", None)
+    base = phone.adb.side_effect
+
+    def dispatch(*args, **kwargs):
+        if args[:3] == ("shell", "am", "start"):
+            return b"Status: ok\n"
+        return base(*args, **kwargs)
+
+    phone.adb.side_effect = dispatch
+    return phone, replies, run
+
+
+def starts(phone):
+    return [
+        c.args
+        for c in phone.adb.call_args_list
+        if c.args[:3] == ("shell", "am", "start")
+    ]
+
+
+def test_playtime_only_observes_verified_games_then_launches_one(device, monkeypatch):
+    phone, _, run = game_list_page(device, monkeypatch)
+    games = phone.dispatch(["play-games"])
+    ref = games["selection"]
+    assert set(games) == {"packages", "selection"}
+    assert games["packages"] == ["example.one", "org.other.game"]
+    assert len(ref) == 24 and bytes.fromhex(ref)
+    assert not starts(phone) and not inputs(phone)
+    assert run.call_count == 1
+    assert run.call_args.args[0][-1].endswith(" homelab.android.SeekerGame --installed")
+    request = ["play-start", "org.other.game", ref]
+    assert phone.dispatch(request) == {"ok": True}
+    assert run.call_count == 2
+    assert starts(phone) == [
+        (
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "--user",
+            "0",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "-n",
+            "org.other.game/org.engine.Launcher",
+        )
+    ]
+    with pytest.raises(phone.Refused):
+        phone.dispatch(request)
+    assert len(starts(phone)) == 1 and not inputs(phone)
+
+
+def test_empty_game_list_does_not_issue_launch_authority(device, monkeypatch):
+    phone, _, _ = game_list_page(device, monkeypatch, b"games 0\n")
+    assert phone.dispatch(["play-games"]) == {"packages": []}
+    assert phone._choice is None and not starts(phone)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"",
+        b"games 0",
+        b"device_locked\n",
+        b"candidate example.one\n",
+        b"games 0\n\n",
+        PLAY_GAMES.replace(b"games 2", b"games 3"),
+        PLAY_GAMES + b"extra\n",
+        PLAY_GAMES.replace(b"org.other.game", b"example.one"),
+        PLAY_GAMES.replace(b"10402", b"10401"),
+        PLAY_GAMES.replace(b"10402", b"1000"),
+        PLAY_GAMES.replace(b"org.other.game", b"com.yuurewards.app"),
+        PLAY_GAMES.replace(b"org.other.game", b"com.google.android.gms"),
+        PLAY_GAMES.replace(b"org.other.game", b"android.test"),
+        PLAY_GAMES.replace(b"org.other.game", b"com.android.vending"),
+        PLAY_GAMES.replace(b"org.other.game", b"other.game;exit"),
+        PLAY_GAMES.replace(b"example.one.Main", b"example.one.$(cmd)"),
+        PLAY_GAMES.replace(b"example.one.Main", b"example.one.Main/invalid"),
+        PLAY_GAMES.replace(b"org.other.game", b"a." + b"a" * 159),
+        PLAY_GAMES.replace(b"example.one.Main", b"app." + b"A" * 252),
+        PLAY_GAMES.replace(b" 1234 ", b" -1 "),
+        b"games 33\n"
+        + b"".join(f"a.b{i} {11000 + i} 123 a.Launcher\n".encode() for i in range(33)),
+    ],
+)
+def test_bad_game_list_never_authorizes_a_launch(device, monkeypatch, reply):
+    phone, _, _ = game_list_page(device, monkeypatch, reply)
+    with pytest.raises(phone.Refused, match="^Game check unavailable"):
+        phone.dispatch(["play-games"])
+    assert phone._choice is None and not starts(phone)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "private",
+        "emulator",
+        "wrong-surface",
+        "login",
+        "wrong-tab",
+        "overlay",
+        "argument",
+        "mixed",
+        "digest",
+        "moved-after",
+    ],
+)
+def test_game_selection_checks_public_playtime_and_private_mode(
+    device, monkeypatch, reason
+):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    args = ["play-games"]
+    key = ("-tt", "uiautomator", "dump", "/dev/tty")
+    if reason == "private":
+        (phone.STATE / "private").touch()
+    if reason == "emulator":
+        monkeypatch.setattr(phone, "PHYSICAL", False)
+    if reason == "wrong-surface":
+        replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS
+    if reason == "login":
+        replies[key] = xml(element("登入"))
+    if reason == "wrong-tab":
+        replies[key] = xml(element("Playtime"))
+    if reason == "overlay":
+        replies["dumpsys", "window", "windows"] += window(2, "other.app")
+    if reason == "argument":
+        args.append("other.app")
+    if reason == "mixed":
+        replies[key] = replies[key].replace(APP.encode(), b"other.pkg")
+    if reason == "digest":
+        monkeypatch.setattr(phone, "GAME_DIGEST", "0" * 64)
+    if reason == "moved-after":
+
+        def move(*a, **kw):
+            replies[key] = xml(element("password"))
+            return run.return_value
+
+        run.side_effect = move
+    with pytest.raises(phone.Refused):
+        phone.dispatch(args)
+    assert run.call_count == int(reason == "moved-after")
+    assert phone._choice is None and not starts(phone)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "private",
+        "other",
+        "bad-ref",
+        "invalid",
+        "extra",
+        "expired",
+        "epoch",
+        "changed-list",
+        "changed-class",
+        "new-install",
+        "changed-window",
+        "replaced",
+        "wrong-ui",
+        "lost-reply",
+    ],
+)
+def test_explicit_launch_consumes_selection_and_stops_on_change(
+    device, monkeypatch, reason
+):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    ref = phone.dispatch(["play-games"])["selection"]
+    args = ["play-start", "example.one", ref]
+    if reason == "private":
+        (phone.STATE / "private").touch()
+    if reason == "other":
+        args[1] = "unrelated.app"
+    if reason == "bad-ref":
+        args[-1] = "wrong"
+    if reason == "invalid":
+        args[1] = []
+    if reason == "extra":
+        args.append("--user")
+    if reason == "expired":
+        phone._choice = phone._choice._replace(until=0)
+    if reason == "epoch":
+        phone._choice = phone._choice._replace(epoch=0)
+    if reason == "changed-list":
+        run.return_value.stdout = b"games 0\n"
+    if reason == "changed-class":
+        run.return_value.stdout = PLAY_GAMES.replace(
+            b"example.one.Main", b"example.one.Other"
+        )
+    if reason == "new-install":
+        run.return_value.stdout = PLAY_GAMES.replace(b" 1000 ", b" 1010 ")
+    if reason == "changed-window":
+        phone._choice = phone._choice._replace(surface=(PLAY_ACTIVITY, b"stale"))
+    if reason == "replaced":
+        phone.dispatch(["ui"])
+    if reason == "wrong-ui":
+        replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(element("Sign In"))
+    if reason == "lost-reply":
+        base = phone.adb.side_effect
+
+        def lose(*a, **kw):
+            if a[:3] == ("shell", "am", "start"):
+                return b""
+            return base(*a, **kw)
+
+        phone.adb.side_effect = lose
+    with pytest.raises(phone.Refused):
+        phone.dispatch(args)
+    assert phone._choice is None
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-start", "example.one", ref])
+    assert len(starts(phone)) == int(reason == "lost-reply") and not inputs(phone)

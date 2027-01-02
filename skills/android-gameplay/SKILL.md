@@ -1,6 +1,6 @@
 ---
 name: android-gameplay
-description: Play, resume or inspect an already-open Android game on the Seeker via cli-anything-android. Use for board moves, swipes, closing in-game ads with X, switching between verified games, and resuming a session without repeating actions.
+description: Play, resume or inspect Android games on the Seeker via cli-anything-android. Use for board moves, swipes, closing in-game ads with X, switching installed games through yuu Playtime, playing each game once, and resuming without repeating actions.
 ---
 
 # Android gameplay
@@ -29,6 +29,39 @@ game logic separate from the shared CLI. Never use general capture, raw ADB,
    the visible board or tutorial. A tap puzzle and a swipe puzzle need
    different decisions. Add a short reference keyed by exact package only
    when a repeatable rule is verified. Record no session data or coordinates.
+
+## Play several games once
+
+Only switch games when the request includes switching or a set of games.
+Use one pass through the requested set. Keep a short private checklist by
+package. Reconcile it with the latest handoff before any input. Count earlier
+verified play in this run. Keep played, uncertain and blocked titles separate.
+
+1. To leave a finished or blocked game, inspect a fresh frame of the pinned
+   package and use `cli-anything-android --json game --expect "$pkg" return-yuu --frame "$frame"`
+   once. This switches tasks without touching ads, pressing Back or force
+   stopping the game. Do not interrupt a purchase, login or unsaved round.
+   Check `cli-anything-android --json health` for yuu in front. Stop on an
+   uncertain switch until the actual foreground is known.
+2. From the verified yuu home or Playtime page, use
+   `cli-anything-android --json yuu games --active`. On Playtime run
+   `cli-anything-android --json yuu installed-games` privately. It lists
+   installed, launchable Google Play games on this dedicated phone. It cannot
+   establish membership in a campaign, rewards, or which titles are offered
+   for download. Do not treat an installation as proof of yuu eligibility.
+3. Pick one requested, unplayed package from that list. Never launch unknown
+   apps based on screen text. Record the intended switch. Within 60 seconds,
+   with no intervening handset command, use
+   `cli-anything-android --json yuu start-game --expect "$pkg" --selection "$selection"`
+   once. Keep the selection private and discard it immediately. Confirm
+   `cli-anything-android --json game --expect "$pkg" status` is ready.
+   A launch alone does not count as play.
+4. Inspect the new game from scratch. Make a normal free move and check the
+   result. Finish the current round when it has a clear end. Stop before a
+   second round. If blocked, record why and move on when safe. Never install,
+   accept agreements or claim rewards. Re-list from Playtime for a fresh
+   selection before each next game. Do not revisit a spent or uncertain turn,
+   batch gestures, or keep relaunching until credit appears.
 
 ## Observe, decide, act once, verify
 

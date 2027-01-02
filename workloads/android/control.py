@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import select
 import socket
 import socketserver
@@ -1044,7 +1045,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "2e2c900e123ac0f30350f6c7da584fc7f7821641234b3c2c30c54d5e0352f208"
+GAME_DIGEST = "5d1c374026b48d08e9c236c7af4115cd40d2cef203401d9f8c99235f336d9f05"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
@@ -1065,8 +1066,8 @@ GAME_COMMAND = HELPER_COMMAND.replace("@digest@", GAME_DIGEST).replace(
 )
 
 
-def recent_game() -> dict[str, str]:
-    """Only one recent Play game. No package argument or access to app content."""
+def _game_metadata(*, installed_games: bool = False) -> bytes:
+    """Only two fixed modes of the verified on-device helper. No package input."""
     error = "Game check unavailable."
     # During startup TrustManager assumes a missing lock-state record is locked.
     if (
@@ -1081,18 +1082,28 @@ def recent_game() -> dict[str, str]:
         if hashlib.sha256(payload).hexdigest() != GAME_DIGEST:
             raise Refused(error)
         command = GAME_COMMAND.replace("@size@", str(len(payload)))
+        if installed_games:
+            command = command.rstrip() + " --installed"
         result = subprocess.run(
             [*adb_prefix(), "shell", "-T", command],
             input=payload,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=False,
-            timeout=20,
+            timeout=display_timeout(20),
         )
     except (OSError, subprocess.TimeoutExpired):
         raise Refused(error) from None
-    data = result.stdout
-    if result.returncode or len(data) > 171:
+    if result.returncode or len(result.stdout) > 16384:
+        raise Refused(error)
+    return result.stdout
+
+
+def recent_game() -> dict[str, str]:
+    """Only one recent Play game. No package argument or access to app content."""
+    error = "Game check unavailable."
+    data = _game_metadata()
+    if len(data) > 171:
         raise Refused(error)
     if data in (b"none\n", b"ambiguous\n", b"unavailable\n", b"device_locked\n"):
         return {"state": data[:-1].decode("ascii")}
@@ -1107,6 +1118,132 @@ def recent_game() -> dict[str, str]:
     ):
         raise Refused(error)
     return {"state": "candidate", "package": name}
+
+
+class InstalledGame(NamedTuple):
+    uid: int
+    installed_ms: int
+    activity: str
+
+
+class GameChoice(NamedTuple):
+    ref: str
+    until: float
+    epoch: int
+    surface: Surface
+    games: dict[str, InstalledGame]
+
+
+# Only in the authenticated controller, never on disk. A selection cannot
+# outlive intervening commands, changes of Playtime window or a private session.
+_choice: GameChoice | None = None
+GAME_UNAVAILABLE = "Game check unavailable."
+
+
+def _parse_games(data: bytes) -> dict[str, InstalledGame]:
+    lines = data.split(b"\n")
+    if (
+        len(lines) > 34
+        or lines[-1] != b""
+        or lines[0] != f"games {len(lines) - 2}".encode()
+    ):
+        raise Refused(GAME_UNAVAILABLE)
+    games: dict[str, InstalledGame] = {}
+    uids: set[int] = set()
+    for line in lines[1:-1]:
+        fields = re.fullmatch(
+            rb"([A-Za-z]\w*(?:\.[A-Za-z]\w*)+) (1[0-9]{4}) ([1-9][0-9]{0,15}) "
+            rb"([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)+)",
+            line,
+        )
+        if not fields:
+            raise Refused(GAME_UNAVAILABLE)
+        package, uid, since, activity = fields.groups()
+        name = package.decode("ascii")
+        if (
+            len(package) > 160
+            or len(activity) > 255
+            or name == YUU
+            or name.startswith(("android.", "com.android.", "com.google.android."))
+            or name in games
+            or int(uid) in uids
+        ):
+            raise Refused(GAME_UNAVAILABLE)
+        uids.add(int(uid))
+        games[name] = InstalledGame(int(uid), int(since), activity.decode("ascii"))
+    return games
+
+
+def _play_surface() -> Surface:
+    surface, controls = phone_navigation()
+    if surface[0] != PLAY_COMPONENT or not on_play_tab(controls):
+        raise Refused(GAME_UNAVAILABLE)
+    return surface
+
+
+def play_games(
+    args: list[Any], *, start: bool, choice: GameChoice | None
+) -> dict[str, Any]:
+    """Bind one explicit Play game launch to an unlocked, verified yuu Playtime view."""
+    if not PHYSICAL or (not start and args):
+        raise Refused(GAME_UNAVAILABLE)
+    if start and (
+        choice is None
+        or len(args) != 2
+        or not isinstance(args[0], str)
+        or args[0] not in choice.games
+        or args[1] != choice.ref
+        or time.monotonic() >= choice.until
+        or STATE.stat().st_mtime_ns != choice.epoch
+    ):
+        raise Refused(GAME_UNAVAILABLE)
+    global _choice
+    budget = _display_deadline.set(time.monotonic() + 40)
+    try:
+        verify_seeker()
+        surface = _play_surface()
+        if start and (choice is None or surface != choice.surface):
+            raise Refused(GAME_UNAVAILABLE)
+        games = _parse_games(_game_metadata(installed_games=True))
+        if _play_surface() != surface:
+            raise Refused(GAME_UNAVAILABLE)
+        epoch = STATE.stat().st_mtime_ns
+        if not start:
+            if not games:
+                return {"packages": []}
+            ref = secrets.token_hex(12)
+            _choice = GameChoice(ref, time.monotonic() + 60, epoch, surface, games)
+            return {"packages": sorted(games), "selection": ref}
+        if (
+            choice is None
+            or games != choice.games
+            or epoch != choice.epoch
+            or time.monotonic() >= choice.until
+        ):
+            raise Refused(GAME_UNAVAILABLE)
+        # Both fields come from the rechecked Play launcher metadata, never a
+        # caller-supplied component, intent, URL, shell fragment or screen label.
+        name = next(n for n in games if n == args[0])
+        entry = games[name]
+        reply = adb(
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "--user",
+            "0",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "-n",
+            name + "/" + entry.activity,
+        )
+        if b"Status: ok" not in reply.splitlines():
+            raise Refused(GAME_UNAVAILABLE)
+        return {"ok": True}
+    finally:
+        _display_deadline.reset(budget)
 
 
 def resume_yuu() -> dict[str, bool | str]:
@@ -1235,6 +1372,35 @@ def check_deadline(until: float | None) -> None:
         raise Refused("Operator authorization expired.")
 
 
+def yuu_main_intent() -> list[str]:
+    # A launcher activity need not have CATEGORY_DEFAULT. Resolve the
+    # exact package's launcher as Android does, then launch it explicitly.
+    launcher = [
+        "-a",
+        "android.intent.action.MAIN",
+        "-c",
+        "android.intent.category.LAUNCHER",
+    ]
+    result = adb(
+        "shell",
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        *launcher,
+        "-p",
+        YUU,
+    )
+    component = result.strip().split(b"\n")[-1]
+    if (
+        len(component) > 512
+        or not component.startswith(YUU.encode() + b"/")
+        or not re.fullmatch(rb"\.?[A-Za-z_][A-Za-z0-9_.]*", component.split(b"/", 1)[1])
+    ):
+        raise Refused("Cannot find the installed yuu HK & Macau launcher.")
+    return [*launcher, "-n", component.decode("ascii")]
+
+
 def launch(action: str, *, until: float | None = None) -> dict[str, str]:
     if action == "store":
         intent = [
@@ -1246,34 +1412,7 @@ def launch(action: str, *, until: float | None = None) -> dict[str, str]:
             STORE,
         ]
     else:
-        # A launcher activity need not have CATEGORY_DEFAULT. Resolve the
-        # exact package's launcher as Android does, then launch it explicitly.
-        launcher = [
-            "-a",
-            "android.intent.action.MAIN",
-            "-c",
-            "android.intent.category.LAUNCHER",
-        ]
-        result = adb(
-            "shell",
-            "cmd",
-            "package",
-            "resolve-activity",
-            "--brief",
-            *launcher,
-            "-p",
-            YUU,
-        )
-        component = result.strip().split(b"\n")[-1]
-        if (
-            len(component) > 512
-            or not component.startswith(YUU.encode() + b"/")
-            or not re.fullmatch(
-                rb"\.?[A-Za-z_][A-Za-z0-9_.]*", component.split(b"/", 1)[1]
-            )
-        ):
-            raise Refused("Cannot find the installed yuu HK & Macau launcher.")
-        intent = [*launcher, "-n", component.decode("ascii")]
+        intent = yuu_main_intent()
     if PHYSICAL:
         require_phone_launch()
         check_deadline(until)
@@ -1347,6 +1486,8 @@ def release_pending() -> bool:
 
 
 def dispatch(request: Any) -> Any:
+    global _choice
+    choice, _choice = _choice, None
     if not isinstance(request, list) or not request or not isinstance(request[0], str):
         raise Refused("Invalid command.")
     action, *args = request
@@ -1360,6 +1501,7 @@ def dispatch(request: Any) -> Any:
             "game-tap",
             "game-swipe",
             "game-back",
+            "game-return-yuu",
             "game-activity",
             "status",
             "health",
@@ -1401,6 +1543,8 @@ def dispatch(request: Any) -> Any:
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
+    if action in ("play-games", "play-start"):
+        return play_games(args, start=action == "play-start", choice=choice)
     if action == "recent-game":
         if not PHYSICAL or args:
             raise Refused("Game check unavailable.")
