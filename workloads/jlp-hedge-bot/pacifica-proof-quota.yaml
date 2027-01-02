@@ -1,0 +1,28 @@
+# Read quota for verified proof history requests in the regular LIVE keeper only.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: jlp-pacifica-quota-862c41311b67a6e67f07b039c83f1372
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: infisical
+  target:
+    name: jlp-pacifica-quota-862c41311b67a6e67f07b039c83f1372
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    immutable: true
+    template:
+      type: Opaque
+      engineVersion: v2
+      mergePolicy: Replace
+      data:
+        PACIFICA_API_CONFIG_KEY: >-
+          {{ $s := mustRegexReplaceAll "^[A-Za-z0-9]{8}_" .quota "" }}{{ $n := sub 16 (len (mustRegexFind "^1*" $s)) }}{{ $m := printf "%22s" (mustRegexReplaceAll "^1+" $s "") }}{{ $limits := list "2" "5R" "LUw" "2UzHM" "7YXq9H" "VtB5VXd" "3CUsUpv9u" "Ahg1opVcGX" "jpXCZedGfVR" "4FzkJ37568tQw" "FPBt6CHo3fovdM" "26Uw2Vvq8EnJ7hRH" "5qCHTcgbQwpvYZQ9d" "NKioeUVktgzXLJ1B3u" "2d7dWtQMvj9WttA3mMnX" "8AQGAut7N92awznwCnjuR" "YcVfxkQb6JRzqk5kF2tNLw" }}{{ if and (mustRegexMatch "^[A-Za-z0-9]{8}_[1-9A-HJ-NP-Za-km-z]{16,22}$" .quota) (or (eq $s "1111111111111111") (and (gt $n 0) (ge $m (printf "%22s" (index $limits (sub $n 1)))) (lt $m (printf "%22s" (index $limits $n))))) }}{{ .quota }}{{ else }}{{ .INVALID_PACIFICA_API_CONFIG_KEY }}{{ end }}
+  data:
+    - secretKey: quota
+      remoteRef:
+        key: JLP_PACIFICA_API_CONFIG_KEY
