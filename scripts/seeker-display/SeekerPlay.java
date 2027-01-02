@@ -32,6 +32,7 @@ import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.view.IWindowManager;
 import android.view.InputWindowHandle;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
@@ -54,7 +55,7 @@ import java.util.regex.Pattern;
 
 public final class SeekerPlay extends WindowInfosListener
         implements UiAutomation.OnAccessibilityEventListener {
-    private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4, PREFLIGHT = 5;
+    private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4, PREFLIGHT = 5, BACK = 6;
     private static final String STORE = "com.android.vending";
     private static final Pattern PRIVATE = Pattern.compile(
             "auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
@@ -286,12 +287,14 @@ public final class SeekerPlay extends WindowInfosListener
         if (action == TAP) return point(x, y) && endX == x && endY == y && duration == 0;
         if (action == SWIPE) return point(x, y) && point(endX, endY)
                 && duration >= 80 && duration <= 1000 && (x != endX || y != endY);
-        return (action == CHECK || action == SCREEN || action == ACTIVITY || action == PREFLIGHT)
+        return (action == CHECK || action == SCREEN || action == ACTIVITY
+                || action == PREFLIGHT || action == BACK)
                 && x == 0 && y == 0 && endX == 0 && endY == 0 && duration == 0;
     }
 
     private boolean needsGeometry() {
-        return action == SCREEN || action == TAP || action == SWIPE || action == PREFLIGHT;
+        return action == SCREEN || action == TAP || action == SWIPE
+                || action == PREFLIGHT || action == BACK;
     }
 
     private boolean matches(ComponentName name) {
@@ -816,11 +819,48 @@ public final class SeekerPlay extends WindowInfosListener
         }
     }
 
+    private boolean key(IInputManager input, long down, int kind, int flags) throws Exception {
+        if ((flags & KeyEvent.FLAG_CANCELED) == 0 && (!clearWindow() || !focused()
+                || !observedFocus() || windowsChanged
+                || SystemClock.uptimeMillis() - down > 500)) return false;
+        if (kind == KeyEvent.ACTION_DOWN) {
+            long now = SystemClock.elapsedRealtime();
+            if (frameUntil <= now || frameUntil > now + 30000) return false;
+            downAttempted = true;
+        }
+        KeyEvent event = new KeyEvent(down, SystemClock.uptimeMillis(), kind,
+                KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, flags, 0x101 /* keyboard */);
+        event.setDisplayId(0);
+        return input.injectInputEventToTarget(event, 2 /* WAIT_FOR_FINISHED */, uid);
+    }
+
+    private boolean back(byte[] expected) throws Exception {
+        IInputManager input = IInputManager.Stub.asInterface(ServiceManager.getService("input"));
+        windows.syncInputTransactions(false);
+        if (!MessageDigest.isEqual(expected, currentControls()) || windowsChanged) return false;
+        long down = SystemClock.uptimeMillis();
+        boolean completed = false;
+        try {
+            if (!key(input, down, KeyEvent.ACTION_DOWN, 0)) return false;
+            windows.syncInputTransactions(false);
+            if (!MessageDigest.isEqual(expected, currentControls()) || windowsChanged
+                    || SystemClock.uptimeMillis() - down > 500) {
+                return false;
+            }
+            completed = key(input, down, KeyEvent.ACTION_UP, 0);
+            return completed;
+        } finally {
+            if (downAttempted && !completed) {
+                key(input, down, KeyEvent.ACTION_UP, KeyEvent.FLAG_CANCELED);
+            }
+        }
+    }
+
     private void observed(DataInputStream in) throws Exception {
         captureCheck = "observer_start";
         byte[] expected = new byte[32];
         long holdUntil = action == ACTIVITY ? in.readLong() : 0;
-        if (action == TAP || action == SWIPE) {
+        if (action == TAP || action == SWIPE || action == BACK) {
             frameUntil = in.readLong();
             in.readFully(expected);
         }
@@ -869,6 +909,8 @@ public final class SeekerPlay extends WindowInfosListener
                         power.userActivity(0, SystemClock.uptimeMillis(), 0, 0);
                         System.out.write('K');
                     } else if ((action == TAP || action == SWIPE) && gesture(expected)) {
+                        System.out.write('K');
+                    } else if (action == BACK && back(expected)) {
                         System.out.write('K');
                     }
                 } finally {

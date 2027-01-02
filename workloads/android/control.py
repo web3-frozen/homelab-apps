@@ -1359,6 +1359,7 @@ def dispatch(request: Any) -> Any:
             "game-status",
             "game-tap",
             "game-swipe",
+            "game-back",
             "game-activity",
             "status",
             "health",
