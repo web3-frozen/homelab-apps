@@ -1277,7 +1277,7 @@ class GameSurface(NamedTuple):
     task: int
     over_home: bool
     tabs: tuple[PlayTab, ...]
-    title: tuple[str, ...] | None
+    title: bytes | None
 
 
 class GameLaunch(NamedTuple):
@@ -1432,8 +1432,10 @@ _choice: GameChoice | None = None
 GAME_UNAVAILABLE = "Game check unavailable."
 
 
-def _play_task_id(layer: PlayLayer) -> int:
+def _play_task_id(layer: PlayLayer, *, selection: bool = False) -> int:
     if not re.fullmatch(rb"[1-9][0-9]{0,9}", layer.task) or int(layer.task) >= 2**31:
+        if selection:
+            raise Refused("Cannot verify Playtime task.")
         raise Refused(GAME_UNAVAILABLE)
     return int(layer.task)
 
@@ -1589,7 +1591,7 @@ def _play_tab(owner: ET.Element) -> PlayTab:
     )
 
 
-def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], tuple[str, ...] | None]:
+def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bytes | None]:
     # This evidence is for a non-touching task switch only. Never synthesize
     # navigation targets, return WebView text or classify an arbitrary app.
     owners: dict[str, ET.Element] = {}
@@ -1637,12 +1639,10 @@ def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], tuple[str, ...] 
             "android.webkit.WebView"
         }:
             raise Refused("play_tabs_role")
-        # A WebView can also own the entire page. Only bind the public
-        # heading's own role, geometry and state, never its other contents.
-        title = tuple(
-            heading.get(k, "")
-            for k in ("class", "bounds", "enabled", "clickable", *_TAB_STATES)
-        )
+        # A WebView can also own the entire page. Bind all attributes of
+        # the heading itself, including interaction state, without its children.
+        marker = ET.Element(heading.tag, heading.attrib)
+        title = hashlib.sha256(ET.tostring(marker, encoding="utf-8")).digest()
     elif len(tabs) != 3:
         raise Refused("play_title_missing")
     width, height = SEEKER_SIZE
@@ -1664,10 +1664,11 @@ def _play_surface(*, expected_page: tuple[int, str] | None = None) -> GameSurfac
     surface, _, tree = _checked_navigation(layers=layers, expected_page=expected_page)
     if surface[0] != PLAY_COMPONENT or not layers:
         raise Refused(GAME_UNAVAILABLE)
+    task = _play_task_id(layers[0], selection=True)
     tabs, title = _play_strip(tree)
     return GameSurface(
         surface,
-        _play_task_id(layers[0]),
+        task,
         len(layers) == 2 and layers[1].component == HOME_COMPONENT.encode(),
         tabs,
         title,

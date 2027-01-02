@@ -1787,13 +1787,27 @@ def test_tab_requires_verified_owner_before_listing(device, monkeypatch, role):
         (b"android.widget.TextView", b"android.view.View"),
         (b"android.webkit.WebView", b"android.widget.SeekBar"),
         (b"android.webkit.WebView", b"android.view.View"),
+        *(
+            (
+                b'class="android.webkit.WebView"',
+                b'class="android.webkit.WebView" ' + flag + b'="true"',
+            )
+            for flag in (
+                b"long-clickable",
+                b"scrollable",
+                b"checkable",
+                b"checked",
+                b"context-clickable",
+                b"dismissable",
+            )
+        ),
         (b"[100,100][300,200]", b"[100,110][300,200]"),
     ],
 )
 def test_changed_public_marker_stops_last_release(device, monkeypatch, old, new):
     phone, replies, run = game_list_page(device, monkeypatch)
     helper = game_helper(phone, replies, monkeypatch)
-    page = replies[NAV_UI] = web_tabs()
+    page = replies[NAV_UI] = web_tabs(help_tab=False)
     ref = phone.dispatch(["play-games"])["selection"]
 
     def replace_control(n):
@@ -1807,6 +1821,32 @@ def test_changed_public_marker_stops_last_release(device, monkeypatch, old, new)
     assert phone._choice is None and not inputs(phone) and not starts(phone)
     assert run.call_count == 2
     helper.return_value.communicate.assert_not_called()
+
+
+def test_title_proof_never_binds_unrelated_webview_contents(device, monkeypatch):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    header = element("Playtime", extra='class="android.webkit.WebView"')
+    tabs = web_tabs(title=False, help_tab=False)
+
+    def page(text):
+        return tabs.replace(
+            b'<hierarchy rotation="0">',
+            b'<hierarchy rotation="0">'
+            + header[:-2].encode()
+            + b">"
+            + element(text).encode(),
+        ).replace(b"</hierarchy>", b"</node></hierarchy>")
+
+    replies[NAV_UI] = page("arbitrary-first-card")
+    games = phone.dispatch(["play-games"])
+    assert "arbitrary-first-card" not in repr(phone._choice.surface)
+    helper = game_helper(phone, replies, monkeypatch)
+    replies[NAV_UI] = page("arbitrary-second-card")
+    assert phone.dispatch(["play-start", "example.one", games["selection"]]) == {
+        "ok": True
+    }
+    assert run.call_count == 2 and helper.call_count == 1
+    assert not starts(phone) and not inputs(phone)
 
 
 @pytest.mark.parametrize("stage", ["tree", "game-list"])
@@ -2099,7 +2139,7 @@ def test_game_list_rejects_bad_task_without_usb_helper(device, monkeypatch, task
     replies["dumpsys", "window", "windows"] = play_layer(
         0, PLAY_ACTIVITY, b"beef", task=task
     )
-    with pytest.raises(phone.Refused):
+    with pytest.raises(phone.Refused, match="^Cannot verify Playtime task[.]$"):
         phone.dispatch(["play-games"])
     assert not run.called and not starts(phone)
 
