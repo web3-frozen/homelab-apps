@@ -714,6 +714,26 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             assert UiAutomation.rootReads == 1;
             clean.noEffects();
         }
+        VerifyPlay busy = new VerifyPlay(false);
+        UiAutomation.busy = true;
+        busy.check(5, "0!observer_busy");
+        assert UiAutomation.queries == 0 && UiAutomation.rootReads == 0;
+        busy.noEffects();
+        VerifyPlay initial = new VerifyPlay(false);
+        UiAutomation.onQuery = () -> UiAutomation.listener.onAccessibilityEvent(new AccessibilityEvent());
+        initial.check(5, "0!observer_initial");
+        assert UiAutomation.queries == 1 && UiAutomation.rootReads == 0;
+        initial.noEffects();
+        VerifyPlay moved = new VerifyPlay(false);
+        UiAutomation.onIdle = WindowInfosListener::changed;
+        moved.check(5, "0!input_changed");
+        assert UiAutomation.queries == 0 && UiAutomation.rootReads == 0;
+        moved.noEffects();
+        VerifyPlay locked = new VerifyPlay(false);
+        UiAutomation.onIdle = () -> locked.locked = true;
+        locked.check(5, "0!window_changed");
+        assert UiAutomation.queries == 0 && UiAutomation.rootReads == 0;
+        locked.noEffects();
         VerifyPlay denied = new VerifyPlay(false);
         denied.check(5, "0", 0, 0, 0);
         denied.check(5, "", 1, 0, 1);

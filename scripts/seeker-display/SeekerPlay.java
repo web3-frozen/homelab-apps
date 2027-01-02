@@ -917,17 +917,25 @@ public final class SeekerPlay extends WindowInfosListener
                     AccessibilityServiceInfo info = ui.getServiceInfo();
                     if (info == null || (info.flags & AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0
                             || (info.eventTypes & GameObserver.CHANGES) != GameObserver.CHANGES) return;
-                    // Allow Android to publish registration events before
-                    // binding a window or reading controls. Never wait out
-                    // changes to a bound window or retry a touch.
+                    // Give delayed registration events time to settle once,
+                    // before binding a window or reading controls. The input
+                    // observer remains active throughout. Never reset a change,
+                    // wait out a bound window event or retry an operation.
                     captureCheck = "observer_changed";
                     try {
-                        ui.waitForIdle(100, 450);
+                        ui.waitForIdle(175, 1250);
                     } catch (TimeoutException busy) {
+                        if (action == PREFLIGHT) captureCheck = "observer_busy";
                         return;
                     }
+                    if (!unchanged()) return;
                     ui.setOnAccessibilityEventListener(this);
-                    if (!awaitInitialWindow()) return;
+                    if (!awaitInitialWindow()) {
+                        if (action == PREFLIGHT && "observer_changed".equals(captureCheck)) {
+                            captureCheck = "observer_initial";
+                        }
+                        return;
+                    }
                     if (action == SCREEN) {
                         byte[] controls = currentControls();
                         if (controls != null) screen(controls);

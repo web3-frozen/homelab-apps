@@ -58,7 +58,7 @@ public final class UiAutomation {
     }
     public boolean clearCache() { assert connected; clears++; return cache; }
     public void waitForIdle(long idle, long deadline) throws java.util.concurrent.TimeoutException {
-        assert connected && listener == null && idle == 100 && deadline == 450;
+        assert connected && listener == null && idle == 175 && deadline == 1250;
         onIdle.run();
         if (busy) throw new java.util.concurrent.TimeoutException();
     }
