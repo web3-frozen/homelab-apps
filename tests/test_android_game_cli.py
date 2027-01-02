@@ -734,6 +734,20 @@ def test_explain_preflight_rejects_unpinned_or_mismatched_game(phone, capsys):
     assert send.call_args_list == [call("game-status")]
 
 
+def test_explain_preflight_stops_on_legacy_controller_refusal(phone, capsys):
+    state, send = phone
+    state["game-preflight"] = bridge.ToolError(
+        "Game operation unavailable. Check the game and request a new frame."
+    )
+    assert run(
+        capsys, "game", "--expect", PACKAGE, "preflight", "--explain", success=False
+    ) == {"ok": False, "error": "game_frame_unavailable"}
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-preflight", PACKAGE, "explain"),
+    ]
+
+
 @pytest.mark.parametrize(
     "reply",
     [

@@ -193,12 +193,18 @@ following codes. Each stops the operation. None authorizes another probe.
 | `observer_initial` | The initial accessibility window could not be bound stably. |
 | `observer_changed` | The bound observer or its callback barrier could not confirm stability. |
 | `window_changed` | The handset could not confirm the same focused window. |
-| `controls_changed` | The exposed control check did not remain stable. |
 
 The initial idle wait runs once with input monitoring active. A changed input
 window still blocks the operation. After binding the game window the helper
 never waits for a new stable interval or replays an action. A failure code
 does not identify the content that caused it.
+
+The parser also recognizes `controls_changed` as a denial for compatibility.
+The current handset compares two control samples only during capture, so
+ordinary preflight does not produce that marker. Install the controller before
+the updated CLI. An older controller rejects `--explain` with
+`game_frame_unavailable` before contacting the handset for the control check.
+Do not fall back to another request.
 
 - Only `controls_clear` exits successfully. The snapshot itself still has to
   pass all checks. Take a new game screenshot and verify the game and result
