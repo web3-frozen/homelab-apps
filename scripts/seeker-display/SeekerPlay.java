@@ -66,6 +66,15 @@ public final class SeekerPlay extends WindowInfosListener
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern EDIT_CLASS = Pattern.compile(
             "edittext|autocomplete", Pattern.CASE_INSENSITIVE);
+    // Inside a visible non-banner in-game WebView (which already rejects all
+    // password/editable/IME/text-edit controls, FLAG_SECURE, and foreign UIDs),
+    // block credentials, OTPs, secrets, cards, inputs, and personal emails
+    // without falsely tripping on third-party ad copy like "In-app purchases".
+    private static final Pattern WEBVIEW_SECRET = Pattern.compile(
+            "pass(?:word|code|key)|verif(?:y|ication)[ _-]?code|otp\\b|one.time|pin[_ ]?code|"
+            + "seed phrase|recovery phrase|credit.card|edittext|autocomplete|@[\\w-]+\\.\\w+|"
+            + "密碼|密钥|密鑰|助記詞|助记词|驗證碼|验证码",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final int EXCLUDED = ApplicationInfo.FLAG_SYSTEM
             | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP | ApplicationInfo.FLAG_DEBUGGABLE
             | ApplicationInfo.FLAG_TEST_ONLY | ApplicationInfo.FLAG_SUSPENDED;
@@ -441,7 +450,7 @@ public final class SeekerPlay extends WindowInfosListener
             if (item == null) return false;
             int id = item.getId();
             if (id == 0x200000 /* ACTION_SET_TEXT */ || id == 0x8000 /* ACTION_PASTE */
-                    || id == 0x10000 /* ACTION_CUT */ || id == 0x20000 /* ACTION_SET_SELECTION */
+                    || id == 0x10000 /* ACTION_CUT */
                     || id == 0x01020054 /* accessibilityActionImeEnter */) return false;
         }
         return true;
@@ -509,13 +518,13 @@ public final class SeekerPlay extends WindowInfosListener
         return true;
     }
 
-    private boolean field(MessageDigest digest, CharSequence text) {
+    private boolean field(MessageDigest digest, CharSequence text, boolean webViewContext) {
         if (text == null) {
             digest.update((byte) 0xff);
             return true;
         }
         if (text.length() > 2048) return overLimit();
-        if (PRIVATE.matcher(text).find()) return false;
+        if ((webViewContext ? WEBVIEW_SECRET : PRIVATE).matcher(text).find()) return false;
         byte[] value = text.toString().getBytes(StandardCharsets.UTF_8);
         digest.update((byte) (value.length >> 8));
         digest.update((byte) value.length);
@@ -554,7 +563,7 @@ public final class SeekerPlay extends WindowInfosListener
                 if (!safeTextActions(node.getActionList())) return false;
                 // Domain-separated marker: 0xfe cannot start any normal field() value.
                 digest.update((byte) 0xfe);
-                if (!field(digest, bounds.flattenToString())) return false;
+                if (!field(digest, bounds.flattenToString(), false)) return false;
                 for (int i = 0; i < children; i++) {
                     if (!redactedWebView(node.getChild(i), depth + 1)) return false;
                 }
@@ -565,7 +574,7 @@ public final class SeekerPlay extends WindowInfosListener
                 if (!safeTextActions(node.getActionList())) return false;
                 // Domain-separated marker: 0xfc cannot start any normal field() value.
                 digest.update((byte) 0xfc);
-                if (!field(digest, bounds.flattenToString())) return false;
+                if (!field(digest, bounds.flattenToString(), false)) return false;
                 for (int i = 0; i < children; i++) {
                     if (!hiddenWebView(node.getChild(i), depth + 1)) return false;
                 }
@@ -585,6 +594,7 @@ public final class SeekerPlay extends WindowInfosListener
         }
         AccessibilityNodeInfo.CollectionItemInfo item = node.getCollectionItemInfo();
         AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
+        boolean webViewNode = inWebView || visibleNonBannerWebView;
         for (CharSequence text : new CharSequence[]{className, viewId, node.getUniqueId(),
                 node.getText(), node.getContentDescription(), node.getHintText(),
                 node.getPaneTitle(), node.getStateDescription(), node.getError(),
@@ -592,14 +602,14 @@ public final class SeekerPlay extends WindowInfosListener
                 item == null ? null : item.getColumnTitle(), item == null ? null : item.getRowTitle(),
                 range == null ? null : Float.toString(range.getCurrent()),
                 bounds.flattenToString(), Integer.toString(children)}) {
-            if (!field(digest, text)) return false;
+            if (!field(digest, text, webViewNode)) return false;
         }
         List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
         if (!safeTextActions(actions)) return false;
         digest.update((byte) actions.size());
         for (AccessibilityNodeInfo.AccessibilityAction action : actions) {
-            if (action == null || !field(digest, Integer.toString(action.getId()))
-                    || !field(digest, action.getLabel())) return false;
+            if (action == null || !field(digest, Integer.toString(action.getId()), webViewNode)
+                    || !field(digest, action.getLabel(), webViewNode)) return false;
         }
         digest.update((byte) node.getChecked());
         digest.update((byte) ((node.isEnabled() ? 1 : 0) | (node.isClickable() ? 2 : 0)
@@ -608,7 +618,7 @@ public final class SeekerPlay extends WindowInfosListener
                 | (node.isScrollable() ? 64 : 0) | (node.isContentInvalid() ? 128 : 0)));
         int visibleBefore = webVisibleNodes;
         for (int i = 0; i < children; i++) {
-            if (!controls(node.getChild(i), digest, depth + 1, inWebView || visibleNonBannerWebView)) {
+            if (!controls(node.getChild(i), digest, depth + 1, webViewNode)) {
                 return false;
             }
         }

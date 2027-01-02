@@ -162,7 +162,7 @@ reply. The command returns no labels, app name, digest, image or frame.
   that a root WebView, a visible non-banner WebView with no accessible visible
   descendants, or a redacted bottom-edge/hidden placeholder WebView with an
   escaping visible descendant was encountered (focused bottom/hidden WebViews
-  and sensitive, password, editable, auth/payment/consent, or browser content
+  and password, editable, text-edit, or blocked sensitive/credential content
   report `controls_policy`). It does not identify its contents.
   Leave the screen alone. After a transition in a known game, allow it to
   settle before a separate, bounded preflight. Never loop on a refusal.
@@ -284,13 +284,15 @@ password, sensitive, or escaping descendants) is painted solid black on the
 handset before scaling and PNG encoding, and its entire strip (plus a 24 px
 native margin) is excluded from all taps and swipes; hidden zero-size
 placeholder WebViews with no visible descendants are ignored safely. Other
-non-root in-game WebViews (such as interstitial ad overlays) that expose
+non-root in-game WebViews (such as interstitial or MREC ad overlays) that expose
 visible accessible descendants, and opaque same-package
 secondary ad activities (`numActivities <= 2`, with both `baseActivity` and
 `topActivity` in the verified game package; `*WebViewActivity` names remain
-blocked), remain subject to all password,
-editability, text-action, ownership, opacity, and sensitive-text (`PRIVATE`)
-guards so the agent can dismiss clearly visible close (`X`) controls without
+blocked), remain subject to all password, editability, text-edit action
+(`SET_TEXT`/`PASTE`/`CUT`/IME enter), ownership, opacity, and secret-text
+(password, OTP, seed phrase, credit card, email, input class) guards, while
+non-WebView nodes continue enforcing the full `PRIVATE` list. This lets the
+agent dismiss clearly visible close (`X`) controls without
 interacting with sign-in, purchases, permissions, or ad install links. The helper requests a fresh task snapshot without updating
 Recents. The game must occupy one or two same-package opaque activities
 (focused and visible on top, with unchanged stack depth) throughout capture
