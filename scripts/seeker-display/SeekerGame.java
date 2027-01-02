@@ -32,6 +32,7 @@ import java.util.TreeMap;
 
 public final class SeekerGame {
     private static final String STORE = "com.android.vending";
+    private static final String COUNT = "--count";
     private static final String INSTALLED = "--installed";
     private static final String INSTALLED_HOME = "--installed-home";
     private static final String START = "--start";
@@ -97,7 +98,7 @@ public final class SeekerGame {
         return match == null ? "none" : "candidate " + match;
     }
 
-    private static long installedTask(ITrustManager trust, IWindowManager windows, boolean overHome)
+    private static long installedTask(ITrustManager trust, IWindowManager windows, String mode)
             throws Exception {
         IPowerManager power = IPowerManager.Stub.asInterface(ServiceManager.getService("power"));
         if (ActivityManager.getCurrentUser() != 0 || windows.isKeyguardLocked()
@@ -113,10 +114,11 @@ public final class SeekerGame {
                 || !"io.adjoe.sdk.internal.AdjoeActivity".equals(top.topActivity.getClassName())) {
             return -1;
         }
-        // The controller verifies both WindowManager records for this specific
-        // public two-activity layout before and after the metadata lookup.
-        // Never allow a translucent stack over a different task.
-        if (overHome) {
+        // A public selection requires the controller to verify both window
+        // records. The separate count reads no UI and cannot grant a start.
+        // Even a count requires a known base under a translucent activity.
+        if (INSTALLED_HOME.equals(mode) || START_HOME.equals(mode)
+                || (COUNT.equals(mode) && top.isTopActivityTransparent)) {
             if (top.numActivities != 2
                     || !"com.dfg.anfield.activity.MainActivity".equals(top.baseActivity.getClassName())) return -1;
         } else if (top.isTopActivityTransparent) return -1;
@@ -224,11 +226,11 @@ public final class SeekerGame {
         return output.toString();
     }
 
-    private static void installed(ITrustManager trust, IWindowManager windows, boolean overHome,
-            boolean launch) throws Exception {
+    private static void installed(ITrustManager trust, IWindowManager windows, String mode) throws Exception {
+        boolean launch = START.equals(mode) || START_HOME.equals(mode);
         DataInputStream in = new DataInputStream(System.in);
         int expectedTask = in.readInt();
-        long task = installedTask(trust, windows, overHome);
+        long task = installedTask(trust, windows, mode);
         if (expectedTask <= 0 || task < 0 || (task >> 1) != expectedTask) {
             System.out.println("unavailable");
             return;
@@ -255,9 +257,19 @@ public final class SeekerGame {
                     .setPackage(row[0]).setComponent(new ComponentName(row[0], row[3]))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
-        if (installedTask(trust, windows, overHome) != task) return;
+        if (installedTask(trust, windows, mode) != task) return;
         long elapsed = SystemClock.elapsedRealtime() - start;
         if (elapsed < 0 || elapsed >= 8000) return;
+        if (COUNT.equals(mode)) {
+            // Reveal no list or launcher metadata. Only a singleton can
+            // identify the already-played game without a package probe.
+            String[] lines = result.split("\n");
+            int count = lines.length - 1;
+            if (count < 0 || count > MAX_GAMES || !lines[0].equals("games " + count)) return;
+            String suffix = count == 1 ? " " + lines[1].split(" ")[0] : "";
+            System.out.println("count " + count + suffix);
+            return;
+        }
         if (!launch) {
             System.out.print(result);
             return;
@@ -271,7 +283,7 @@ public final class SeekerGame {
         System.out.flush();
         if (in.read() != 1) return;
         int remaining = in.readInt();
-        if (remaining <= 0 || remaining > 60000 || installedTask(trust, windows, overHome) != task) return;
+        if (remaining <= 0 || remaining > 60000 || installedTask(trust, windows, mode) != task) return;
         long waited = SystemClock.elapsedRealtime() - ready;
         if (waited < 0 || waited >= remaining || waited >= 15000) return;
         int status = tasks.startActivityAsUser(null, "com.android.shell", null, target, null,
@@ -281,9 +293,8 @@ public final class SeekerGame {
     }
 
     public static void main(String[] args) throws Exception {
-        boolean launch = args.length == 1 && (START.equals(args[0]) || START_HOME.equals(args[0]));
-        boolean overHome = args.length == 1 && (INSTALLED_HOME.equals(args[0]) || START_HOME.equals(args[0]));
-        boolean installed = launch || overHome || (args.length == 1 && INSTALLED.equals(args[0]));
+        boolean installed = args.length == 1 && (COUNT.equals(args[0]) || INSTALLED.equals(args[0])
+                || INSTALLED_HOME.equals(args[0]) || START.equals(args[0]) || START_HOME.equals(args[0]));
         if (args.length != 0 && !installed) return;
         // Android skips normal trust initialization when booting in safe mode.
         IWindowManager windows = IWindowManager.Stub.asInterface(ServiceManager.getService("window"));
@@ -301,7 +312,7 @@ public final class SeekerGame {
             return;
         }
         if (installed) {
-            installed(trust, windows, overHome, launch);
+            installed(trust, windows, args[0]);
             System.out.flush();
             return;
         }

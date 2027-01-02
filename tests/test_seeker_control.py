@@ -1544,6 +1544,124 @@ def starts(phone):
     ]
 
 
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        (b"count 0\n", {"count": 0}),
+        (b"count 1 example.game\n", {"count": 1, "only_package": "example.game"}),
+        (b"count 2\n", {"count": 2}),
+        (b"count 32\n", {"count": 32}),
+    ],
+)
+def test_game_count_under_cover_has_no_ui_or_launch_authority(
+    device, monkeypatch, reply, expected
+):
+    phone, replies, run = game_list_page(device, monkeypatch, reply)
+    overlay = window(0, "other.app")
+    replies["dumpsys", "window", "windows"] = overlay + play_layer(
+        1, PLAY_ACTIVITY, b"beef"
+    )
+    key = ("-tt", "uiautomator", "dump", "/dev/tty")
+    del replies[key]
+    monkeypatch.setattr(phone, "_choice", object())
+    assert phone.dispatch(["play-count"]) == expected
+    assert phone._choice is None and not starts(phone) and not inputs(phone)
+    run.assert_called_once()
+    assert run.call_args.args[0][-1].endswith(" homelab.android.SeekerGame --count")
+    assert run.call_args.kwargs["input"] == (
+        ROOT / "SeekerGame.dex"
+    ).read_bytes() + struct.pack(">i", 7)
+    with pytest.raises(phone.Refused, match="window_play_covered"):
+        phone.dispatch(["play-games"])
+    with pytest.raises(phone.Refused, match="window_play_covered"):
+        phone.dispatch(["ui"])
+    assert run.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"count 1\n",
+        b"count 0 x.y\n",
+        b"count 01 x.y\n",
+        b"count 2 x.y\n",
+        b"count 1 example.bad;cmd\n",
+        b"count 33\n",
+        b"count 1 com.yuurewards.app\n",
+        b"count 1 android.service\n",
+        b"count 1 com.google.android.gms\n",
+        b"count 1 com.android.vending\n",
+        b"count 1 x.y\nextra\n",
+        b"count 1 x." + b"a" * 160 + b"\n",
+        PLAY_GAMES,
+        b"unavailable\n",
+    ],
+)
+def test_bad_game_count_never_yields_choice(device, monkeypatch, data):
+    phone, _, _ = game_list_page(device, monkeypatch, data)
+    with pytest.raises(phone.Refused, match="Game check unavailable"):
+        phone.dispatch(["play-count"])
+    assert phone._choice is None and not starts(phone) and not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "private",
+        "operator",
+        "arg",
+        "emulator",
+        "wrong-focus",
+        "lost-focus",
+        "changed-task",
+        "lock",
+        "bad-task",
+        "version",
+        "dex",
+    ],
+)
+def test_game_count_requires_stable_unlocked_play_task(device, monkeypatch, reason):
+    phone, replies, run = game_list_page(device, monkeypatch, b"count 1 example.game\n")
+    request = ["play-count"]
+    if reason == "private":
+        (phone.STATE / "private").touch()
+    if reason == "operator":
+        (phone.WEB / "active").touch()
+    if reason == "arg":
+        request.append("example.game")
+    if reason == "emulator":
+        monkeypatch.setattr(phone, "PHYSICAL", False)
+    if reason == "wrong-focus":
+        replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS
+    if reason == "lock":
+        replies["dumpsys", "window", "policy"] = POLICY.replace(b"false", b"true")
+    if reason == "bad-task":
+        replies["dumpsys", "window", "windows"] = play_layer(
+            0, PLAY_ACTIVITY, b"beef", task=0
+        )
+    if reason == "version":
+        replies["getprop", "ro.build.version.release"] = b"17\n"
+    if reason == "dex":
+        monkeypatch.setattr(phone, "GAME_DIGEST", "0" * 64)
+    if reason in ("lost-focus", "changed-task"):
+
+        def move(*a, **kw):
+            if reason == "lost-focus":
+                replies["dumpsys", "window", "displays"] = DISPLAY + FOCUS
+            else:
+                replies["dumpsys", "window", "windows"] = play_layer(
+                    0, PLAY_ACTIVITY, b"beef", task=12
+                )
+            return run.return_value
+
+        run.side_effect = move
+    with pytest.raises(phone.Refused):
+        phone.dispatch(request)
+    assert run.call_count == int(reason in ("lost-focus", "changed-task"))
+    assert phone._choice is None and not starts(phone) and not inputs(phone)
+
+
 def game_helper(phone, replies, monkeypatch):
     helper = active_device(phone, replies, monkeypatch)
     helper.return_value.stdout.read.return_value = b"V"

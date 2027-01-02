@@ -395,6 +395,13 @@ def recent_game(phone: Phone) -> Any:
     return phone.recent_game()
 
 
+@yuu.command("game-count")
+@click.pass_obj
+def game_count(phone: Phone) -> Any:
+    """Count eligible Play games. A single match includes its package. No input."""
+    return phone.game_count()
+
+
 @yuu.command("installed-games")
 @click.pass_obj
 def installed_games(phone: Phone) -> Any:

@@ -1296,6 +1296,45 @@ def test_return_yuu_requires_pinned_game_and_bound_frame(phone, capsys):
     ]
 
 
+@pytest.mark.parametrize(
+    "data",
+    [{"count": 0}, {"count": 1, "only_package": GAME_A}, {"count": 2}, {"count": 32}],
+)
+def test_game_count_never_requests_a_launch_or_view(phone, capsys, data):
+    state, send = phone
+    state["play-count"] = data
+    assert run(capsys, "yuu", "game-count") == {"ok": True, **data}
+    assert send.call_args_list == [call("play-count")]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        [],
+        {},
+        {"count": False},
+        {"count": -1},
+        {"count": 33},
+        {"count": 1},
+        {"count": 1, "only_package": "com.android.vending"},
+        {"count": 1, "only_package": android_ui.YUU},
+        {"count": 1, "only_package": "example.game;cmd"},
+        {"count": 1, "only_package": GAME_A, "selection": FRAME},
+        {"count": 2, "only_package": GAME_A},
+        {"count": 2, "packages": [GAME_A, GAME_B]},
+    ],
+)
+def test_game_count_rejects_malformed_or_excess_results(phone, capsys, data):
+    state, send = phone
+    state["play-count"] = data
+    assert run(capsys, "yuu", "game-count", success=False) == {
+        "ok": False,
+        "error": "invalid_reply",
+    }
+    assert send.call_args_list == [call("play-count")]
+
+
 @pytest.mark.parametrize("names", [[], [GAME_A], [GAME_A, GAME_B]])
 def test_playtime_choices_return_only_exact_game_names(phone, capsys, names):
     state, send = phone

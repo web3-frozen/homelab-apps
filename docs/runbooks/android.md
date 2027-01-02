@@ -444,6 +444,23 @@ UIDs and installation times stay between the handset and the authenticated
 controller. The metadata check cannot make an Android package replacement
 and a subsequent launch atomic. Always pin the expected game before input.
 
+### Reconcile the installed count without reading a screen
+
+Use `cli-anything-android --json yuu game-count` when reconciling a one-pass
+checklist on the dedicated Seeker. This read-only operation accepts no
+package argument. It checks the focused Playtime window and activity record
+before and after the query. The phone must be interactive and unlocked on
+the same user-0 task. The phone applies the installed-game filters above,
+without the recent-game age restriction. It returns a count from 0 to 32
+and includes `only_package` only when there is exactly one match. Larger
+sets and invalid replies fail without returning a partial tally.
+
+The count neither reads UI content nor issues a selection. It invalidates
+any previous frame or selection. It can run with Playtime in focus under an
+unverified layer. Such a layer still blocks UI reads, taps, game selection
+and launch. A count of zero says nothing about the yuu catalogue. A failure
+does not establish a count.
+
 ### Identify a recent Google Play game
 
 After the owner has downloaded a game and left yuu Play in front, run

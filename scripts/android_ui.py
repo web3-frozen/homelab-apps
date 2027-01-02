@@ -700,6 +700,26 @@ class Phone:
             raise Failure("invalid_reply")
         return {"state": "candidate", "package": name}
 
+    def game_count(self) -> dict[str, Any]:
+        if self.app != YUU:
+            raise Failure("wrong_app")
+        data = read("play-count")
+        if not isinstance(data, dict):
+            raise Failure("invalid_reply")
+        count = data.get("count")
+        if type(count) is not int or not 0 <= count <= 32:
+            raise Failure("invalid_reply")
+        if count == 1 and set(data) == {"count", "only_package"}:
+            name = validate_game_package(data["only_package"])
+            if name in ("com.android", "com.google.android") or name.startswith(
+                YUU + "."
+            ):
+                raise Failure("invalid_reply")
+            return {"count": 1, "only_package": name}
+        if count != 1 and set(data) == {"count"}:
+            return {"count": count}
+        raise Failure("invalid_reply")
+
     def installed_games(self) -> dict[str, Any]:
         if self.app != YUU:
             raise Failure("wrong_app")
