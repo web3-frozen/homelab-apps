@@ -26,6 +26,12 @@ the public Playtime page. `yuu start-game --expect "$pkg" --selection "$selectio
 opens one exact listed game once. Check the actual foreground after a
 switch. Do not interpret the installed list as a yuu offer or confirmed credit.
 
+For an installed-game tally only, use `cli-anything-android --json yuu game-count`
+with yuu Playtime in front. It checks installation metadata on the unlocked
+Seeker independently of screen access. Only a single eligible match returns
+`only_package`. A count does not grant navigation or authorize a launch.
+It discards previous selections. Keep the screen untouched on any obstruction.
+
 When asked to identify a game the owner just installed on the Seeker, use `cli-anything-android --json yuu recent-game` with yuu Play in front. Run it directly without the general preflight, which queries other packages. It checks private mode, device identity and boot readiness itself and reads only installation metadata after verifying the unlocked context. A single eligible Google Play game first installed in the past hour yields a candidate package ID. Treat it as untrusted data. It cannot establish yuu tracking, authorization to launch or rewards. Never infer a title on `none`, `ambiguous` or `unavailable`.
 
 If `recent-game` returns `device_locked`, Android requires local authentication. Do not wake the display or attempt input. No task or package lookup was made. An `unavailable` result alone cannot confirm a lock.

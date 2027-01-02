@@ -1058,7 +1058,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "14b42943304531b6839c6bd50372a4dc84436d6e07cd99f501925d2ae87d4a2a"
+GAME_DIGEST = "81fcc99306bd1127c7993abf474f8b24434cadec5c79e09b851fa0b3ada9155b"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
@@ -1136,7 +1136,10 @@ def _release_game(
 
 
 def _game_request(
-    *, surface: GameSurface | None = None, launch: GameLaunch | None = None
+    *,
+    surface: GameSurface | None = None,
+    launch: GameLaunch | None = None,
+    count_task: int | None = None,
 ) -> bytes:
     """Fixed modes of the verified on-device helper. No package input."""
     error = "Game check unavailable."
@@ -1153,6 +1156,11 @@ def _game_request(
         if hashlib.sha256(payload).hexdigest() != GAME_DIGEST:
             raise Refused(error)
         command = GAME_COMMAND.replace("@size@", str(len(payload)))
+        if count_task is not None:
+            if surface is not None or launch is not None or not 0 < count_task < 2**31:
+                raise Refused(error)
+            command = command.rstrip() + " --count"
+            payload += struct.pack(">i", count_task)
         if surface is not None:
             # The pinned DEX reads a fixed-size binary request after its last
             # byte. Neither package names nor arguments enter the shell.
@@ -1225,6 +1233,52 @@ _choice: GameChoice | None = None
 GAME_UNAVAILABLE = "Game check unavailable."
 
 
+def _play_task_id(layer: PlayLayer) -> int:
+    if not re.fullmatch(rb"[1-9][0-9]{0,9}", layer.task) or int(layer.task) >= 2**31:
+        raise Refused(GAME_UNAVAILABLE)
+    return int(layer.task)
+
+
+def _count_context() -> tuple[Surface, PlayLayer]:
+    # WindowManager metadata only. Do not query or classify any covering
+    # window, inspect a hierarchy, or authorize navigation from this context.
+    focus = unlocked_focus()
+    if focus[0] != PLAY_COMPONENT:
+        raise Refused(GAME_UNAVAILABLE)
+    dump = adb("shell", "dumpsys", "window", "windows", timeout=3)
+    if len(dump) > 4_000_000:
+        raise Refused(GAME_UNAVAILABLE)
+    sections = re.split(rb"(?m)^[ \t]*Window #", dump)[1:]
+    layer = play_focus(sections, focus[1]) if 0 < len(sections) <= 300 else None
+    if layer is None or unlocked_focus() != focus:
+        raise Refused(GAME_UNAVAILABLE)
+    return focus, layer
+
+
+def game_count() -> dict[str, int | str]:
+    """Reconcile a played game with a singleton without issuing a selection."""
+    budget = _display_deadline.set(time.monotonic() + 30)
+    try:
+        context = _count_context()
+        data = _game_request(count_task=_play_task_id(context[1]))
+        if _count_context() != context:
+            raise Refused(GAME_UNAVAILABLE)
+    finally:
+        _display_deadline.reset(budget)
+    match = re.fullmatch(rb"count (0|[2-9]|[12][0-9]|3[0-2])\n", data)
+    if match:
+        return {"count": int(match[1])}
+    single = re.fullmatch(rb"count 1 ([A-Za-z]\w*(?:\.[A-Za-z]\w*)+)\n", data)
+    if not single or len(single[1]) > 160:
+        raise Refused(GAME_UNAVAILABLE)
+    name = single[1].decode("ascii")
+    if name in (YUU, "com.android", "com.google.android") or name.startswith(
+        (YUU + ".", "android.", "com.android.", "com.google.android.")
+    ):
+        raise Refused(GAME_UNAVAILABLE)
+    return {"count": 1, "only_package": name}
+
+
 def _parse_games(data: bytes) -> dict[str, InstalledGame]:
     lines = data.split(b"\n")
     if (
@@ -1262,17 +1316,11 @@ def _parse_games(data: bytes) -> dict[str, InstalledGame]:
 def _play_surface() -> GameSurface:
     layers: list[PlayLayer] = []
     surface, controls = phone_navigation(layers=layers)
-    if (
-        surface[0] != PLAY_COMPONENT
-        or not on_play_tab(controls)
-        or not layers
-        or not re.fullmatch(rb"[1-9][0-9]{0,9}", layers[0].task)
-        or int(layers[0].task) > 2**31 - 1
-    ):
+    if surface[0] != PLAY_COMPONENT or not on_play_tab(controls) or not layers:
         raise Refused(GAME_UNAVAILABLE)
     return GameSurface(
         surface,
-        int(layers[0].task),
+        _play_task_id(layers[0]),
         len(layers) == 2 and layers[1].component == HOME_COMPONENT.encode(),
     )
 
@@ -1630,11 +1678,11 @@ def dispatch(request: Any) -> Any:
         raise Refused("Private mode. Only the operator can resume control.")
     if action in ("play-games", "play-start"):
         return play_games(args, start=action == "play-start", choice=choice)
-    if action == "recent-game":
+    if action in ("play-count", "recent-game"):
         if not PHYSICAL or args:
             raise Refused("Game check unavailable.")
         verify_seeker()
-        return recent_game()
+        return game_count() if action == "play-count" else recent_game()
     if action.startswith("game-"):
         if not PHYSICAL:
             raise Refused("Game control requires the dedicated Seeker.")

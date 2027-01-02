@@ -386,6 +386,37 @@ public final class VerifyGame implements IBinder, ITrustManager, IPackageManager
         taskReject(() -> ActivityTaskManager.service = () -> null);
 
         resetInstalled();
+        check("", "--count", "com.other.app");
+        check("", "--count=1");
+        assert queried == 0;
+        check("count 0\n", "--count");
+        addInstalled("com.any.good", "com.any.good.Main", 10702, OLD);
+        check("count 1 com.any.good\n", "--count");
+        addInstalled("com.any.other", "com.any.other.Main", 10703, OLD);
+        check("count 2\n", "--count");
+        task.isTopActivityTransparent = true;
+        check("unavailable\n", "--count");
+        task.numActivities = 2;
+        task.baseActivity = new ComponentName("com.yuurewards.app", "com.dfg.anfield.activity.MainActivity");
+        check("count 2\n", "--count");
+        assert launches == 0;
+        for (int i = 0; i < 7; i++) {
+            resetInstalled();
+            addInstalled("com.any.good", "com.any.good.Main", 10702, OLD);
+            switch (i) {
+                case 0 -> showing = true;
+                case 1 -> asleep = true;
+                case 2 -> task.taskId = 78;
+                case 3 -> task.topActivity = new ComponentName("other.app", "io.adjoe.sdk.internal.AdjoeActivity");
+                case 4 -> change = () -> task.taskId++;
+                case 5 -> change = () -> locked = true;
+                case 6 -> change = () -> SystemClock.elapsed += 8000;
+            }
+            check(i < 4 ? "unavailable\n" : "", "--count");
+            assert queried == (i < 4 ? 0 : 1) && launches == 0;
+        }
+
+        resetInstalled();
         check("unavailable\n", "--installed-home");
         task.numActivities = 2;
         task.isTopActivityTransparent = true;
