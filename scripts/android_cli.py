@@ -382,10 +382,15 @@ def yuu() -> None:
 
 
 @yuu.command()
+@click.option(
+    "--trusted-cover",
+    is_flag=True,
+    help="Ask Android once to clear an already trusted yuu cover. No credentials.",
+)
 @click.pass_obj
-def resume(phone: Phone) -> Any:
-    """Wake once if asleep and verify the existing yuu page. Never unlock."""
-    return {"app": YUU, "woke": phone.resume_yuu()}
+def resume(phone: Phone, trusted_cover: bool) -> Any:
+    """Wake once if asleep and verify the existing yuu page."""
+    return {"app": YUU, **phone.resume_yuu(trusted_cover=trusted_cover)}
 
 
 @yuu.command("recent-game")

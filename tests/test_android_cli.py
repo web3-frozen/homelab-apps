@@ -1025,3 +1025,81 @@ def test_recent_game_cli_uses_only_controller_checks(phone, capsys, reason, expe
         "error": expected,
     }
     assert send.call_args_list == [call("recent-game")]
+
+
+@pytest.mark.parametrize(
+    "woke, dismissed", [(True, True), (True, False), (False, True), (False, False)]
+)
+def test_resume_trusted_cover_requires_public_page(phone, capsys, woke, dismissed):
+    state, send = phone
+    state.update(status=SEEKER_STATUS, ui=SEEKER_TABS)
+    state["resume-trusted-yuu"] = {
+        "woke": woke,
+        "state": "verified_yuu",
+        "cover_dismissed": dismissed,
+    }
+    assert run(capsys, "yuu", "resume", "--trusted-cover") == {
+        "ok": True,
+        "app": YUU,
+        "woke": woke,
+        "cover_dismissed": dismissed,
+    }
+    assert send.call_args_list == [
+        call("status"),
+        call("resume-trusted-yuu"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply, reason, effect",
+    [
+        (
+            {"woke": False, "state": "local_unlock_required", "cover_dismissed": False},
+            "local_unlock_required",
+            None,
+        ),
+        (
+            {"woke": True, "state": "check_display", "cover_dismissed": False},
+            "check_display",
+            "acknowledged",
+        ),
+        ({"woke": False, "state": "awake"}, "check_before_retry", "unknown"),
+        (
+            {"woke": False, "state": "local_unlock_required", "cover_dismissed": True},
+            "check_before_retry",
+            "unknown",
+        ),
+        (
+            {"woke": False, "state": "awake", "cover_dismissed": 1},
+            "check_before_retry",
+            "unknown",
+        ),
+        (
+            bridge.ToolError("private diagnostic detail"),
+            "check_before_retry",
+            "unknown",
+        ),
+    ],
+)
+def test_trusted_cover_stops_before_screen_on_failure(
+    phone, capsys, reply, reason, effect
+):
+    state, send = phone
+    state["status"] = SEEKER_STATUS
+    state["resume-trusted-yuu"] = reply
+    result = run(capsys, "yuu", "resume", "--trusted-cover", success=False)
+    assert result["error"] == reason and result.get("effect") == effect
+    assert send.call_args_list == [call("status"), call("resume-trusted-yuu")]
+
+
+def test_trusted_cover_does_not_accept_an_unbound_awake_reply(phone, capsys):
+    state, send = phone
+    state.update(status=SEEKER_STATUS, ui=SEEKER_TABS)
+    state["resume-trusted-yuu"] = {
+        "woke": False,
+        "state": "awake",
+        "cover_dismissed": True,
+    }
+    result = run(capsys, "yuu", "resume", "--trusted-cover", success=False)
+    assert result == {"ok": False, "error": "check_before_retry", "effect": "unknown"}
+    assert send.call_args_list == [call("status"), call("resume-trusted-yuu")]

@@ -43,7 +43,18 @@ For general phone use, follow these steps.
 3. Use a named command when possible. `cli-anything-android --json yuu open` opens the installed app if needed. From the Traditional Chinese home screen or Playtime, `cli-anything-android --json yuu games` navigates to the catalogue. Add `--active` to check games in progress. These commands may navigate. They do not install or play games.
 4. Report `empty` only for the checked tab. This says nothing about account eligibility or the cause. For `inspect`, check the current screen before inferring anything. A timeout or `need_yuu_home` means the requested view was not verified.
 
-On the dedicated Seeker, use `cli-anything-android --json yuu resume` once to wake a confirmed sleeping display and verify the existing yuu page. It leaves every lock screen in place. Stop on `local_unlock_required` or `check_display`. Only the owner can unlock locally. Never request or enter the lock code, change trust settings, or repeat an uncertain request. This command cannot release private mode.
+On the dedicated Seeker, use `cli-anything-android --json yuu resume` once to wake a confirmed sleeping display and verify the existing yuu page. The default leaves every lock screen in place.
+
+When the owner requests automatic resumption of an existing yuu session, choose
+`cli-anything-android --json yuu resume --trusted-cover` **instead of** the plain
+command. It checks Android trust before waking a sleeping display. Only Android
+can clear an already trusted swipe cover over yuu home or Playtime. A successful
+response verifies the public page and reports `woke` and `cover_dismissed`.
+Stop on `device_locked`, `local_unlock_required`, `check_display`, a private
+session or an uncertain result. Never try another route to dismiss a cover,
+supply credentials, change trust settings or replay a request. Only the owner
+can satisfy local authentication. After a confirmed owner unlock, check the
+public page directly.
 
 To avoid repeated local unlocks during active work, run `cli-anything-android --json keep-awake --seconds 180` alongside navigation after verifying the unlocked yuu home or Playtime tabs. Use a single bounded session (1–600 seconds). It sends only display activity signals, changes no settings and never unlocks the phone. Stop with Ctrl+C. A lock, private mode, obstruction, app change or bridge failure stops further signals at the next check. Inspect status and health before any new session.
 
