@@ -1298,8 +1298,8 @@ def bind_quota_release(docs, pod, cfg, release):
 def approved_quota_profile():
     docs, pod, cfg, _ = pacifica_docs(live=True)
     release = (
-        "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:c870b45e740a3219206cd3fbff5b952c23aa058a37e0adea979986b8ce5f6e33 "
-        "e832b21110510a211a569de484de848cc2dc41d1 53244703196/1"
+        "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:c3d0e22897c51b9af46a3cf7ca05bd2c9d10c7cb801ba21b7041fe95e93299b6 "
+        "787cd13d14103e99ae98446fae46ecaae0ab8d33 53254153592/1"
     )
     bind_quota_release(docs, pod, cfg, release)
     return docs, pod, cfg, release

@@ -2,8 +2,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: jlp-hedge-bot
-  annotations:
-    jlp.dummysui.monster/proof-quota: verified-sha256:9f97112b0348c065a5363e5fc2546ab50d8cc1cf59d4236d791fee13d3fb24c3
   labels:
     app: jlp-hedge-bot
     app.kubernetes.io/name: jlp-hedge-bot
@@ -26,8 +24,8 @@ spec:
         app.kubernetes.io/part-of: jlp-hedge-bot
       annotations:
         linkerd.io/inject: disabled
-        jlp.dummysui.monster/revision: "e832b21110510a211a569de484de848cc2dc41d1"
-        jlp.dummysui.monster/build: "53244703196/1"
+        jlp.dummysui.monster/revision: "787cd13d14103e99ae98446fae46ecaae0ab8d33"
+        jlp.dummysui.monster/build: "53254153592/1"
     spec:
       imagePullSecrets:
         - name: ghcr-pull-secret
@@ -111,11 +109,6 @@ spec:
                 secretKeyRef:
                   name: jlp-pacifica-telegram-8db7fa62ca750ce6f0d735fc79896263
                   key: TELEGRAM_CHAT_ID
-            - name: PACIFICA_API_CONFIG_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: jlp-pacifica-quota-862c41311b67a6e67f07b039c83f1372
-                  key: PACIFICA_API_CONFIG_KEY
 
           resources:
             requests:
