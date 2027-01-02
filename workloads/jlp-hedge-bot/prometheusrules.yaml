@@ -55,13 +55,25 @@ spec:
           expr: |
             (jlp_bot_pending{namespace="jlp-hedge-bot"} > 0)
             or (jlp_bot_recovering{namespace="jlp-hedge-bot"} == 1)
-            or (jlp_bot_action_fault{namespace="jlp-hedge-bot"} == 1)
+            or (
+              (jlp_bot_action_fault{namespace="jlp-hedge-bot"} == 1)
+              unless (jlp_bot_pacifica_exact_balance_wait{namespace="jlp-hedge-bot"} == 1)
+            )
           for: 2m
           labels:
             severity: critical
           annotations:
             summary: "JLP execution or recovery needs attention"
             description: "Inspect receipts and remaining exposure before any manual action. Do not resend a pending transaction."
+
+        - alert: JlpPacificaExactBalanceWait
+          expr: jlp_bot_pacifica_exact_balance_wait{namespace="jlp-hedge-bot"} == 1
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pacifica live balance is awaiting exact hourly alignment"
+            description: "Valuation is active via verified funding proof with zero pending actions, while Pacifica signing remains paused until live balance matches history."
 
         - alert: JlpPaperMonitorStalled
           expr: |

@@ -111,8 +111,8 @@ QUOTA = "jlp-pacifica-quota-862c41311b67a6e67f07b039c83f1372"
 # An ordinary LIVE receipt alone cannot establish that an image accepts
 # or confines the quota key. Re-review this tuple at policy installation.
 QUOTA_RELEASE = (
-    "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:c3d0e22897c51b9af46a3cf7ca05bd2c9d10c7cb801ba21b7041fe95e93299b6 "
-    "787cd13d14103e99ae98446fae46ecaae0ab8d33 53254153592/1"
+    "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:95568a7edbe42ee390b5cdc27688ae3fc52cbf45f14f85db2cdbf4be625c3093 "
+    "737b99e6b1ebab03914b4af45c199ca49fdc2b4e 53271929482/1"
 )
 QUOTA_KEY = "PACIFICA_API_CONFIG_KEY"
 QUOTA_ENV = {"name": QUOTA_KEY, "valueFrom": {"secretKeyRef": {"name": QUOTA, "key": QUOTA_KEY}}}
