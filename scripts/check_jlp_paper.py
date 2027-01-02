@@ -107,6 +107,15 @@ TELEGRAM_SPEC = {
 }
 TELEGRAM_TOKEN_ENV = {"name": TG_TOKEN, "valueFrom": {"secretKeyRef": {"name": TELEGRAM, "key": TG_TOKEN}}}
 TELEGRAM_CHAT_ENV = {"name": TG_CHAT, "valueFrom": {"secretKeyRef": {"name": TELEGRAM, "key": TG_CHAT}}}
+QUOTA = "jlp-pacifica-quota-862c41311b67a6e67f07b039c83f1372"
+# An ordinary LIVE receipt alone cannot establish that an image accepts
+# or confines the quota key. Re-review this tuple at policy installation.
+QUOTA_RELEASE = (
+    "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:8b7e6be86da5497e00bd6415f8c663f368a9d691c38b787bc2fcb54399c87f23 "
+    "be40565fde9cc5841ea7dc63190a326ac0890532 53101773911/1"
+)
+QUOTA_KEY = "PACIFICA_API_CONFIG_KEY"
+QUOTA_ENV = {"name": QUOTA_KEY, "valueFrom": {"secretKeyRef": {"name": QUOTA, "key": QUOTA_KEY}}}
 PAPER_FIELDS = frozenset("""
     LIVE_ENABLED HL_ALLOW_MASTER_KEY SOLANA_RPC_URL SOLANA_RPC_FALLBACK_URL
     TARGET_LEVERAGE MIN_LEVERAGE MAX_LEVERAGE EMERGENCY_LTV_PCT WARN_LTV_PCT
@@ -217,6 +226,11 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     history = pacifica and active
     if history:
         approved.update(["ExternalSecret", "ExternalSecret", "ExternalSecret", "ExternalSecret"])
+    quota = any(i["kind"] == "ExternalSecret" and i["metadata"]["name"] == QUOTA for i in items)
+    if quota:
+        require(history and live and not activation and cfg.get("PACIFICA_ALLOW_OWNER_SIGNING") == "true",
+                "proof quota requires regular Pacifica LIVE")
+        approved.update(["ExternalSecret"])
     if activation:
         require(active, "activation requires one active Pacifica replica")
     if live:
@@ -231,6 +245,24 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
             "resource outside the isolated namespace")
     deployment = one(items, "Deployment")
     require(deployment["metadata"]["name"] == APP, "wrong deployment")
+    # Auto-sync must be able to create and check the new target without
+    # restarting the keeper. The second LIVE approval binds the operator's
+    # independent target receipt. CI cannot observe cluster owner UIDs.
+    quota_control = HOST + "/proof-quota"
+    meta = deployment["metadata"]
+    annotations = meta.get("annotations", {})
+    use_quota = False
+    if quota:
+        require(set(meta) == {"name", "namespace", "labels", "annotations"}
+                and isinstance(annotations, dict) and set(annotations) == {quota_control},
+                "proof quota requires normal Deployment wave")
+        receipt = annotations[quota_control]
+        use_quota = receipt != "prepare"
+        if use_quota:
+            require(isinstance(receipt, str) and re.fullmatch("verified-sha256:[0-9a-f]{64}", receipt),
+                    "independent quota target receipt required")
+    else:
+        require(not isinstance(annotations, dict) or quota_control not in annotations, "missing proof quota source")
     spec = deployment["spec"]
     require(spec["strategy"]["type"] == "Recreate" and type(spec["replicas"]) is int and spec["replicas"] in (0, 1), "multiple writers")
     pod = spec["template"]["spec"]
@@ -277,6 +309,8 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
         require(isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision)
                 and isinstance(run, str) and re.fullmatch("[1-9][0-9]*/[1-9][0-9]*", run)
                 and approved_release == f"{image} {revision} {run}", "unapproved release")
+        if quota:
+            require(approved_release == QUOTA_RELEASE, "incompatible proof quota release")
         if live:
             require(approved_live == live_approval(items, approved_release, auth_scope),
                     "separate LIVE manifest approval required")
@@ -317,7 +351,7 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
                 {"name": "state", "persistentVolumeClaim": {"claimName": APP + "-state"}},
                 {"name": "tmp", "emptyDir": {"sizeLimit": "32Mi"}},
             ] + ([SIGNER_VOLUME] if live else []), "unexpected state volume or mount")
-    check_secrets(items, pacifica, live, history)
+    check_secrets(items, pacifica, live, history, quota)
     name = cm["metadata"]["name"]
     require(cm.get("immutable") and re.fullmatch(APP + r"-config-[a-z0-9]{10}", name), "mutable settings")
     require(bot["envFrom"] == [{"configMapRef": {"name": name}}], "unsafe environment inheritance")
@@ -374,8 +408,9 @@ def check_paper(items, approved_release="", approved_live="", auth_scope=None):
     require(bot["env"] == [
         {"name": key, "valueFrom": {"secretKeyRef": {"name": WATCH, "key": key}}}
         for key in (("SOLANA_WALLET_ADDRESS",) if pacifica else ("SOLANA_WALLET_ADDRESS", "HL_MASTER_ADDRESS"))
-    ] + ([HISTORY_ENV, ALCHEMY_ENV, ALCHEMY_SECOND_ENV, TELEGRAM_TOKEN_ENV, TELEGRAM_CHAT_ENV] if history else []),
-        "watch address, history RPC or Telegram projection")
+    ] + ([HISTORY_ENV, ALCHEMY_ENV, ALCHEMY_SECOND_ENV, TELEGRAM_TOKEN_ENV, TELEGRAM_CHAT_ENV] if history else [])
+        + ([QUOTA_ENV] if use_quota else []),
+        "watch address, history RPC, Telegram or proof quota projection")
     svc = one(items, "Service")["spec"]
     require(svc["type"] == "ClusterIP" and svc.get("publishNotReadyAddresses") is True, "metrics unavailable")
     match = {"app": APP, "app.kubernetes.io/name": APP}
@@ -444,11 +479,45 @@ def solana_template():
     )
 
 
-def check_secrets(items, pacifica=False, live=False, history=False):
+def quota_manifest():
+    # Match the daemon's unmodified eight-character prefix and 16 decoded
+    # bytes. As with solana_template, each leading '1' is one zero byte.
+    bounds = " ".join(f'"{base58_bound(n)}"' for n in range(17))
+    template = (
+        '{{ $s := mustRegexReplaceAll "^[A-Za-z0-9]{8}_" .quota "" }}'
+        '{{ $n := sub 16 (len (mustRegexFind "^1*" $s)) }}'
+        '{{ $m := printf "%22s" (mustRegexReplaceAll "^1+" $s "") }}'
+        '{{ $limits := list ' + bounds + ' }}'
+        '{{ if and (mustRegexMatch "^[A-Za-z0-9]{8}_[1-9A-HJ-NP-Za-km-z]{16,22}$" .quota) '
+        '(or (eq $s "1111111111111111") (and (gt $n 0) '
+        '(ge $m (printf "%22s" (index $limits (sub $n 1)))) '
+        '(lt $m (printf "%22s" (index $limits $n))))) }}'
+        '{{ .quota }}{{ else }}{{ .INVALID_PACIFICA_API_CONFIG_KEY }}{{ end }}'
+    )
+    return {
+        "apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret",
+        "metadata": {"name": QUOTA, "namespace": APP, "annotations": {"argocd.argoproj.io/sync-wave": "-1"}},
+        "spec": {
+            "refreshPolicy": "CreatedOnce", "secretStoreRef": dict(OWNER),
+            "target": {
+                "name": QUOTA, "creationPolicy": "Owner", "deletionPolicy": "Retain", "immutable": True,
+                "template": {"type": "Opaque", "engineVersion": "v2", "mergePolicy": "Replace",
+                             "data": {QUOTA_KEY: template}},
+            },
+            "data": [{"secretKey": "quota", "remoteRef": {"key": "JLP_PACIFICA_API_CONFIG_KEY"}}],
+        },
+    }
+
+
+def check_secrets(items, pacifica=False, live=False, history=False, quota=False):
     sources = [i for i in items if i["kind"] == "ExternalSecret"]
-    require(len(sources) == 2 + int(live) + 4 * int(history) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
+    require(len(sources) == 2 + int(live) + 4 * int(history) + int(quota) and all(r["apiVersion"] == "external-secrets.io/v1" for r in sources),
             "unexpected secret provider")
     by_name = {r["metadata"]["name"]: r["spec"] for r in sources}
+    if quota:
+        candidates = [r for r in sources if r["metadata"]["name"] == QUOTA]
+        require(json.dumps(candidates, sort_keys=True) == json.dumps([quota_manifest()], sort_keys=True),
+                "dedicated immutable proof quota projection only")
     if history:
         # Match the entire projection, including the fixed origin and the
         # only allowed query parameter. Reject lookalike JSON types.

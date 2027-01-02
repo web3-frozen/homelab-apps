@@ -9,6 +9,7 @@ from check_jlp_paper import (
     FALLBACK, HISTORY, HISTORY_ENV, HISTORY_SPEC, PRIMARY, ALCHEMY, ALCHEMY_ENV, ALCHEMY_SPEC,
     ALCHEMY_SECOND, ALCHEMY_SECOND_ENV, ALCHEMY_SECOND_SPEC, SECOND, PAIR,
     TELEGRAM, TELEGRAM_SPEC, TELEGRAM_TOKEN_ENV, TELEGRAM_CHAT_ENV, TG_TOKEN, TG_CHAT,
+    QUOTA, QUOTA_ENV, QUOTA_KEY, quota_manifest,
     SIGNER, SIGNER_FIELDS, SIGNER_MOUNT, SIGNER_PATH_FIELDS, SIGNER_SPEC, SIGNER_VOLUME, WATCH,
 )
 
@@ -55,6 +56,19 @@ def test_signer_only_for_an_explicit_pacifica_live_profile():
     assert ("pacifica-alchemy-rpc.yaml" in resources) is history
     assert ("pacifica-alchemy-rpc-second.yaml" in resources) is history
     assert ("pacifica-telegram.yaml" in resources) is history
+    quota = "pacifica-proof-quota.yaml" in resources
+    state = dep["metadata"].get("annotations", {}).get(HOST + "/proof-quota")
+    assert (state is not None) is quota
+    if quota:
+        assert history and live and not activation and cfg["PACIFICA_ALLOW_OWNER_SIGNING"] == "true"
+        if state == "prepare":
+            assert QUOTA_KEY not in refs
+        else:
+            assert state.startswith("verified-sha256:")
+            assert refs.pop(QUOTA_KEY) == {"secretKeyRef": {"name": QUOTA, "key": QUOTA_KEY}}
+        source = load(JLP / "pacifica-proof-quota.yaml")
+        source["metadata"]["namespace"] = load(JLP / "kustomization.yaml")["namespace"]
+        assert source == quota_manifest()
     if history:
         assert cfg[PAIR] == "alchemy-helius"
         assert PRIMARY not in cfg and FALLBACK not in cfg
@@ -244,7 +258,7 @@ def test_sso_bindings_cannot_be_disabled_or_reassigned(old, new):
 def rendered_paper():
     # Keep the security assertions executable on machines without kubectl.
     profile = load(JLP / "kustomization.yaml")
-    docs = [load(JLP / name) for name in profile["resources"] if name not in ("ingress.yaml", "pacifica-signer.yaml", "pacifica-history-rpc.yaml", "pacifica-alchemy-rpc.yaml", "pacifica-alchemy-rpc-second.yaml", "pacifica-telegram.yaml")]
+    docs = [load(JLP / name) for name in profile["resources"] if name not in ("ingress.yaml", "pacifica-signer.yaml", "pacifica-history-rpc.yaml", "pacifica-alchemy-rpc.yaml", "pacifica-alchemy-rpc-second.yaml", "pacifica-telegram.yaml", "pacifica-proof-quota.yaml")]
     name = "jlp-hedge-bot-config-1234567890"
     values = dict(
         row.split("=", 1) for row in (JLP / "paper.env").read_text().splitlines()
@@ -254,7 +268,15 @@ def rendered_paper():
     for row in docs:
         if row["kind"] != "Namespace":
             row["metadata"]["namespace"] = profile["namespace"]
-    spec = next(row for row in docs if row["kind"] == "Deployment")["spec"]
+    deployment = next(row for row in docs if row["kind"] == "Deployment")
+    # The synthetic dormant profile above excludes the optional source.
+    # Strip only its marker here. The on-disk fixture preserves the real metadata.
+    metadata = deployment["metadata"]
+    if HOST + "/proof-quota" in metadata.get("annotations", {}):
+        del metadata["annotations"][HOST + "/proof-quota"]
+        if not metadata["annotations"]:
+            del metadata["annotations"]
+    spec = deployment["spec"]
     pod = spec["template"]["spec"]
     spec["replicas"] = 0
     values["ADMIN_CONTROL_ENABLED"] = "false"
@@ -1260,3 +1282,213 @@ def test_telegram_projection_is_exact_and_isolated_even_with_approval(activation
     receipt = live_approval(docs, release, identity) if live else ""
     with pytest.raises(ValueError):
         check_paper(docs, release, receipt, identity)
+
+
+def bind_quota_release(docs, pod, cfg, release):
+    image, revision, run = release.split()
+    cfg["PLAN_B_IMAGE_DIGEST"] = image.split("@")[1]
+    for c in pod["containers"] + pod["initContainers"]:
+        c["image"] = image
+    dep = next(d for d in docs if d["kind"] == "Deployment")
+    dep["spec"]["template"]["metadata"]["annotations"].update({
+        HOST + "/revision": revision, HOST + "/build": run,
+    })
+
+
+def approved_quota_profile():
+    docs, pod, cfg, _ = pacifica_docs(live=True)
+    release = (
+        "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:8b7e6be86da5497e00bd6415f8c663f368a9d691c38b787bc2fcb54399c87f23 "
+        "be40565fde9cc5841ea7dc63190a326ac0890532 53101773911/1"
+    )
+    bind_quota_release(docs, pod, cfg, release)
+    return docs, pod, cfg, release
+
+
+def with_proof_quota(docs, pod, *, prepare=False):
+    docs.append(quota_manifest())
+    dep = next(d for d in docs if d["kind"] == "Deployment")
+    dep["metadata"]["annotations"] = {
+        HOST + "/proof-quota": "prepare" if prepare else "verified-sha256:" + "7a" * 32,
+    }
+    if not prepare:
+        pod["containers"][0]["env"].append(deepcopy(QUOTA_ENV))
+
+
+def test_proof_quota_requires_separate_live_approvals():
+    docs, pod, _, release = approved_quota_profile()
+    identity = approved_identity()
+    initial = deepcopy(docs)
+    with_proof_quota(docs, pod, prepare=True)
+    staged = deepcopy(docs)
+    dep = next(d for d in docs if d["kind"] == "Deployment")
+    assert dep["spec"] == next(d for d in initial if d["kind"] == "Deployment")["spec"]
+    docs.pop()
+    with_proof_quota(docs, pod)
+    profiles = [initial, staged, docs]
+    receipts = [live_approval(profile, release, identity) for profile in profiles]
+    assert len(set(receipts)) == 3
+    for i, profile in enumerate(profiles):
+        for j, receipt in enumerate(receipts):
+            if i == j:
+                check_paper(profile, release, receipt, identity)
+            else:
+                with pytest.raises(ValueError, match="separate LIVE"):
+                    check_paper(profile, release, receipt, identity)
+
+
+@pytest.mark.parametrize("change", ["missing", "no_source", "env_in_prepare", "old_receipt",
+                                    "unknown", "bare", "numeric", "unrelated", "empty", "no_ref"])
+def test_quota_target_receipt_is_required(change):
+    docs, pod, _, release = approved_quota_profile()
+    identity = approved_identity()
+    with_proof_quota(docs, pod)
+    receipt = live_approval(docs, release, identity)
+    dep = next(d for d in docs if d["kind"] == "Deployment")
+    annotations = dep["metadata"]["annotations"]
+    field = HOST + "/proof-quota"
+    if change == "missing":
+        dep["metadata"].pop("annotations")
+    elif change == "no_source":
+        docs.pop()
+        pod["containers"][0]["env"].pop()
+    elif change == "env_in_prepare":
+        annotations[field] = "prepare"
+    elif change == "old_receipt":
+        annotations[field] = "verified-sha256:" + "8b" * 32
+    elif change == "unknown":
+        annotations[field] = "verified"
+    elif change == "bare":
+        annotations[field] = "verified-sha256:"
+    elif change == "numeric":
+        annotations[field] = 1
+    elif change == "unrelated":
+        annotations["argocd.argoproj.io/hook"] = "PreSync"
+    elif change == "empty":
+        annotations[field] = ""
+    elif change == "no_ref":
+        pod["containers"][0]["env"].pop()
+    else:
+        raise AssertionError(change)
+    if change != "old_receipt":
+        receipt = live_approval(docs, release, identity)
+    with pytest.raises(ValueError):
+        check_paper(docs, release, receipt, identity)
+
+
+@pytest.mark.parametrize("profile", ["dormant", "paper", "activation_paper", "activation_live"])
+def test_proof_quota_excluded_from_all_other_profiles(profile):
+    identity = approved_identity()
+    if profile == "dormant":
+        docs, _, pod, _ = rendered_paper()
+        release = ""
+    else:
+        docs, pod, _, release = pacifica_docs(live=profile == "activation_live", activation=profile.startswith("activation"))
+    check_paper(docs, release, live_approval(docs, release, identity), identity)
+    with_proof_quota(docs, pod)
+    with pytest.raises(ValueError, match="regular Pacifica LIVE"):
+        check_paper(docs, release, live_approval(docs, release, identity), identity)
+
+
+@pytest.mark.parametrize("change", [
+    "missing_ref", "missing_source", "duplicate_env", "duplicate_source", "plaintext", "optional",
+    "wrong_source", "wrong_key", "rename", "init", "env_from", "config", "mutable", "numeric_bool",
+    "refresh", "remote", "second_field", "template", "target", "store", "annotation", "label", "wave",
+])
+def test_proof_quota_rejects_modified_projection(change):
+    docs, pod, cfg, release = approved_quota_profile()
+    with_proof_quota(docs, pod)
+    bot = pod["containers"][0]
+    env = bot["env"][-1]
+    ref = env["valueFrom"]["secretKeyRef"]
+    source = docs[-1]
+    spec = source["spec"]
+    target = spec["target"]
+    metadata = source["metadata"]
+    if change == "missing_ref":
+        bot["env"].pop()
+    elif change == "missing_source":
+        docs.pop()
+    elif change == "duplicate_env":
+        bot["env"].append(deepcopy(env))
+    elif change == "duplicate_source":
+        docs.append(deepcopy(source))
+    elif change == "plaintext":
+        env.pop("valueFrom")
+        env["value"] = "invalid"
+    elif change == "optional":
+        ref["optional"] = True
+    elif change == "wrong_source":
+        ref["name"] = SIGNER
+    elif change == "wrong_key":
+        ref["key"] = TG_TOKEN
+    elif change == "rename":
+        env["name"] = "PACIFICA_OTHER"
+    elif change == "init":
+        pod["initContainers"][0]["env"] = [deepcopy(env)]
+    elif change == "env_from":
+        bot["envFrom"].append({"secretRef": {"name": QUOTA}})
+    elif change == "config":
+        cfg[QUOTA_KEY] = "invalid"
+    elif change == "mutable":
+        target["immutable"] = False
+    elif change == "numeric_bool":
+        target["immutable"] = 1
+    elif change == "refresh":
+        spec["refreshPolicy"] = "Periodic"
+    elif change == "remote":
+        spec["data"][0]["remoteRef"]["key"] = "OTHER"
+    elif change == "second_field":
+        spec["data"].append(deepcopy(spec["data"][0]))
+    elif change == "template":
+        target["template"]["data"][QUOTA_KEY] = "{{ .quota }}"
+    elif change == "target":
+        target["name"] = SIGNER
+    elif change == "store":
+        spec["secretStoreRef"]["name"] = "other"
+    elif change == "annotation":
+        metadata["annotations"]["argocd.argoproj.io/hook"] = "PreSync"
+    elif change == "label":
+        metadata["labels"] = {"copy": "other"}
+    elif change == "wave":
+        metadata["annotations"]["argocd.argoproj.io/sync-wave"] = "0"
+    else:
+        raise AssertionError(change)
+    identity = approved_identity()
+    with pytest.raises(ValueError):
+        check_paper(docs, release, live_approval(docs, release, identity), identity)
+
+@pytest.mark.parametrize("annotation,value", [
+    ("argocd.argoproj.io/sync-wave", "-2"),
+    ("argocd.argoproj.io/hook", "PreSync"),
+    ("argocd.argoproj.io/sync-options", "Force=true,Replace=true"),
+    ("helm.sh/hook", "pre-install"),
+])
+def test_proof_quota_requires_normal_deployment_wave(annotation, value):
+    docs, pod, _, release = approved_quota_profile()
+    with_proof_quota(docs, pod)
+    dep = next(d for d in docs if d["kind"] == "Deployment")
+    dep["metadata"]["annotations"] = {annotation: value}
+    identity = approved_identity()
+    with pytest.raises(ValueError, match="normal Deployment wave"):
+        check_paper(docs, release, live_approval(docs, release, identity), identity)
+
+
+@pytest.mark.parametrize("change", ["previous", "digest", "revision", "build"])
+def test_proof_quota_requires_compatible_release(change):
+    docs, pod, cfg, release = approved_quota_profile()
+    earlier = (
+        "ghcr.io/web3-frozen/jlp-hedge-bot@sha256:ecee536f0e9932be5a11394bbd4b809871b8dc82870e827da15d6c9704e3e40d "
+        "0ebc7e2b1dd56955237e0f724128bc7fffc31454 53087815750/1"
+    )
+    if change == "previous":
+        release = earlier
+    else:
+        pos = ["digest", "revision", "build"].index(change)
+        release = release.replace(release.split()[pos], earlier.split()[pos])
+    bind_quota_release(docs, pod, cfg, release)
+    identity = approved_identity()
+    check_paper(docs, release, live_approval(docs, release, identity), identity)
+    with_proof_quota(docs, pod)
+    with pytest.raises(ValueError, match="compatible proof quota release"):
+        check_paper(docs, release, live_approval(docs, release, identity), identity)
