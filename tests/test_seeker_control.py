@@ -1948,3 +1948,277 @@ def test_explicit_launch_consumes_selection_and_stops_on_change(
         phone.dispatch(["play-start", "example.one", ref])
     assert helper.return_value.communicate.call_count == int(reason == "lost-reply")
     assert not starts(phone) and not inputs(phone)
+
+
+def play_edge(index=0, title="StatusBar", token=b"da7a"):
+    package = HOME if title == "Taskbar" else "com.android.systemui"
+    status = title == "StatusBar"
+    return (
+        window(
+            index,
+            package,
+            title,
+            "[0,0][1200,112]" if status else "[0,2570][1200,2670]",
+            "STATUS_BAR" if status else "NAVIGATION_BAR",
+        )
+        .replace(b"beef", token)
+        .replace(b"rootTaskId=7", b"mSession=Session{abc}")
+        .replace(
+            b"    mHasSurface=true",
+            b"      fl=NOT_FOCUSABLE\n"
+            b"    mViewVisibility=0x0 mHaveFrame=true mObscured=false\n"
+            b"    mHasSurface=true",
+        )
+        .replace(b"isVisible=true", b"isVisible=false")
+    )
+
+
+def play_edges(replies, *bars):
+    replies[
+        "cmd",
+        "package",
+        "list",
+        "packages",
+        "--user",
+        "0",
+        "-s",
+        "-U",
+        "com.android.systemui",
+    ] = b"package:com.android.systemui uid:10378\n"
+    replies["dumpsys", "window", "windows"] = (
+        b"".join(bars)
+        + play_layer(len(bars), PLAY_ACTIVITY, b"beef")
+        + play_layer(len(bars) + 1, YUU_MAIN, b"acdc")
+    )
+
+
+@pytest.mark.parametrize("title", ["NavigationBar0", "Taskbar"])
+def test_playtime_immersive_system_edges_keep_tabs_and_selection(
+    device, monkeypatch, title
+):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    play_edges(replies, play_edge(), play_edge(1, title, b"da7b"))
+    assert [it["text"] for it in phone.dispatch(["ui"])] == [
+        "Playtime",
+        "應用程式",
+        "進行中",
+    ]
+    assert phone.dispatch(["play-games"])["packages"] == [
+        "example.one",
+        "org.other.game",
+    ]
+    assert phone._choice.surface.over_home
+    run.assert_called_once()
+    for cmd in (["back"], ["home"], ["swipe", 600, 2065, 600, 730, 500]):
+        with pytest.raises(phone.Refused):
+            phone.dispatch(cmd)
+    for y in (101, 2600):
+        with pytest.raises(phone.Refused):
+            phone.require_yuu_window((600, y))
+    with pytest.raises(phone.Refused):
+        phone.require_operator_screen()
+    assert not inputs(phone)
+    assert phone.dispatch(["tap", 600, 2375]) == {"ok": True}
+    assert inputs(phone) == [call("shell", "input", "tap", "600", "2375")]
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (b"com.android.systemui", b"private.package"),
+        (b"10378", b"10379"),
+        (b"u0 StatusBar", b"u1 StatusBar"),
+        (b"StatusBar", b"OtherPanel"),
+        (b"NOT_FOCUSABLE", b"NOT_FOCUSABLE_SUFFIX"),
+        (b"ty=STATUS_BAR", b"ty=APPLICATION_OVERLAY"),
+        (b"mHasSurface=true", b"mHasSurface=true\n    mHasSurface=false"),
+        (b"mViewVisibility=0x0", b"mViewVisibility=0x8"),
+        (b"mSession=", b"taskId=8 mSession="),
+        (b"isOnScreen=true", b"isOnScreen=false\n    isOnScreen=true"),
+        (b"[1200,112]", b"[1200,212]"),
+        (b"da7a", b"beef"),
+        (b"mAttrs=", b"mAnimatingExit=true\n    mAttrs="),
+        (b"mAttrs=", b"mTouchableInsets=3 mGivenInsetsPending=true\n    mAttrs="),
+    ],
+)
+def test_playtime_immersive_impostors_never_expose_ui_or_selection(
+    device, monkeypatch, old, new
+):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    assert old in play_edge()
+    play_edges(replies, play_edge().replace(old, new))
+    for cmd in (["ui"], ["tap", 600, 2375], ["play-games"]):
+        with pytest.raises(phone.Refused):
+            phone.dispatch(cmd)
+    assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+    assert phone._choice is None and not inputs(phone)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change", ["duplicate", "changed", "covered", "detached", "tab_missing"]
+)
+def test_playtime_binds_hidden_edge_and_rechecks_after_uid_lookup(
+    device, monkeypatch, change
+):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    play_edges(replies, play_edge())
+    original = phone.adb.side_effect
+    if change == "duplicate":
+        play_edges(replies, play_edge(), play_edge(1, token=b"1234"))
+    elif change == "detached":
+        play_edges(
+            replies,
+            play_edge()
+            .replace(b"isOnScreen=true", b"isOnScreen=false")
+            .replace(b"isVisible=false", b"isVisible=true"),
+        )
+    elif change == "tab_missing":
+        replies["-tt", "uiautomator", "dump", "/dev/tty"] = xml(element("unrecognized"))
+    else:
+
+        def update(*args, **kwargs):
+            if change == "changed" and "uiautomator" in args:
+                play_edges(replies, play_edge(token=b"cafe"))
+            if change == "covered" and "com.android.systemui" in args:
+                play_edges(replies, window(0, "other.app"))
+            return original(*args, **kwargs)
+
+        phone.adb.side_effect = update
+    with pytest.raises(phone.Refused):
+        phone.dispatch(["play-games"])
+    if change == "covered":
+        assert not any("uiautomator" in c.args for c in phone.adb.call_args_list)
+    run.assert_not_called()
+    assert phone._choice is None and not inputs(phone)
+
+
+@pytest.mark.parametrize("asleep", [True, False])
+@pytest.mark.parametrize("result", [b"device_locked\n", b"unavailable\n"])
+def test_trusted_resume_stops_before_wake_or_task_if_unverified(
+    device, monkeypatch, asleep, result
+):
+    phone, replies, run = game_probe(device, monkeypatch, result)
+    monkeypatch.setattr(phone, "display_asleep", lambda: asleep)
+    replies["dumpsys", "window", "policy"] = POLICY.replace(b"false", b"true")
+    response = phone.dispatch(["resume-trusted-yuu"])
+    assert response == {
+        "woke": False,
+        "state": "local_unlock_required"
+        if result == b"device_locked\n"
+        else "check_display",
+        "cover_dismissed": False,
+    }
+    run.assert_called_once()
+    cmd = run.call_args.args[0]
+    assert cmd[:-1] == [*phone.adb_prefix(), "shell", "-T"]
+    assert cmd[-1].endswith(
+        " homelab.android.SeekerDisplay "
+        + ("--check-asleep" if asleep else "--trusted-cover")
+    )
+    assert run.call_args.kwargs["input"] == (ROOT / "SeekerDisplay.dex").read_bytes()
+    assert run.call_args.kwargs["stderr"] == phone.subprocess.DEVNULL
+    assert not inputs(phone)
+    assert not any(
+        c.args[-1] in ("windows", "displays", "/dev/tty")
+        for c in phone.adb.call_args_list
+    )
+
+
+@pytest.mark.parametrize("asleep", [False, True])
+def test_trusted_resume_requests_os_once_and_verifies_clear(
+    device, monkeypatch, asleep
+):
+    phone, replies, run = game_probe(device, monkeypatch)
+    monkeypatch.setattr(phone.time, "sleep", Mock())
+    asleep_state = [asleep]
+
+    def helper(cmd, **kwargs):
+        if asleep_state[0]:
+            assert cmd[-1].endswith(" --check-asleep")
+            return phone.subprocess.CompletedProcess(cmd, 0, stdout=b"asleep\n")
+        assert cmd[-1].endswith(" --trusted-cover")
+        replies["dumpsys", "window", "policy"] = POLICY
+        return phone.subprocess.CompletedProcess(cmd, 0, stdout=b"dismissed\n")
+
+    replies["dumpsys", "window", "policy"] = POLICY.replace(b"false", b"true")
+    run.side_effect = helper
+
+    def wake(*args, **kwargs):
+        assert args == ("wake", []) and asleep_state[0]
+        asleep_state[0] = False
+        return {"ok": True}
+
+    monkeypatch.setattr(phone, "gesture", Mock(side_effect=wake))
+    monkeypatch.setattr(phone, "display_asleep", lambda: asleep_state[0])
+    assert phone.dispatch(["resume-trusted-yuu"]) == {
+        "woke": asleep,
+        "state": "awake",
+        "cover_dismissed": True,
+    }
+    assert phone.gesture.call_count == int(asleep) and run.call_count == 1 + int(asleep)
+    assert not inputs(phone)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "private",
+        "extra",
+        "emulator",
+        "wrong_model",
+        "wrong_version",
+        "not_booted",
+        "digest",
+        "power",
+        "policy",
+        "late",
+        "malformed",
+        "lost",
+        "still_showing",
+    ],
+)
+def test_trusted_resume_all_errors_fail_closed(device, monkeypatch, problem, tmp_path):
+    phone, replies, run = game_probe(device, monkeypatch, b"dismissed\n")
+    cmd = ["resume-trusted-yuu"]
+    replies["dumpsys", "window", "policy"] = POLICY.replace(b"false", b"true")
+    monkeypatch.setattr(
+        phone, "display_asleep", lambda: None if problem == "power" else False
+    )
+    if problem == "private":
+        (phone.STATE / "private").touch()
+    elif problem == "extra":
+        cmd.append("other")
+    elif problem == "emulator":
+        monkeypatch.setattr(phone, "PHYSICAL", False)
+    elif problem == "wrong_model":
+        replies["getprop", "ro.product.model"] = b"other"
+    elif problem == "wrong_version":
+        replies["getprop", "ro.build.version.release"] = b"15"
+    elif problem == "not_booted":
+        replies["getprop", "sys.boot_completed"] = b"0"
+    elif problem == "digest":
+        invalid = tmp_path / "invalid"
+        invalid.write_bytes(b"bad")
+        monkeypatch.setattr(phone, "DISPLAY_DEX", invalid)
+    elif problem == "policy":
+        replies["dumpsys", "window", "policy"] = b""
+    elif problem == "late":
+        run.side_effect = phone.subprocess.TimeoutExpired("helper", 10)
+    elif problem == "malformed":
+        run.return_value.stdout = b"dismissed\nextra"
+    elif problem == "lost":
+        run.return_value.returncode = 1
+    if problem in ("power", "policy"):
+        assert phone.dispatch(cmd) == {
+            "woke": False,
+            "cover_dismissed": False,
+            "state": "check_display",
+        }
+    else:
+        with pytest.raises(phone.Refused):
+            phone.dispatch(cmd)
+    assert run.call_count == int(
+        problem in ("late", "malformed", "lost", "still_showing")
+    )
+    assert not inputs(phone)

@@ -742,31 +742,40 @@ class Phone:
             raise Failure("invalid_reply")
         return {"packages": packages, "selection": validate_frame(data["selection"])}
 
-    def resume_yuu(self) -> bool:
+    def resume_yuu(self, *, trusted_cover: bool = False) -> dict[str, bool]:
         self.preflight()
         if self.app != YUU or self.viewport != (1200, 2670):
             raise Failure("unsupported_device")
         # No foreground diagnostics before Android confirms the screen is clear.
         self.effect = "unknown"
         try:
-            result = bridge.command("resume-yuu")
+            result = bridge.command(
+                "resume-trusted-yuu" if trusted_cover else "resume-yuu"
+            )
         except (bridge.ToolError, KeyError, TypeError, ValueError):
             raise Failure("check_before_retry") from None
+        fields = {"woke", "state"}
+        if trusted_cover:
+            fields.add("cover_dismissed")
         if (
             not isinstance(result, dict)
-            or set(result) != {"woke", "state"}
+            or set(result) != fields
             or type(result["woke"]) is not bool
+            or type(result.get("cover_dismissed", False)) is not bool
+            or (result.get("cover_dismissed") and result["state"] != "awake")
             or result["state"]
             not in ("awake", "check_display", "local_unlock_required")
         ):
             raise Failure("check_before_retry")
-        self.effect = "acknowledged" if result["woke"] else None
+        self.effect = (
+            "acknowledged" if result["woke"] or result.get("cover_dismissed") else None
+        )
         if result["state"] != "awake":
             raise Failure(result["state"])
         screen = self.screen()
         if yuu_home(screen) == playtime(screen):
             raise Failure("need_yuu_home")
-        return bool(result["woke"])
+        return {key: result[key] for key in fields if key != "state"}
 
     def ready(self, *, wake: bool = False, launch: bool = False) -> dict[str, Any]:
         self.preflight()

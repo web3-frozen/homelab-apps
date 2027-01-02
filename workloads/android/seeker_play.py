@@ -220,7 +220,7 @@ def main_window(body: bytes, app: str, activity: str) -> tuple[int, bytes]:
     return int(task), owner[1]
 
 
-def check_hidden_bar(
+def parse_hidden_bar(
     name: bytes,
     body: bytes,
     package: bytes,
@@ -228,6 +228,7 @@ def check_hidden_bar(
     frame: tuple[int, int, int, int],
     size: tuple[int, int],
 ) -> InsetBar:
+    """Validate shape only. Both callers separately verify the system owner."""
     # Android 16 WindowState.isVisible checks the app's requested insets
     # visibility. isOnScreen can stay true for the same system bar. Only a
     # proven system edge can take this path, and it remains fully reserved.
@@ -285,10 +286,6 @@ def check_hidden_bar(
         device.check_bar_region(body, frame)
     except device.Refused:
         raise Blocked("obstructed", "bar_region") from None
-    try:
-        device.verify_system_uid("com.android.systemui", uid)
-    except device.Refused:
-        raise Blocked("obstructed", "bar_owner") from None
     return bar
 
 
@@ -351,9 +348,14 @@ def window() -> Window:
         uid, package = owners[0]
         x1, y1, x2, y2 = map(int, frames[0])
         if hidden:
-            bar_info = check_hidden_bar(
+            bar_info = parse_hidden_bar(
                 name, body, package, uid, (x1, y1, x2, y2), (width, height)
             )
+            if not name.endswith(b" u0 Taskbar}"):
+                try:
+                    device.verify_system_uid("com.android.systemui", uid)
+                except device.Refused:
+                    raise Blocked("obstructed", "bar_owner") from None
             require(
                 all(other.kind != bar_info.kind for other in hidden_bars),
                 check="bar_layout",

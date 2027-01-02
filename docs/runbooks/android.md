@@ -100,6 +100,15 @@ blocked. A bounded display signal still requires two verified views of the
 same unlocked public activity. Switching between the two Playtime tabs
 within that activity can keep the screen awake. The signal cannot select
 a tab. This does not extend screen capture or the private viewer.
+
+Android 16 can leave a hidden system bar on-screen while Playtime is in
+immersive mode. Only on that verified activity, the controller accepts the
+same restricted system edge layouts as the game inspector, in portrait.
+It checks the SystemUI or system Home owner, non-focusable layout and
+touch region, then reads the window stack again. The entire strip stays
+reserved. A change to a hidden bar invalidates the previous view and game
+selection. Both tab controls must be present.
+
 On this activity,
 `window_play_covered` and `window_play_background` report only the position
 of an unverified layer. Both block the read and input. Neither identifies
@@ -364,6 +373,21 @@ state was inconclusive. An acknowledged wake can still leave the phone
 locked. Never replay a request with an unknown result. Check status and
 health first.
 
+For an owner-requested return to a known yuu session, choose
+`cli-anything-android --json yuu resume --trusted-cover` in place of plain
+resume. The two commands are alternatives. The opt-in mode checks Android
+trust before sending a wake key to a sleeping display. A visible keyguard can
+remain over an already trusted user. Only then can the Android 16 helper
+ask the system once to dismiss that cover. It requires user 0, normal boot,
+the same focused full-screen yuu home or Playtime task on display 0 and
+repeated confirmation that Android requires no credentials. It does not
+enter a PIN, simulate a swipe, grant trust, change settings or install an app.
+The [Android keyguard](https://developer.android.com/reference/android/app/KeyguardManager)
+still decides. If trust expires during the request, Android may show a local
+challenge. No input follows. A success reports `woke` and `cover_dismissed`
+separately after verifying the public yuu page. A failed or uncertain
+request ends the attempt. Never use a second path or repeat it.
+
 Use `cli-anything-android --json keep-awake --seconds 180` while working on an
 already unlocked Android 16 Seeker. The command needs the verified Traditional
 Chinese yuu home or Playtime tabs. It runs in its own terminal for 1 to 600
@@ -387,8 +411,8 @@ Only the controller mounts the compiled [helper](../../scripts/seeker-display/Se
 It streams one fixed, digest-checked DEX over the existing USB transport into
 a private temporary directory, makes the file read-only, verifies the
 digest again and removes it on shell exit. It installs no APK and changes
-no settings. Android 16 supplies the named framework methods. The helper
-waits for the controller to verify the same window and public page again
+no settings. Android 16 supplies the named framework methods. In the
+display activity mode, the helper waits for the controller to verify the same window and public page again
 after startup. A single release byte lets it recheck the keyguard, display,
 user and focused task before calling `userActivity` once. A missing or
 stale release fails closed. Each invocation has a 15-second phone-side

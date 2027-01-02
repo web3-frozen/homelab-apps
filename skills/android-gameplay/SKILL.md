@@ -55,6 +55,13 @@ verified play in this run. Keep played, uncertain and blocked titles separate.
    singleton's `only_package` can be matched against earlier verified play.
    Multiple matches disclose only the count. The count cannot select a game.
    A refusal is an unknown result. Do not retry input or infer an empty tab.
+   For owner-requested automatic resumption of a known yuu session, use
+   `yuu resume --trusted-cover` once as described in `cli-anything-android`
+   before navigation. Never use it to switch away from a game or after
+   Android reports a local authentication requirement. A recognized hidden
+   system bar stays outside the touch area. A remaining coverage refusal
+   still blocks inspection and input. End any yuu display hold before
+   listing games so its next signal cannot invalidate a selection.
 3. Pick one requested, unplayed package from that list. Never launch unknown
    apps based on screen text. Record the intended switch. Within 60 seconds,
    with no intervening handset command, use

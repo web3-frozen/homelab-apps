@@ -1154,14 +1154,16 @@ def test_incomplete_or_extra_handset_proof_cannot_authorize_a_gesture(
     assert g._frame is None
 
 
-def test_cli_to_control_and_back(device, tmp_path, monkeypatch, capsys):
+def test_cli_to_control_and_back(request, tmp_path, monkeypatch, capsys):
     import json
 
     pytest.importorskip("mcp")
     import android_cli
     import android_mcp
 
-    c, _g, u = device
+    # MCP evaluates subprocess.Popen type annotations on import. Install
+    # the synthetic USB transport only afterwards, even in an isolated run.
+    c, _g, u = request.getfixturevalue("device")
 
     def send(*args):
         try:
