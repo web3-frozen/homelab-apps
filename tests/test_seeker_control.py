@@ -1630,6 +1630,18 @@ def test_scoped_webview_markers_confirm_game_choice_but_never_a_tap(
         (rounded_tabs().replace(b"[399,2250]", b"[397,2250]"), "play_tabs_overlap"),
         (rounded_tabs().replace(b"[798,2250]", b"[796,2250]"), "play_tabs_overlap"),
         (rounded_tabs().replace(b"[798,2250]", b"[802,2250]"), "play_tabs_overlap"),
+        (rounded_tabs().replace(b"[0,2250]", b"[1,2250]"), "play_tabs_inset"),
+        (rounded_tabs().replace(b"[1200,2500]", b"[1199,2500]"), "play_tabs_inset"),
+        (
+            rounded_tabs()
+            .replace(b"[0,2250]", b"[4,2250]")
+            .replace(b"[1200,2500]", b"[1196,2500]"),
+            "play_tabs_inset",
+        ),
+        (
+            rounded_tabs(help_tab=False).replace(b"[0,2250]", b"[1,2250]"),
+            "play_tabs_inset",
+        ),
         (rounded_tabs().replace(b"[0,2250]", b"[12,2250]"), "play_tabs_overlap"),
         (rounded_tabs().replace(b"[1200,2500]", b"[1190,2500]"), "play_tabs_overlap"),
         (rounded_tabs().replace(b"[399,2250]", b"[399,2249]"), "play_tabs_row"),

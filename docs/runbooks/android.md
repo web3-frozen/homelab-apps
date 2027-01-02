@@ -130,9 +130,11 @@ or grant display activity. Ordinary yuu navigation retains its own checks.
 Chromium [encloses fractional bounds](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/browser_accessibility.cc#L874)
 before [converting CSS coordinates to display pixels](https://github.com/chromium/chromium/blob/main/content/public/android/java/src/org/chromium/content/browser/accessibility/AccessibilityNodeInfoBuilder.java#L904-L907).
 On the 1200-pixel Seeker, adjacent buttons can share up to four pixels only
-when every button edge is within four pixels of its expected third and no
-boundary has a gap. All buttons must still share exactly the same top and
-bottom, and each label must fit entirely inside its button. The controller
+when every internal edge is within four pixels of its expected third and no
+boundary has a gap. For this case the first tab must start at the left edge
+and Help, if present, must end at the right edge. All buttons must still
+share the same top and bottom. Each label must fit inside its button.
+The controller
 compares the original bounds on every check. Even a one-pixel change
 invalidates the selection. This rule also verifies the public page after
 Android has independently confirmed a trusted resume.
@@ -145,6 +147,7 @@ failed verification. `play_tabs_owner_box` and `play_tabs_label_box` indicate an
 invalid rectangle. `play_tabs_bounds` covers an escaping label or a geometry
 failure on older controllers. `play_tabs_position`, `play_tabs_row` and
 `play_tabs_overlap` identify a misplaced, misaligned or overlapping strip.
+`play_tabs_inset` indicates a shared boundary with an outer margin.
 Older controllers may return `play_tab_unverified`.
 All of these stop selection. A filtered view that exceeds the permitted
 size returns `navigation_limit`. `play_task_unverified` indicates a failed

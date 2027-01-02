@@ -342,6 +342,7 @@ PLAY_TAB_CHECKS = frozenset(
         "play_tabs_position",
         "play_tabs_row",
         "play_tabs_overlap",
+        "play_tabs_inset",
     }
 )
 

@@ -1620,6 +1620,10 @@ def _check_tab_row(tabs: tuple[PlayTab, ...]) -> None:
         for i, tab in enumerate(tabs)
     ):
         raise Refused("play_tabs_overlap")
+    # Only the internal seams have fractional positions. Do not tolerate a
+    # gap at either visible display edge. With two tabs Help is not reported.
+    if tabs[0].bounds[0] != 0 or (len(tabs) == 3 and tabs[-1].bounds[2] != width):
+        raise Refused("play_tabs_inset")
 
 
 def _play_strip(tree: ET.Element) -> tuple[tuple[PlayTab, ...], bytes | None]:
