@@ -317,7 +317,16 @@ def denied_layer(above: bool, body: bytes) -> str:
         rb"(?m)^[ \t]*mAttrs=\{([^\r\n]+)\r?\n[ \t]+fl=([^}\r\n]+)\}?[ \t]*\r?$",
         params,
     )
-    if not layout or re.search(rb"\bSECURE\b", layout[2]):
+    if not layout:
+        return "layer_above"
+    flags = layout[2].split()
+    if (
+        not flags
+        or b"SECURE" in flags
+        or any(
+            not re.fullmatch(rb"[A-Z][A-Z0-9_]*|0x[0-9a-fA-F]+", flag) for flag in flags
+        )
+    ):
         return "layer_above"
     # A nested soft input mode (sim={...}) does not close mAttrs.
     header = re.sub(rb"\{[^{}]*\}", b" ", layout[1])
@@ -327,7 +336,7 @@ def denied_layer(above: bool, body: bytes) -> str:
     if len(kinds) != 1:
         return "layer_above"
     kind = kinds[0]
-    no_touch = re.search(rb"\bNOT_TOUCHABLE\b", layout[2]) is not None
+    no_touch = b"NOT_TOUCHABLE" in flags
     if kind in (b"BASE_APPLICATION", b"APPLICATION", b"APPLICATION_STARTING"):
         return "layer_above_app_no_touch" if no_touch else "layer_above_app"
     if kind in (
