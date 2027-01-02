@@ -34,6 +34,9 @@ directly. Its public tab checks also recognize a label inside its button.
 codes, `play_tab_unverified`, `play_task_unverified`, `play_check_timeout`,
 `controller_rejected` and `navigation_limit` also block selection.
 Record only the code. Leave the screen untouched until the state changes.
+The controller checks WebView rounding and compares the original bounds
+again before launch. Never adjust coordinates, infer a tap target or try
+a different tab to work around a geometry refusal.
 Do not infer an empty list, a network outage or permission to tap.
 
 For an installed-game tally only, use `cli-anything-android --json yuu game-count`
