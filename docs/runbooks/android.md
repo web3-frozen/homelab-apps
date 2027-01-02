@@ -380,11 +380,18 @@ trust before sending a wake key to a sleeping display. A visible keyguard can
 remain over an already trusted user. Only then can the Android 16 helper
 ask the system once to dismiss that cover. It requires user 0, normal boot,
 the same focused full-screen yuu home or Playtime task on display 0 and
-repeated confirmation that Android requires no credentials. It does not
-enter a PIN, simulate a swipe, grant trust, change settings or install an app.
+repeated confirmation that Android requires no credentials. The device keeps
+the initial task and page across wake. Before it can ask Android, the
+controller checks the unoccluded system keyguard, the focused SystemUI
+window and all visible layers. An unexpected layer or a missing release
+byte ends the attempt. The task identifier stays inside the controller
+and handset. They use it to verify the same public page after resumption.
+The helper cannot enter a PIN, simulate a swipe, grant trust, change
+settings or install an app.
 The [Android keyguard](https://developer.android.com/reference/android/app/KeyguardManager)
 still decides. If trust expires during the request, Android may show a local
-challenge. No input follows. A success reports `woke` and `cover_dismissed`
+challenge. No input follows. Android does not make the checks and the
+request atomic. A success reports `woke` and `cover_dismissed`
 separately after verifying the public yuu page. A failed or uncertain
 request ends the attempt. Never use a second path or repeat it.
 

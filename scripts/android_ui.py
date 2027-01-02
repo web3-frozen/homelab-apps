@@ -755,6 +755,7 @@ class Phone:
         except (bridge.ToolError, KeyError, TypeError, ValueError):
             raise Failure("check_before_retry") from None
         fields = {"woke", "state"}
+        success = "verified_yuu" if trusted_cover else "awake"
         if trusted_cover:
             fields.add("cover_dismissed")
         if (
@@ -762,19 +763,22 @@ class Phone:
             or set(result) != fields
             or type(result["woke"]) is not bool
             or type(result.get("cover_dismissed", False)) is not bool
-            or (result.get("cover_dismissed") and result["state"] != "awake")
+            or (result.get("cover_dismissed") and result["state"] != success)
             or result["state"]
-            not in ("awake", "check_display", "local_unlock_required")
+            not in (success, "check_display", "local_unlock_required")
         ):
             raise Failure("check_before_retry")
         self.effect = (
             "acknowledged" if result["woke"] or result.get("cover_dismissed") else None
         )
-        if result["state"] != "awake":
+        if result["state"] != success:
             raise Failure(result["state"])
-        screen = self.screen()
-        if yuu_home(screen) == playtime(screen):
-            raise Failure("need_yuu_home")
+        if not trusted_cover:
+            # Trusted resume already matched both task and public controls
+            # while holding the same session lock as the wake request.
+            screen = self.screen()
+            if yuu_home(screen) == playtime(screen):
+                raise Failure("need_yuu_home")
         return {key: result[key] for key in fields if key != "state"}
 
     def ready(self, *, wake: bool = False, launch: bool = False) -> dict[str, Any]:

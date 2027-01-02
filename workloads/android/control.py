@@ -387,7 +387,9 @@ def play_layer(name: bytes, body: bytes) -> PlayLayer | None:
     return PlayLayer(owners[0][0], task[0], record[1], title[2], kinds[0])
 
 
-def play_focus(sections: list[bytes], focus: bytes) -> PlayLayer | None:
+def play_focus(
+    sections: list[bytes], focus: bytes, *, home: bool = False
+) -> PlayLayer | None:
     # Validate the actual focused record before classifying a layer that
     # precedes it in the dump. A matching title alone is insufficient.
     matches = []
@@ -398,7 +400,36 @@ def play_focus(sections: list[bytes], focus: bytes) -> PlayLayer | None:
     if len(matches) != 1:
         return None
     layer = play_layer(focus, matches[0])
-    return layer if layer and layer.component == PLAY_COMPONENT.encode() else None
+    expected = HOME_COMPONENT if home else PLAY_COMPONENT
+    return layer if layer and layer.component == expected.encode() else None
+
+
+def check_cover_bar(name: bytes, body: bytes, frame: tuple[int, int, int, int]) -> None:
+    left, top, right, bottom = frame
+    # Require the exact SystemUI edge type in the current layout.
+    params = body.partition(b"paramsForRotation:")[0]
+    kinds = re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params)
+    flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", params)
+    if (
+        len(flags) != 1
+        or not re.search(rb"\bNOT_FOCUSABLE\b", flags[0])
+        or (left, right) != (0, SEEKER_SIZE[0])
+        or not (
+            (
+                re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 StatusBar\}", name)
+                and kinds == [b"STATUS_BAR"]
+                and top == 0
+                and 0 < bottom <= 180
+            )
+            or (
+                re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 NavigationBar0\}", name)
+                and kinds == [b"NAVIGATION_BAR"]
+                and 2450 <= top < bottom == SEEKER_SIZE[1]
+            )
+        )
+    ):
+        raise Refused(OFF_SCREEN)
+    check_bar_region(body, (left, top, right, bottom))
 
 
 def visible_surface(
@@ -408,6 +439,7 @@ def visible_surface(
     *,
     play_base: list[bytes] | None = None,
     layers: list[PlayLayer] | None = None,
+    cover: bool = False,
 ) -> tuple[str, bytes, bytes] | None:
     """Check WindowManager's visible surfaces, not just the focused activity."""
     dump = adb("shell", "dumpsys", "window", "windows", timeout=3)
@@ -421,9 +453,10 @@ def visible_surface(
     hidden: dict[bytes, bytes] = {}
     front = play_focus(sections, focus) if play_base is not None else None
     if layers is not None:
-        if front is None:
+        target = front or play_focus(sections, focus, home=True)
+        if target is None:
             raise Refused("Cannot verify Playtime task.")
-        layers[:] = [front]
+        layers[:] = [target]
     if play_base is not None:
         play_base.clear()
     top_edge, bottom_edge = 0, SEEKER_SIZE[1]
@@ -496,6 +529,31 @@ def visible_surface(
                     bottom_edge = min(bottom_edge, top)
                 continue
             # Taskbar also needs the ordinary Home, layout and region checks.
+        if cover and name == focus:
+            if (
+                found
+                or not re.fullmatch(
+                    rb"Window\{[a-fA-F0-9]+ u0 NotificationShade\}", name
+                )
+                or package != b"com.android.systemui"
+                or int(uid) >= 100000
+                or (left, top, right, bottom) != (0, 0, *SEEKER_SIZE)
+                or re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", body)
+                != [b"NOTIFICATION_SHADE"]
+                or re.findall(rb"(?m)^[ \t]*mHasSurface=(\S+)", body) != [b"true"]
+                or re.search(
+                    rb"(?m)^[ \t]*(?:mParentWindow|mActivityRecord|mAnimatingExit)=",
+                    body,
+                )
+            ):
+                raise Refused(OFF_SCREEN)
+            if "systemui" not in verified:
+                return "systemui", package, uid
+            if verified["systemui"] != (package, uid):
+                raise Refused(OFF_SCREEN)
+            seen.add("systemui")
+            found = True
+            continue
         if name == focus:
             if found or name.split(b" ", 2)[-1].partition(b"/")[0] != package:
                 raise Refused("window_identity")
@@ -524,6 +582,19 @@ def visible_surface(
         elif found and b"ty=WALLPAPER" in body and b"NOT_TOUCHABLE" in body:
             # WindowManager reports windows top-to-bottom. Wallpaper can be
             # visible behind the launcher but cannot receive a gesture.
+            if cover:
+                # Only an inert, actual wallpaper behind the system shade.
+                params = body.partition(b"paramsForRotation:")[0]
+                flags = re.findall(rb"(?m)^[ \t]*fl=([^\r\n]+)", params)
+                if (
+                    re.findall(rb"(?m)^[ \t]*mAttrs=\{[^\r\n]*?\bty=(\w+)\b", params)
+                    != [b"WALLPAPER"]
+                    or len(flags) != 1
+                    or not {b"NOT_TOUCHABLE", b"NOT_FOCUSABLE"}.issubset(
+                        re.findall(rb"\w+", flags[0])
+                    )
+                ):
+                    raise Refused(OFF_SCREEN)
             continue
         elif re.fullmatch(rb"Window\{[a-fA-F0-9]+ u0 Taskbar\}", name):
             if "taskbar" not in verified:
@@ -535,6 +606,17 @@ def visible_surface(
             bottom_edge = min(bottom_edge, top)
             continue
         elif package in (b"com.android.systemui", b"android") and int(uid) < 100000:
+            if cover:
+                if package != b"com.android.systemui":
+                    raise Refused(OFF_SCREEN)
+                if "systemui" not in verified:
+                    return "systemui", package, uid
+                if verified["systemui"] != (package, uid):
+                    raise Refused(OFF_SCREEN)
+                if screen_decoration(name, package, body):
+                    continue
+                check_cover_bar(name, body, (left, top, right, bottom))
+                continue
             if re.search(rb"\bty=STATUS_BAR\b", body) and 0 <= top < bottom <= 180:
                 top_edge = max(top_edge, bottom)
             elif (
@@ -565,10 +647,10 @@ def visible_surface(
         raise Refused("window_identity")
     if any(not top_edge <= y < bottom_edge for y in touch[1:4:2]):
         raise Refused("window_system_bar")
-    if hidden and play_base is not None:
+    if hidden and play_base is not None and front is not None:
         # Bind every reserved strip to the checked public page. This also
         # requires both tab controls and denies generic gestures.
-        play_base[:] = [b"\0".join((*play_base, *hidden.values()))]
+        play_base[:] = [b"\0".join((*front, *play_base, *hidden.values()))]
     return None
 
 
@@ -577,8 +659,19 @@ def visible_surface(
 Surface = tuple[str, bytes]
 
 
-def keyguard_showing() -> bool | None:
+def keyguard_showing(*, require_cover: bool = False) -> bool | None:
     policy = adb("shell", "dumpsys", "window", "policy", timeout=3)
+    if require_cover and any(
+        re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy) != [value]
+        for field, value in (
+            (b"occluded", b"false"),
+            (b"dreaming", b"false"),
+            (b"currentUser", b"0"),
+            (b"screenState", b"SCREEN_STATE_ON"),
+            (b"enabled", b"true"),
+        )
+    ):
+        return None
     flags = [
         re.findall(rb"(?m)^[ \t]*" + field + rb"=([^\r\n]+)", policy)
         for field in (b"showing", b"inputRestricted")
@@ -604,6 +697,21 @@ def unlocked_focus() -> Surface:
     ):
         raise Refused(LOCKED)
     return focused_component(displays), focus[0].strip()
+
+
+def verify_edge_owner(
+    candidate: tuple[str, bytes, bytes], verified: dict[str, tuple[bytes, bytes]]
+) -> None:
+    role, owner, uid = candidate
+    if role in verified:
+        raise Refused("window_other_overlay")
+    if role == "taskbar":
+        verify_taskbar_owner(owner, uid)
+    elif role == "systemui" and owner == b"com.android.systemui":
+        verify_system_uid("com.android.systemui", uid)
+    else:
+        raise Refused("window_other_overlay")
+    verified[role] = (owner, uid)
 
 
 def unlocked_window(
@@ -638,16 +746,7 @@ def unlocked_window(
         ):
             # At most two lookups. Re-read the stack after each one before
             # any navigation, input or capture.
-            role, owner, uid = candidate
-            if role in verified:
-                raise Refused("window_other_overlay")
-            if role == "taskbar":
-                verify_taskbar_owner(owner, uid)
-            elif role == "systemui" and owner == b"com.android.systemui":
-                verify_system_uid("com.android.systemui", uid)
-            else:
-                raise Refused("window_other_overlay")
-            verified[role] = (owner, uid)
+            verify_edge_owner(candidate, verified)
             if unlocked_focus() != surface:
                 raise Refused(OFF_SCREEN)
     except Refused as exc:
@@ -1009,13 +1108,21 @@ def play_label(value: str) -> str:
 def phone_navigation(
     *, layers: list[PlayLayer] | None = None
 ) -> tuple[Surface, list[dict[str, str]]]:
-    window = require_yuu_window()
+    before: list[PlayLayer] | None = [] if layers is not None else None
+    window = (
+        unlocked_window(purpose="agent", layers=before)
+        if before is not None
+        else require_yuu_window()
+    )
     try:
         controls = navigation_controls(hierarchy())
     finally:
         # A newly obscured or replaced window invalidates errors from the
         # hierarchy too. Never reveal a sign-in hint through an obstruction.
-        if unlocked_window(purpose="recheck", layers=layers) != window:
+        if (
+            unlocked_window(purpose="recheck", layers=layers) != window
+            or before != layers
+        ):
             raise Refused("Cannot verify the foreground window.") from None
     if b"\0" in window[1]:
         if not on_play_tab(controls) or any(
@@ -1107,7 +1214,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 # The caller cannot supply a path, payload, Android command or time value.
 # The same digest is checked in the controller and on USB before starting ART.
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
-DISPLAY_DIGEST = "aaca733f101dc2aecd846970aa00de8d504642864df5d488d619e588588f8f81"
+DISPLAY_DIGEST = "977e1a9e93faa63ec3eec4a6ae7bbb4ea8f71c2a71713143741903f4e9c8a417"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
 GAME_DIGEST = "81fcc99306bd1127c7993abf474f8b24434cadec5c79e09b851fa0b3ada9155b"
 HELPER_COMMAND = r"""
@@ -1442,8 +1549,44 @@ def display_payload() -> bytes:
     return payload
 
 
-def trusted_display(*, asleep: bool) -> str:
-    """Verify sleep without input, or ask Android about an already trusted cover."""
+def cover_focus() -> bytes:
+    # Metadata only, after the device has confirmed trust. Require the exact
+    # foreground system shade, never a keyboard, challenge or occluding app.
+    if keyguard_showing(require_cover=True) is not True:
+        raise Refused(OFF_SCREEN)
+    displays = adb("shell", "dumpsys", "window", "displays", timeout=3)
+    focus = re.findall(rb"(?m)^[ \t]*mCurrentFocus=([^\r\n]+)", displays)
+    if (
+        len(focus) != 1
+        or not re.fullmatch(
+            rb"Window\{[a-fA-F0-9]+ u0 NotificationShade\}", focus[0].strip()
+        )
+        or re.findall(rb"\bcur=([0-9]+x[0-9]+)\b", displays) != [b"1200x2670"]
+    ):
+        raise Refused(OFF_SCREEN)
+    return focus[0].strip()
+
+
+def verified_cover() -> bool:
+    try:
+        focus = cover_focus()
+        verified: dict[str, tuple[bytes, bytes]] = {}
+        while candidate := visible_surface(focus, (), verified, cover=True):
+            verify_edge_owner(candidate, verified)
+            if cover_focus() != focus:
+                return False
+        # A non-focusable overlay may leave the focus token unchanged.
+        return (
+            cover_focus() == focus
+            and visible_surface(focus, (), verified, cover=True) is None
+        )
+    except Refused:
+        # Never disclose a window diagnostic from behind the cover.
+        return False
+
+
+def trusted_resume() -> dict[str, bool | str]:
+    """Bind the owner-requested wake, optional dismissal and verified page."""
     error = "Cannot verify trusted display."
     if (
         not PHYSICAL
@@ -1452,66 +1595,126 @@ def trusted_display(*, asleep: bool) -> str:
         or adb("shell", "getprop", "sys.boot_completed", timeout=2).strip() != b"1"
     ):
         raise Refused(error)
-    payload = display_payload()
-    command = DISPLAY_COMMAND.replace("@size@", str(len(payload))).rstrip()
-    command += " --check-asleep" if asleep else " --trusted-cover"
-    try:
-        result = subprocess.run(
-            [*adb_prefix(), "shell", "-T", command],
-            input=payload,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            timeout=display_timeout(12),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        raise Refused(error) from None
-    if result.returncode or result.stdout not in (
-        b"device_locked\n",
-        b"unavailable\n",
-        b"asleep\n" if asleep else b"dismissed\n",
-    ):
-        # A request without an exact acknowledgement must never be replayed.
-        raise Refused(error)
-    return result.stdout[:-1].decode("ascii")
-
-
-def resume_yuu(*, trusted_cover: bool = False) -> dict[str, bool | str]:
-    """Plain resume only wakes. The opt-in mode also checks Android's trust."""
-    reply: dict[str, bool | str] = {"woke": False, "state": "check_display"}
-    if trusted_cover:
-        reply["cover_dismissed"] = False
+    reply: dict[str, bool | str] = {
+        "woke": False,
+        "state": "check_display",
+        "cover_dismissed": False,
+    }
     asleep = display_asleep()
     if asleep is None:
         return reply
+    payload = display_payload()
+    command = (
+        DISPLAY_COMMAND.replace("@size@", str(len(payload))).rstrip()
+        + " --trusted-resume"
+    )
+    try:
+        with subprocess.Popen(
+            [*adb_prefix(), "shell", "-T", command],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        ) as proc:
+            try:
+                source, sink = proc.stdout, proc.stdin
+                if (
+                    source is None
+                    or sink is None
+                    or sink.write(payload) != len(payload)
+                ):
+                    raise Refused(error)
+
+                def marker() -> bytes:
+                    if (
+                        source is None
+                        or not select.select([source], [], [], display_timeout(6))[0]
+                    ):
+                        raise Refused(error)
+                    return source.read(1)
+
+                status = marker()
+                if status in (b"L", b"U"):
+                    extra, _ = proc.communicate(timeout=display_timeout(3))
+                    if extra or proc.returncode:
+                        raise Refused(error)
+                    if status == b"L":
+                        reply["state"] = "local_unlock_required"
+                    return reply
+                if status not in (b"A", b"S"):
+                    raise Refused(error)
+                if (status == b"S") != asleep or display_asleep() is not asleep:
+                    return reply
+                if asleep:
+                    gesture("wake", [])
+                    reply["woke"] = True
+                    time.sleep(0.5)
+                    if display_asleep() is not False:
+                        return reply
+                if sink.write(b"\x01") != 1:
+                    raise Refused(error)
+                marker_after_wake = marker()
+                if marker_after_wake == b"U":
+                    return reply
+                covered = marker_after_wake == b"C"
+                if covered:
+                    if not verified_cover():
+                        return reply
+                    # Only this byte permits an Android system request. No
+                    # credentials, swipes or requests to unknown windows.
+                    if sink.write(b"\x02") != 1 or marker() != b"D":
+                        raise Refused(error)
+                elif marker_after_wake != b"O":
+                    raise Refused(error)
+                proof, _ = proc.communicate(timeout=display_timeout(5))
+                if proc.returncode or len(proof) != 8:
+                    raise Refused(error)
+            finally:
+                if proc.poll() is None:
+                    if proc.stdin is not None:
+                        proc.stdin.close()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused(error) from None
+    task, play = divmod(int.from_bytes(proof, "big"), 2)
+    if (
+        not 0 < task < 2**31
+        or display_asleep() is not False
+        or keyguard_showing() is not False
+    ):
+        raise Refused(error)
+    # No task identifiers leave the controller. Check both sides of the
+    # hierarchy read under this same private-session lock.
+    layers: list[PlayLayer] = []
+    page, items = phone_navigation(layers=layers)
+    if (
+        not layers
+        or _play_task_id(layers[0]) != task
+        or page[0] != (PLAY_COMPONENT if play else HOME_COMPONENT)
+        or on_play_tab(items) != bool(play)
+    ):
+        raise Refused(error)
+    return {"woke": asleep, "state": "verified_yuu", "cover_dismissed": covered}
+
+
+def resume_yuu() -> dict[str, bool | str]:
+    """Wake only from verified sleep. Do not query tasks or dismiss any cover."""
+    asleep = display_asleep()
+    if asleep is None:
+        return {"woke": False, "state": "check_display"}
     if asleep:
-        if trusted_cover:
-            check = trusted_display(asleep=True)
-            if check == "device_locked":
-                reply["state"] = "local_unlock_required"
-                return reply
-            if check != "asleep" or display_asleep() is not True:
-                return reply
         gesture("wake", [])
-        reply["woke"] = True
         # Let Android settle after wake. Never retry a key or navigate here.
         time.sleep(0.5)
         if display_asleep() is not False:
-            return reply
+            return {"woke": True, "state": "check_display"}
     guard = keyguard_showing()
     if guard is None:
-        return reply
-    if guard and trusted_cover:
-        check = trusted_display(asleep=False)
-        if check == "unavailable":
-            return reply
-        if check == "dismissed":
-            if display_asleep() is not False or keyguard_showing() is not False:
-                raise Refused("Cannot verify trusted display.")
-            guard = False
-            reply["cover_dismissed"] = True
-    reply["state"] = "local_unlock_required" if guard else "awake"
-    return reply
+        return {"woke": asleep, "state": "check_display"}
+    return {"woke": asleep, "state": "local_unlock_required" if guard else "awake"}
 
 
 def display_request() -> dict[str, bool]:
@@ -1591,7 +1794,7 @@ def physical_request(request: list[Any]) -> Any:
     if request == ["resume-trusted-yuu"]:
         budget = _display_deadline.set(time.monotonic() + 30)
         try:
-            return resume_yuu(trusted_cover=True)
+            return trusted_resume()
         finally:
             _display_deadline.reset(budget)
     if action == "tap":

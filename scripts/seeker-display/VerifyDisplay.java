@@ -65,9 +65,8 @@ public final class VerifyDisplay implements IBinder, IPowerManager, IWindowManag
     }
 
     private void cover(String scenario, String expected, int calls) throws Exception {
-        boolean asleep = scenario.startsWith("sleep");
-        interactive = !asleep;
-        locked = scenario.endsWith("locked");
+        interactive = !scenario.startsWith("sleep");
+        locked = (scenario.equals("locked") || scenario.equals("sleep_locked"));
         safeMode = scenario.equals("safe");
         showing = !scenario.equals("clear");
         task.isRunning = true;
@@ -79,12 +78,10 @@ public final class VerifyDisplay implements IBinder, IPowerManager, IWindowManag
         if (scenario.equals("home")) task.topActivity = task.baseActivity;
         if (scenario.equals("other")) task.topActivity = new ComponentName("private.app","io.adjoe.sdk.internal.AdjoeActivity");
         if (scenario.equals("login")) task.topActivity = new ComponentName("com.yuurewards.app",".Login");
-        if (scenario.equals("base")) task.baseActivity = homeOther();
+        if (scenario.equals("base")) task.baseActivity = new ComponentName("other.app", ".Main");
         if (scenario.equals("user")) ActivityManager.user = 10;
         if (scenario.equals("display")) task.displayId = 1;
         if (scenario.equals("split")) task.mode = 6;
-        if (scenario.equals("asleep")) interactive = false;
-        if (scenario.equals("sleep_awake")) interactive = true;
         requests = inspected = 0;
         SystemClock.elapsed = 100;
         ActivityTaskManager.service = () -> {
@@ -95,24 +92,53 @@ public final class VerifyDisplay implements IBinder, IPowerManager, IWindowManag
                 if (scenario.equals("revoke")) locked = true;
                 if (scenario.equals("slow")) SystemClock.elapsed += 3000;
                 if (scenario.equals("user_switch")) ActivityManager.user = 10;
-                if (scenario.equals("off")) interactive = false;
             }
             return task;
         };
         onRequest = () -> {
             if (!scenario.equals("stay")) showing = false;
             if (scenario.equals("during")) locked = true;
+            if (scenario.equals("after")) task.taskId++;
         };
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         System.setOut(new PrintStream(output));
-        SeekerDisplay.main(new String[]{asleep ? "--check-asleep" : "--trusted-cover"});
-        assert output.toString().equals(expected) && requests == calls : scenario;
-        if (scenario.endsWith("locked") || scenario.equals("safe") || scenario.equals("user")) {
+        System.setIn(new InputStream() {
+            public int read() {
+                if (output.size() == 1) {
+                    if (scenario.equals("sleep_no_ack")) return -1;
+                    interactive = !scenario.equals("sleep_failed");
+                    if (scenario.equals("sleep_changed")) task.taskId++;
+                    if (scenario.equals("sleep_other_page")) task.topActivity = task.baseActivity;
+                    if (scenario.equals("sleep_revoke")) locked = true;
+                    if (scenario.equals("sleep_slow")) SystemClock.elapsed += 6000;
+                    return 1;
+                }
+                assert output.size() == 2 && output.toString().endsWith("C");
+                if (scenario.equals("blocked")) return -1;
+                if (scenario.equals("wrong_byte")) return 1;
+                if (scenario.equals("last_lock")) locked = true;
+                if (scenario.equals("last_off")) interactive = false;
+                if (scenario.equals("last_task")) task.taskId++;
+                if (scenario.equals("last_page")) task.topActivity = task.baseActivity;
+                if (scenario.equals("last_user")) ActivityManager.user = 10;
+                if (scenario.equals("last_cover")) showing = false;
+                if (scenario.equals("last_slow")) SystemClock.elapsed += 10000;
+                return 2;
+            }
+        });
+        SeekerDisplay.main(new String[]{"--trusted-resume"});
+        byte[] response = output.toByteArray();
+        boolean proof = expected.endsWith("D") || expected.endsWith("O");
+        assert requests == calls && response.length == expected.length() + (proof ? 8 : 0)
+                && output.toString().startsWith(expected) : scenario;
+        if (proof) {
+            assert java.nio.ByteBuffer.wrap(response,expected.length(),8).getLong()
+                    == (scenario.equals("home") ? 14L : 15L);
+        }
+        if ((scenario.equals("locked") || scenario.equals("sleep_locked")) || scenario.equals("safe") || scenario.equals("user")) {
             assert inspected == 0;
         }
     }
-
-    private static ComponentName homeOther() { return new ComponentName("other.app", ".Main"); }
 
     private void run() throws Exception {
         for (String name : new String[]{"power", "window"}) ServiceManager.services.put(name, this);
@@ -142,16 +168,21 @@ public final class VerifyDisplay implements IBinder, IPowerManager, IWindowManag
         ServiceManager.services.put("trust", this);
         coverTest = true;
         for (String scenario : new String[]{"safe","user","other","login","base","display","split",
-                "changed","revoke","slow","user_switch","off","asleep","sleep_awake","clear"}) {
-            cover(scenario, "unavailable\n", 0);
-        }
-        cover("locked", "device_locked\n", 0);
-        cover("sleep_locked", "device_locked\n", 0);
-        cover("sleep", "asleep\n", 0);
-        cover("during", "", 1);
-        cover("stay", "", 1);
-        cover("home", "dismissed\n", 1);
-        cover("play", "dismissed\n", 1);
+                "changed","revoke","slow","user_switch"}) cover(scenario, "U", 0);
+        for (String scenario : new String[]{"sleep_failed","sleep_changed","sleep_other_page",
+                "sleep_revoke","sleep_slow"}) cover(scenario, "SU", 0);
+        for (String scenario : new String[]{"blocked","wrong_byte","last_lock","last_off","last_task",
+                "last_page","last_user","last_cover","last_slow"}) cover(scenario, "AC", 0);
+        cover("locked", "L", 0);
+        cover("sleep_locked", "L", 0);
+        cover("sleep_no_ack", "S", 0);
+        cover("during", "AC", 1);
+        cover("after", "AC", 1);
+        cover("stay", "AC", 1);
+        cover("clear", "AO", 0);
+        cover("home", "ACD", 1);
+        cover("play", "ACD", 1);
+        cover("sleep", "SCD", 1);
         assert signals == 1;
     }
 

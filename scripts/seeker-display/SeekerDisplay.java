@@ -20,59 +20,77 @@ public final class SeekerDisplay {
 
     // A visible keyguard is different from a user that requires authentication.
     // Never inspect tasks on a locked user. No accessibility, pixels or key events.
-    private static String trustedTask(IPowerManager power, IWindowManager windows,
-            ITrustManager trust, boolean asleep) throws Exception {
-        if (!trusted(trust, windows) || power.isDisplayInteractive(0) == asleep
-                || (!asleep && !windows.isKeyguardLocked())) return null;
+    private static long trustedTask(ITrustManager trust, IWindowManager windows) throws Exception {
+        if (!trusted(trust, windows)) return -1;
         TaskInfo top = ActivityTaskManager.getService().getFocusedRootTaskInfo();
         if (top == null || !top.isRunning || top.taskId <= 0 || top.userId != 0
                 || top.displayId != 0 || top.getWindowingMode() != 1
                 || top.topActivity == null || top.baseActivity == null
                 || !"com.yuurewards.app".equals(top.baseActivity.getPackageName())
-                || !"com.yuurewards.app".equals(top.topActivity.getPackageName())) return null;
+                || !"com.yuurewards.app".equals(top.topActivity.getPackageName())) return -1;
         String activity = top.topActivity.getClassName();
-        if (!"io.adjoe.sdk.internal.AdjoeActivity".equals(activity)
-                && !"com.dfg.anfield.activity.MainActivity".equals(activity)) return null;
-        return top.taskId + ":" + activity;
+        boolean play = "io.adjoe.sdk.internal.AdjoeActivity".equals(activity);
+        if (!play && !"com.dfg.anfield.activity.MainActivity".equals(activity)) return -1;
+        return ((long) top.taskId << 1) | (play ? 1 : 0);
     }
 
-    private static void resume(IPowerManager power, IWindowManager windows, boolean asleep)
-            throws Exception {
+    private static void marker(int value) {
+        System.out.write(value);
+        System.out.flush();
+    }
+
+    private static void resume(IPowerManager power, IWindowManager windows) throws Exception {
         long start = SystemClock.elapsedRealtime();
         ITrustManager trust = ITrustManager.Stub.asInterface(ServiceManager.getService("trust"));
         if (ActivityManager.getCurrentUser() != 0 || windows.isSafeModeEnabled()) {
-            System.out.println("unavailable");
+            marker('U');
             return;
         }
         if (trust.isDeviceLocked(0, 0)) {
             boolean locked = windows.isKeyguardLocked() && trust.isDeviceLocked(0, 0)
                     && ActivityManager.getCurrentUser() == 0;
-            System.out.println(locked ? "device_locked" : "unavailable");
+            marker(locked ? 'L' : 'U');
             return;
         }
-        String task = trustedTask(power, windows, trust, asleep);
-        if (task == null || !task.equals(trustedTask(power, windows, trust, asleep))
-                || power.isDisplayInteractive(0) == asleep || (!asleep && !windows.isKeyguardLocked())
-                || !trusted(trust, windows) || SystemClock.elapsedRealtime() - start >= 3000) {
-            System.out.println("unavailable");
+        // Keep the original task and page in one process across wake, the
+        // controller's window checks and any system decision.
+        long task = trustedTask(trust, windows);
+        if (task < 0 || task != trustedTask(trust, windows) || !trusted(trust, windows)
+                || SystemClock.elapsedRealtime() - start >= 3000) {
+            marker('U');
             return;
         }
-        if (asleep) {
-            System.out.println("asleep");
+        marker(power.isDisplayInteractive(0) ? 'A' : 'S');
+        if (System.in.read() != 1) return;
+        if (!power.isDisplayInteractive(0) || trustedTask(trust, windows) != task
+                || !trusted(trust, windows) || SystemClock.elapsedRealtime() - start >= 6000) {
+            marker('U');
             return;
         }
-        // Android makes the final decision. If trust expires during the call
-        // it can still require local credentials. Never issue a second request.
-        windows.dismissKeyguard(null, null);
-        for (int i = 0; i < 20; i++) {
-            if (!trusted(trust, windows) || !power.isDisplayInteractive(0)
-                    || SystemClock.elapsedRealtime() - start >= 5500) return;
-            if (!windows.isKeyguardLocked()) {
-                System.out.println("dismissed");
-                return;
+        boolean covered = windows.isKeyguardLocked();
+        if (covered) {
+            // The controller verifies that the unoccluded system keyguard
+            // owns focus and no foreign or unexpected window is visible.
+            marker('C');
+            if (System.in.read() != 2 || trustedTask(trust, windows) != task
+                    || !power.isDisplayInteractive(0) || !windows.isKeyguardLocked()
+                    || !trusted(trust, windows) || SystemClock.elapsedRealtime() - start >= 10000) return;
+            // Android can still require local credentials if trust expires.
+            windows.dismissKeyguard(null, null);
+            for (int i = 0; i < 20 && windows.isKeyguardLocked(); i++) {
+                if (!trusted(trust, windows) || !power.isDisplayInteractive(0)) return;
+                SystemClock.sleep(100);
             }
-            SystemClock.sleep(100);
         }
+        if (windows.isKeyguardLocked() || !power.isDisplayInteractive(0)
+                || trustedTask(trust, windows) != task || !trusted(trust, windows)
+                || windows.isKeyguardLocked() || SystemClock.elapsedRealtime() - start >= 13000) return;
+        // Only the controller sees this task ID. It binds the public page
+        // check to the original task before acknowledging the command.
+        java.io.DataOutputStream out = new java.io.DataOutputStream(System.out);
+        out.writeByte(covered ? 'D' : 'O');
+        out.writeLong(task);
+        out.flush();
     }
 
     private static TaskInfo current(IPowerManager power, IWindowManager windows) throws Exception {
@@ -93,13 +111,12 @@ public final class SeekerDisplay {
     }
 
     public static void main(String[] args) throws Exception {
-        boolean checkSleep = args.length == 1 && "--check-asleep".equals(args[0]);
-        boolean cover = args.length == 1 && "--trusted-cover".equals(args[0]);
-        if (args.length != 0 && !checkSleep && !cover) return;
+        boolean resume = args.length == 1 && "--trusted-resume".equals(args[0]);
+        if (args.length != 0 && !resume) return;
         IPowerManager power = IPowerManager.Stub.asInterface(ServiceManager.getService("power"));
         IWindowManager windows = IWindowManager.Stub.asInterface(ServiceManager.getService("window"));
-        if (checkSleep || cover) {
-            resume(power, windows, checkSleep);
+        if (resume) {
+            resume(power, windows);
             return;
         }
         TaskInfo before = current(power, windows);

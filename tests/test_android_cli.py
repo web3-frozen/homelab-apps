@@ -1035,7 +1035,7 @@ def test_resume_trusted_cover_requires_public_page(phone, capsys, woke, dismisse
     state.update(status=SEEKER_STATUS, ui=SEEKER_TABS)
     state["resume-trusted-yuu"] = {
         "woke": woke,
-        "state": "awake",
+        "state": "verified_yuu",
         "cover_dismissed": dismissed,
     }
     assert run(capsys, "yuu", "resume", "--trusted-cover") == {
@@ -1047,7 +1047,6 @@ def test_resume_trusted_cover_requires_public_page(phone, capsys, woke, dismisse
     assert send.call_args_list == [
         call("status"),
         call("resume-trusted-yuu"),
-        call("ui"),
     ]
 
 
@@ -1093,22 +1092,14 @@ def test_trusted_cover_stops_before_screen_on_failure(
     assert send.call_args_list == [call("status"), call("resume-trusted-yuu")]
 
 
-def test_trusted_cover_does_not_repeat_when_screen_changed(phone, capsys):
+def test_trusted_cover_does_not_accept_an_unbound_awake_reply(phone, capsys):
     state, send = phone
-    state.update(status=SEEKER_STATUS, ui=bridge.ToolError("window_play_covered"))
+    state.update(status=SEEKER_STATUS, ui=SEEKER_TABS)
     state["resume-trusted-yuu"] = {
         "woke": False,
         "state": "awake",
         "cover_dismissed": True,
     }
     result = run(capsys, "yuu", "resume", "--trusted-cover", success=False)
-    assert result == {
-        "ok": False,
-        "error": "window_play_covered",
-        "effect": "acknowledged",
-    }
-    assert send.call_args_list == [
-        call("status"),
-        call("resume-trusted-yuu"),
-        call("ui"),
-    ]
+    assert result == {"ok": False, "error": "check_before_retry", "effect": "unknown"}
+    assert send.call_args_list == [call("status"), call("resume-trusted-yuu")]
