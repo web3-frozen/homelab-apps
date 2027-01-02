@@ -896,14 +896,17 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         invisibleChildWv.check(1, "0!controls_policy");
         invisibleChildWv.noEffects();
 
-        // Non-banner visible in-game WebView (e.g. fullscreen interstitial ad) passes
-        // ONLY when it has visible accessible DOM children AND clears all privacy/input guards.
+        // Non-banner visible in-game WebView (e.g. fullscreen interstitial or MREC ad)
+        // passes when it exposes visible DOM children, clears input/secret guards,
+        // and allows read-only selectable text (ACTION_SET_SELECTION) and ad copy like
+        // "In-app purchases" / "Open in browser".
         Bitmap.resetTracking();
         VerifyPlay interstitial = new VerifyPlay(false);
         AccessibilityNodeInfo fullWv = webView(0, 0, 1200, 2670);
         fullWv.focused = true;
         AccessibilityNodeInfo closeBtn = new AccessibilityNodeInfo();
-        closeBtn.text = "Close";
+        closeBtn.text = "Close - In-app purchases";
+        closeBtn.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x20000, null));
         closeBtn.left = 1080;
         closeBtn.top = 80;
         closeBtn.right = 1160;
@@ -915,31 +918,32 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         assert Bitmap.copyRedactedFrom == -1 && Bitmap.previewRedactedFrom == -1;
         interstitial.checkPoint(2, "0K", 1, 1120, 120, 1120, 120, 0);
         assert interstitial.events.size() == 2;
-        // Sensitive, editable, password, text-action or browser content inside a non-banner
-        // WebView still fails closed with controls_policy.
-        for (int cause = 0; cause < 9; cause++) {
+        // Credentials, secrets, OTPs, emails, editable/password/text-edit controls
+        // inside a non-banner WebView still fail closed with controls_policy.
+        for (int cause = 0; cause < 10; cause++) {
             VerifyPlay badInterstitial = new VerifyPlay(false);
             AccessibilityNodeInfo wv = webView(0, 0, 1200, 2670);
             AccessibilityNodeInfo inner = new AccessibilityNodeInfo();
             wv.child = inner;
             UiAutomation.root.child = wv;
             switch (cause) {
-                case 0 -> inner.text = "Sign in to Account";
-                case 1 -> inner.text = "Checkout Payment";
-                case 2 -> inner.password = true;
-                case 3 -> inner.editable = true;
-                case 4 -> inner.sensitive = true;
-                case 5 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x200000, null));
-                case 6 -> inner.className = "android.widget.EditText";
-                case 7 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x20000, null));
-                case 8 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x01020054, null));
+                case 0 -> inner.text = "Enter Password";
+                case 1 -> inner.text = "user@example.invalid";
+                case 2 -> inner.text = "123456 OTP";
+                case 3 -> inner.text = "Credit Card";
+                case 4 -> inner.password = true;
+                case 5 -> inner.editable = true;
+                case 6 -> inner.sensitive = true;
+                case 7 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x200000, null));
+                case 8 -> inner.className = "android.widget.EditText";
+                case 9 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x01020054, null));
             }
             badInterstitial.check(5, "0!controls_policy");
             badInterstitial.check(1, "0!controls_policy");
             badInterstitial.noEffects();
         }
 
-        // Non-banner geometries cannot use bottom-banner redaction; sensitive text inside
+        // Non-banner geometries cannot use bottom-banner redaction; secret text inside
         // them fails closed with controls_policy.
         int[][] nonBannerRects = {
             {0, 0, 1200, 2670},     // fullscreen interstitial
@@ -953,19 +957,19 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         for (int[] rect : nonBannerRects) {
             VerifyPlay bad = new VerifyPlay(false);
             AccessibilityNodeInfo wv = webView(rect[0], rect[1], rect[2], rect[3]);
-            AccessibilityNodeInfo wallet = new AccessibilityNodeInfo();
-            wallet.text = "Wallet";
-            wv.child = wallet;
+            AccessibilityNodeInfo secret = new AccessibilityNodeInfo();
+            secret.text = "Password";
+            wv.child = secret;
             UiAutomation.root.child = wv;
             bad.check(5, "0!controls_policy");
             bad.check(1, "0!controls_policy");
             bad.noEffects();
         }
-        // Landscape >20% height does not redact; sensitive child fails closed.
+        // Landscape >20% height does not redact; secret child fails closed.
         VerifyPlay badLand = new VerifyPlay(true);
         AccessibilityNodeInfo landWv = webView(0, 959, 2670, 1200);
         AccessibilityNodeInfo landChild = new AccessibilityNodeInfo();
-        landChild.text = "Wallet";
+        landChild.text = "Password";
         landWv.child = landChild;
         UiAutomation.root.child = landWv;
         badLand.check(5, "1!controls_policy");
@@ -1027,7 +1031,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
 
         // Focused bottom WebView and any sensitive/editable/wrong-pkg descendant inside
         // a bottom banner WebView always fail closed (even with benign text).
-        for (int cause = 0; cause < 15; cause++) {
+        for (int cause = 0; cause < 14; cause++) {
             VerifyPlay badNode = new VerifyPlay(false);
             AccessibilityNodeInfo wv = webView(0, 2470, 1200, 2670);
             AccessibilityNodeInfo inner = new AccessibilityNodeInfo();
@@ -1052,9 +1056,8 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
                 case 9 -> wv.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x8000, null));
                 case 10 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x10000, null));
                 case 11 -> inner.className = "android.widget.AutoCompleteTextView";
-                case 12 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x20000, null));
-                case 13 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x01020054, null));
-                case 14 -> { inner.pkg = "other.app"; expected = "0!controls_owner"; }
+                case 12 -> inner.actions.add(new AccessibilityNodeInfo.AccessibilityAction(0x01020054, null));
+                case 13 -> { inner.pkg = "other.app"; expected = "0!controls_owner"; }
             }
             badNode.check(5, expected);
             badNode.check(1, expected);
