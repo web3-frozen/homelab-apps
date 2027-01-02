@@ -9,10 +9,12 @@ import http.client
 import json
 import os
 import re
+import secrets
 import select
 import socket
 import socketserver
 import ssl
+import struct
 import subprocess
 import sys
 import time
@@ -405,6 +407,7 @@ def visible_surface(
     verified: tuple[bytes, bytes] | None = None,
     *,
     play_base: list[bytes] | None = None,
+    layers: list[PlayLayer] | None = None,
 ) -> tuple[bytes, bytes] | None:
     """Check WindowManager's visible surfaces, not just the focused activity."""
     dump = adb("shell", "dumpsys", "window", "windows", timeout=3)
@@ -416,6 +419,10 @@ def visible_surface(
     found = False
     taskbar_seen = False
     front = play_focus(sections, focus) if play_base is not None else None
+    if layers is not None:
+        if front is None:
+            raise Refused("Cannot verify Playtime task.")
+        layers[:] = [front]
     if play_base is not None:
         play_base.clear()
     top_edge, bottom_edge = 0, SEEKER_SIZE[1]
@@ -472,6 +479,8 @@ def visible_surface(
             ):
                 raise Refused(blocked)
             play_base.append(b"\0".join((name, *front, *candidate)))
+            if layers is not None:
+                layers.append(candidate)
             continue
         elif found and b"ty=WALLPAPER" in body and b"NOT_TOUCHABLE" in body:
             # WindowManager reports windows top-to-bottom. Wallpaper can be
@@ -558,6 +567,7 @@ def unlocked_window(
     touch: tuple[int, ...] = (),
     *,
     purpose: Literal["gesture", "agent", "recheck", "operator", "launch"] = "gesture",
+    layers: list[PlayLayer] | None = None,
 ) -> Surface:
     surface = unlocked_focus()
     window, identity = surface
@@ -579,14 +589,16 @@ def unlocked_window(
         [] if purpose in ("agent", "recheck") and window == PLAY_COMPONENT else None
     )
     try:
-        candidate = visible_surface(identity, touch, play_base=play_base)
+        candidate = visible_surface(identity, touch, play_base=play_base, layers=layers)
         if candidate is not None:
             # Package manager lookups can take seconds. Never use the earlier
             # stack for input, a UI read or capture after verifying ownership.
             verify_taskbar_owner(*candidate)
             if unlocked_focus() != surface:
                 raise Refused(OFF_SCREEN)
-            visible_surface(identity, touch, candidate, play_base=play_base)
+            visible_surface(
+                identity, touch, candidate, play_base=play_base, layers=layers
+            )
     except Refused as exc:
         # Unverified overlays are indistinguishable regardless of the yuu
         # activity behind them. Only report structural errors on stable yuu.
@@ -943,14 +955,16 @@ def play_label(value: str) -> str:
     return value if value in PLAY_LABELS else ""
 
 
-def phone_navigation() -> tuple[Surface, list[dict[str, str]]]:
+def phone_navigation(
+    *, layers: list[PlayLayer] | None = None
+) -> tuple[Surface, list[dict[str, str]]]:
     window = require_yuu_window()
     try:
         controls = navigation_controls(hierarchy())
     finally:
         # A newly obscured or replaced window invalidates errors from the
         # hierarchy too. Never reveal a sign-in hint through an obstruction.
-        if unlocked_window(purpose="recheck") != window:
+        if unlocked_window(purpose="recheck", layers=layers) != window:
             raise Refused("Cannot verify the foreground window.") from None
     if b"\0" in window[1]:
         if not on_play_tab(controls) or any(
@@ -1044,7 +1058,7 @@ def verify_play_target(items: list[dict[str, str]], args: list[Any]) -> None:
 DISPLAY_DEX = Path(__file__).with_name("SeekerDisplay.dex")
 DISPLAY_DIGEST = "7d9ee3ba12fbbf96163ca6522316656b35158d59125302540564419777ac4ab0"
 GAME_DEX = Path(__file__).with_name("SeekerGame.dex")
-GAME_DIGEST = "2e2c900e123ac0f30350f6c7da584fc7f7821641234b3c2c30c54d5e0352f208"
+GAME_DIGEST = "14b42943304531b6839c6bd50372a4dc84436d6e07cd99f501925d2ae87d4a2a"
 HELPER_COMMAND = r"""
 set -eu
 umask 077
@@ -1065,8 +1079,66 @@ GAME_COMMAND = HELPER_COMMAND.replace("@digest@", GAME_DIGEST).replace(
 )
 
 
-def recent_game() -> dict[str, str]:
-    """Only one recent Play game. No package argument or access to app content."""
+class GameSurface(NamedTuple):
+    window: Surface
+    task: int
+    over_home: bool
+
+
+class GameLaunch(NamedTuple):
+    position: int
+    until: float
+    epoch: int
+    digest: bytes
+
+
+def _release_game(
+    command: str, payload: bytes, surface: GameSurface, launch: GameLaunch
+) -> bytes:
+    """Release exactly one start only after the game's metadata is verified."""
+    with subprocess.Popen(
+        [*adb_prefix(), "shell", "-T", command],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+    ) as proc:
+        try:
+            if (
+                proc.stdin is None
+                or proc.stdout is None
+                or proc.stdin.write(payload) != len(payload)
+                or not select.select([proc.stdout], [], [], display_timeout(10))[0]
+                or proc.stdout.read(1) != b"V"
+                or _play_surface() != surface
+                or STATE.stat().st_mtime_ns != launch.epoch
+            ):
+                raise Refused(GAME_UNAVAILABLE)
+            remaining_ms = int((launch.until - time.monotonic()) * 1000)
+            if not 0 < remaining_ms <= 60000:
+                raise Refused(GAME_UNAVAILABLE)
+            output, _ = proc.communicate(
+                input=struct.pack(">Bi", 1, remaining_ms), timeout=display_timeout(5)
+            )
+            if proc.returncode or output != b"S":
+                raise Refused(GAME_UNAVAILABLE)
+            return output
+        finally:
+            if proc.poll() is None:
+                # EOF before release cannot start a game. The remote trap
+                # removes this invocation's temporary DEX on exit.
+                if proc.stdin is not None:
+                    proc.stdin.close()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+def _game_request(
+    *, surface: GameSurface | None = None, launch: GameLaunch | None = None
+) -> bytes:
+    """Fixed modes of the verified on-device helper. No package input."""
     error = "Game check unavailable."
     # During startup TrustManager assumes a missing lock-state record is locked.
     if (
@@ -1081,18 +1153,42 @@ def recent_game() -> dict[str, str]:
         if hashlib.sha256(payload).hexdigest() != GAME_DIGEST:
             raise Refused(error)
         command = GAME_COMMAND.replace("@size@", str(len(payload)))
+        if surface is not None:
+            # The pinned DEX reads a fixed-size binary request after its last
+            # byte. Neither package names nor arguments enter the shell.
+            command = command.rstrip() + (" --start" if launch else " --installed")
+            if surface.over_home:
+                command += "-home"
+            payload += struct.pack(">i", surface.task)
+        if launch is not None:
+            if (
+                surface is None
+                or time.monotonic() >= launch.until
+                or STATE.stat().st_mtime_ns != launch.epoch
+            ):
+                raise Refused(error)
+            payload += bytes([launch.position]) + launch.digest
+            return _release_game(command, payload, surface, launch)
         result = subprocess.run(
             [*adb_prefix(), "shell", "-T", command],
             input=payload,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=False,
-            timeout=20,
+            timeout=display_timeout(20),
         )
     except (OSError, subprocess.TimeoutExpired):
         raise Refused(error) from None
-    data = result.stdout
-    if result.returncode or len(data) > 171:
+    if result.returncode or len(result.stdout) > 16384:
+        raise Refused(error)
+    return result.stdout
+
+
+def recent_game() -> dict[str, str]:
+    """Only one recent Play game. No package argument or access to app content."""
+    error = "Game check unavailable."
+    data = _game_request()
+    if len(data) > 171:
         raise Refused(error)
     if data in (b"none\n", b"ambiguous\n", b"unavailable\n", b"device_locked\n"):
         return {"state": data[:-1].decode("ascii")}
@@ -1107,6 +1203,134 @@ def recent_game() -> dict[str, str]:
     ):
         raise Refused(error)
     return {"state": "candidate", "package": name}
+
+
+class InstalledGame(NamedTuple):
+    uid: int
+    installed_ms: int
+    activity: str
+
+
+class GameChoice(NamedTuple):
+    ref: str
+    until: float
+    epoch: int
+    surface: GameSurface
+    games: dict[str, InstalledGame]
+
+
+# Only in the authenticated controller, never on disk. A selection cannot
+# outlive intervening commands, changes of Playtime window or a private session.
+_choice: GameChoice | None = None
+GAME_UNAVAILABLE = "Game check unavailable."
+
+
+def _parse_games(data: bytes) -> dict[str, InstalledGame]:
+    lines = data.split(b"\n")
+    if (
+        len(lines) > 34
+        or lines[-1] != b""
+        or lines[0] != f"games {len(lines) - 2}".encode()
+    ):
+        raise Refused(GAME_UNAVAILABLE)
+    games: dict[str, InstalledGame] = {}
+    uids: set[int] = set()
+    for line in lines[1:-1]:
+        fields = re.fullmatch(
+            rb"([A-Za-z]\w*(?:\.[A-Za-z]\w*)+) (1[0-9]{4}) ([1-9][0-9]{0,15}) "
+            rb"([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)+)",
+            line,
+        )
+        if not fields:
+            raise Refused(GAME_UNAVAILABLE)
+        package, uid, since, activity = fields.groups()
+        name = package.decode("ascii")
+        if (
+            len(package) > 160
+            or len(activity) > 255
+            or name == YUU
+            or name.startswith(("android.", "com.android.", "com.google.android."))
+            or name in games
+            or int(uid) in uids
+        ):
+            raise Refused(GAME_UNAVAILABLE)
+        uids.add(int(uid))
+        games[name] = InstalledGame(int(uid), int(since), activity.decode("ascii"))
+    return games
+
+
+def _play_surface() -> GameSurface:
+    layers: list[PlayLayer] = []
+    surface, controls = phone_navigation(layers=layers)
+    if (
+        surface[0] != PLAY_COMPONENT
+        or not on_play_tab(controls)
+        or not layers
+        or not re.fullmatch(rb"[1-9][0-9]{0,9}", layers[0].task)
+        or int(layers[0].task) > 2**31 - 1
+    ):
+        raise Refused(GAME_UNAVAILABLE)
+    return GameSurface(
+        surface,
+        int(layers[0].task),
+        len(layers) == 2 and layers[1].component == HOME_COMPONENT.encode(),
+    )
+
+
+def play_games(
+    args: list[Any], *, start: bool, choice: GameChoice | None
+) -> dict[str, Any]:
+    """Bind one explicit Play game launch to an unlocked, verified yuu Playtime view."""
+    if not PHYSICAL or (not start and args):
+        raise Refused(GAME_UNAVAILABLE)
+    if start and (
+        choice is None
+        or len(args) != 2
+        or not isinstance(args[0], str)
+        or args[0] not in choice.games
+        or args[1] != choice.ref
+        or time.monotonic() >= choice.until
+        or STATE.stat().st_mtime_ns != choice.epoch
+    ):
+        raise Refused(GAME_UNAVAILABLE)
+    global _choice
+    budget = _display_deadline.set(time.monotonic() + 40)
+    try:
+        verify_seeker()
+        surface = _play_surface()
+        if start and (choice is None or surface != choice.surface):
+            raise Refused(GAME_UNAVAILABLE)
+        raw = _game_request(surface=surface)
+        games = _parse_games(raw)
+        if not start and _play_surface() != surface:
+            raise Refused(GAME_UNAVAILABLE)
+        epoch = STATE.stat().st_mtime_ns
+        if not start:
+            if not games:
+                return {"packages": []}
+            ref = secrets.token_hex(12)
+            _choice = GameChoice(ref, time.monotonic() + 60, epoch, surface, games)
+            return {"packages": sorted(games), "selection": ref}
+        if (
+            choice is None
+            or games != choice.games
+            or epoch != choice.epoch
+            or time.monotonic() >= choice.until
+        ):
+            raise Refused(GAME_UNAVAILABLE)
+        # Send only an index into the handset's list. The helper rechecks
+        # that exact list and foreground task immediately before dispatch.
+        launch = GameLaunch(
+            list(games).index(args[0]),
+            choice.until,
+            epoch,
+            hashlib.sha256(raw).digest(),
+        )
+        if _game_request(surface=surface, launch=launch) != b"S":
+            raise Refused(GAME_UNAVAILABLE)
+        return {"ok": True}
+    finally:
+        _display_deadline.reset(budget)
 
 
 def resume_yuu() -> dict[str, bool | str]:
@@ -1347,6 +1571,8 @@ def release_pending() -> bool:
 
 
 def dispatch(request: Any) -> Any:
+    global _choice
+    choice, _choice = _choice, None
     if not isinstance(request, list) or not request or not isinstance(request[0], str):
         raise Refused("Invalid command.")
     action, *args = request
@@ -1360,6 +1586,7 @@ def dispatch(request: Any) -> Any:
             "game-tap",
             "game-swipe",
             "game-back",
+            "game-return-yuu",
             "game-activity",
             "status",
             "health",
@@ -1401,6 +1628,8 @@ def dispatch(request: Any) -> Any:
         if request == ["status"]:
             return {"private": True}
         raise Refused("Private mode. Only the operator can resume control.")
+    if action in ("play-games", "play-start"):
+        return play_games(args, start=action == "play-start", choice=choice)
     if action == "recent-game":
         if not PHYSICAL or args:
             raise Refused("Game check unavailable.")

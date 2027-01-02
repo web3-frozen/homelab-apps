@@ -41,6 +41,11 @@ import java.util.concurrent.TimeUnit;
 public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputManager,
         IPowerManager, ITrustManager, IPackageManager, IWindowManager, IAccessibilityManager {
     private static final String APP = "example.game", NAME = "org.engine.Player";
+    private static final String YUU = "com.yuurewards.app";
+    private final ActivityInfo launcher = new ActivityInfo();
+    private final InstallSourceInfo yuuSource = new InstallSourceInfo();
+    private int launches, launchResult = ActivityManager.START_TASK_TO_FRONT;
+    private Runnable onResolve = () -> {};
     private static final ComponentName MAIN = new ComponentName(APP, NAME);
     private static final ComponentName OTHER = new ComponentName("example.other", NAME);
     private final ActivityTaskManager.RootTaskInfo top = new ActivityTaskManager.RootTaskInfo();
@@ -126,6 +131,28 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     public ParceledListSlice<ResolveInfo> queryIntentActivities(Intent i, String t, long f, int u) {
         throw new AssertionError("Must not enumerate applications");
     }
+    public ResolveInfo resolveIntent(Intent intent, String type, long flags, int user) {
+        assert Intent.ACTION_MAIN.equals(intent.action) && Intent.CATEGORY_LAUNCHER.equals(intent.category);
+        assert YUU.equals(intent.target) && intent.component == null;
+        assert type == null && flags == 0 && user == 0;
+        onResolve.run();
+        ResolveInfo result = new ResolveInfo();
+        result.activityInfo = launcher;
+        return result;
+    }
+    public int startActivityAsUser(android.app.IApplicationThread caller, String callingPackage,
+            String feature, Intent intent, String type, IBinder resultTo, String resultWho,
+            int request, int flags, android.app.ProfilerInfo profiler, android.os.Bundle options, int user) {
+        assert observer != null && UiAutomation.connected && WindowInfosListener.current != null;
+        assert caller == null && "com.android.shell".equals(callingPackage) && feature == null;
+        assert type == null && resultTo == null && resultWho == null && request == -1;
+        assert flags == 0 && profiler == null && options == null && user == 0;
+        assert Intent.ACTION_MAIN.equals(intent.action) && Intent.CATEGORY_LAUNCHER.equals(intent.category);
+        assert intent.flags == Intent.FLAG_ACTIVITY_NEW_TASK && YUU.equals(intent.target);
+        assert YUU.equals(intent.component.getPackageName()) && launcher.name.equals(intent.component.getClassName());
+        launches++;
+        return launchResult;
+    }
     public PackageInfo getPackageInfo(String name, long flags, int user) {
         assert APP.equals(name) && flags == 0 && user == 0;
         reads++;
@@ -135,10 +162,12 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         return pkg;
     }
     public String[] getPackagesForUid(int uid) {
+        if (uid == 10500) return new String[]{YUU};
         assert uid == 10600;
         return shared ? new String[]{APP, "other.app"} : new String[]{APP};
     }
     public InstallSourceInfo getInstallSourceInfo(String name, int user) {
+        if (YUU.equals(name) && user == 0) return yuuSource;
         assert APP.equals(name) && user == 0;
         return source;
     }
@@ -164,6 +193,16 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         info.flags = ApplicationInfo.FLAG_INSTALLED;
         source.installer = source.initiator = "com.android.vending";
         source.source = PackageInstaller.PACKAGE_SOURCE_STORE;
+        yuuSource.installer = yuuSource.initiator = "com.android.vending";
+        yuuSource.source = PackageInstaller.PACKAGE_SOURCE_STORE;
+        launcher.exported = launcher.enabled = true;
+        launcher.packageName = YUU;
+        launcher.name = "example.Launcher";
+        launcher.applicationInfo = new ApplicationInfo();
+        launcher.applicationInfo.packageName = YUU;
+        launcher.applicationInfo.uid = 10500;
+        launcher.applicationInfo.flags = ApplicationInfo.FLAG_INSTALLED;
+        launcher.applicationInfo.enabled = true;
         rotation = image.rotation = landscape ? 1 : 0;
         image.size.x = landscape ? 2670 : 1200;
         image.size.y = landscape ? 1200 : 2670;
@@ -183,7 +222,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         d.writeUTF(NAME);
         d.writeByte(release);
         if (action == 4) d.writeLong(System.currentTimeMillis() + holdMs);
-        if (action == 2 || action == 3 || action == 6) {
+        if (action == 2 || action == 3 || action == 6 || action == 7) {
             d.writeLong(SystemClock.elapsed + frameMs);
             d.write(controlSignature);
         }
@@ -193,7 +232,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             System.setIn(new ByteArrayInputStream(request.toByteArray()) {
                 public synchronized int read() {
                     if (result.size() == 1 && available() == (action == 4 ? 9 :
-                            action == 2 || action == 3 || action == 6 ? 41 : 1)) {
+                            action == 2 || action == 3 || action == 6 || action == 7 ? 41 : 1)) {
                         assert result.size() == 1 && result.toByteArray()[0] == 48 + rotation;
                         onRelease.run();
                     }
@@ -229,7 +268,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         check(action, expected, 1, 41, action == 3 ? 96 : 0);
     }
     private void noEffects() {
-        assert events.isEmpty() && keyEvents.isEmpty() && captures == 0 && signals == 0;
+        assert events.isEmpty() && keyEvents.isEmpty() && captures == 0 && signals == 0 && launches == 0;
     }
 
     private static AccessibilityEvent addition(int id) {
@@ -1075,6 +1114,48 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         Bitmap.resetTracking();
     }
 
+    private static void testReturnProof() throws Exception {
+        for (boolean landscape : new boolean[]{false, true}) {
+            String prefix = landscape ? "1" : "0";
+            VerifyPlay play = new VerifyPlay(landscape);
+            play.check(1, prefix + "PNG");
+            play.check(7, prefix + "R");
+            assert play.launches == 1;
+            assert play.keyEvents.isEmpty() && play.events.isEmpty() && play.captures == 1 && play.signals == 0;
+            for (int i = 0; i < 9; i++) {
+                VerifyPlay denied = new VerifyPlay(landscape);
+                switch (i) {
+                    case 0 -> denied.launcher.packageName = "other.app";
+                    case 1 -> denied.launcher.exported = false;
+                    case 2 -> denied.launcher.applicationInfo.uid = 10600;
+                    case 3 -> denied.launcher.applicationInfo.flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+                    case 4 -> denied.yuuSource.initiator = "other.store";
+                    case 5 -> denied.onResolve = () -> UiAutomation.root.text = "Sign in";
+                    case 6 -> denied.onResolve = () -> denied.locked = true;
+                    case 7 -> denied.onResolve = () -> WindowInfosListener.changed();
+                    case 8 -> denied.onResolve = () -> SystemClock.elapsed += 30001;
+                }
+                denied.check(7, prefix);
+                denied.noEffects();
+            }
+            VerifyPlay failed = new VerifyPlay(landscape);
+            failed.launchResult = -1;
+            failed.check(7, prefix);
+            assert failed.launches == 1;
+            VerifyPlay stale = new VerifyPlay(landscape);
+            UiAutomation.root.text = "Changed";
+            stale.check(7, prefix);
+            stale.noEffects();
+            VerifyPlay expired = new VerifyPlay(landscape);
+            expired.frameMs = 0;
+            expired.check(7, prefix);
+            expired.noEffects();
+            VerifyPlay invalid = new VerifyPlay(landscape);
+            invalid.checkPoint(7, "", 1, 10, 0, 0, 0, 0);
+            invalid.noEffects();
+        }
+    }
+
     private static void testBackKey() throws Exception {
         for (boolean landscape : new boolean[]{false, true}) {
             String prefix = landscape ? "1" : "0";
@@ -1111,6 +1192,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     }
 
     public static void main(String[] args) throws Exception {
+        testReturnProof();
         testBackKey();
         testBottomBannerWebView();
         testPreflight();

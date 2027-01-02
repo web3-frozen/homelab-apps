@@ -10,11 +10,14 @@ import android.app.TaskInfo;
 import android.app.UiAutomation;
 import android.app.trust.ITrustManager;
 import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
 import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.Point;
@@ -55,8 +58,9 @@ import java.util.regex.Pattern;
 
 public final class SeekerPlay extends WindowInfosListener
         implements UiAutomation.OnAccessibilityEventListener {
-    private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4, PREFLIGHT = 5, BACK = 6;
+    private static final int CHECK = 0, SCREEN = 1, TAP = 2, SWIPE = 3, ACTIVITY = 4, PREFLIGHT = 5, BACK = 6, RETURN_YUU = 7;
     private static final String STORE = "com.android.vending";
+    private static final String YUU = "com.yuurewards.app";
     private static final Pattern PRIVATE = Pattern.compile(
             "auth|credential|sign[ _-]?in|log[ _-]?in|account|pass(?:word|code|key)|"
             + "verif(?:y|ication)|otp\\b|one.time|pin[_ ]?code|wallet|seed phrase|recovery phrase|"
@@ -288,13 +292,13 @@ public final class SeekerPlay extends WindowInfosListener
         if (action == SWIPE) return point(x, y) && point(endX, endY)
                 && duration >= 80 && duration <= 1000 && (x != endX || y != endY);
         return (action == CHECK || action == SCREEN || action == ACTIVITY
-                || action == PREFLIGHT || action == BACK)
+                || action == PREFLIGHT || action == BACK || action == RETURN_YUU)
                 && x == 0 && y == 0 && endX == 0 && endY == 0 && duration == 0;
     }
 
     private boolean needsGeometry() {
         return action == SCREEN || action == TAP || action == SWIPE
-                || action == PREFLIGHT || action == BACK;
+                || action == PREFLIGHT || action == BACK || action == RETURN_YUU;
     }
 
     private boolean matches(ComponentName name) {
@@ -342,11 +346,43 @@ public final class SeekerPlay extends WindowInfosListener
                     && (info.flags & ApplicationInfo.FLAG_IS_GAME) == 0)) return false;
         String[] names = pm.getPackagesForUid(uid);
         if (names == null || names.length != 1 || !app.equals(names[0])) return false;
-        InstallSourceInfo source = pm.getInstallSourceInfo(app, 0);
+        return playSource(pm.getInstallSourceInfo(app, 0));
+    }
+
+    private static boolean playSource(InstallSourceInfo source) {
         return source != null && STORE.equals(source.getInstallingPackageName())
                 && STORE.equals(source.getInitiatingPackageName())
                 && (source.getPackageSource() == PackageInstaller.PACKAGE_SOURCE_STORE
                     || source.getPackageSource() == PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED);
+    }
+
+    private boolean returnYuu(byte[] expected) throws Exception {
+        // Resolve only the installed yuu launcher, before sampling the final
+        // game controls. No intent fields or package names come from a caller.
+        IPackageManager pm = IPackageManager.Stub.asInterface(ServiceManager.getService("package"));
+        Intent launch = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(YUU).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ResolveInfo result = pm.resolveIntent(launch, null, 0L, 0);
+        ActivityInfo entry = result == null ? null : result.activityInfo;
+        if (entry == null || !entry.exported || !entry.enabled || !YUU.equals(entry.packageName)
+                || entry.name == null || entry.name.isEmpty() || entry.name.length() > 512) return false;
+        ApplicationInfo target = entry.applicationInfo;
+        if (target == null || !YUU.equals(target.packageName) || !target.enabled
+                || target.uid < 10000 || target.uid > 19999 || target.uid == uid
+                || (target.flags & (EXCLUDED | ApplicationInfo.FLAG_INSTALLED)) != ApplicationInfo.FLAG_INSTALLED
+                || !playSource(pm.getInstallSourceInfo(YUU, 0))) return false;
+        String[] owners = pm.getPackagesForUid(target.uid);
+        if (owners == null || owners.length != 1 || !YUU.equals(owners[0])) return false;
+        launch.setComponent(new ComponentName(YUU, entry.name));
+        // Keep both observers attached through the actual dispatch. In
+        // particular no second controller round trip can outlive this proof.
+        if (!MessageDigest.isEqual(expected, currentControls()) || !observedFocus()) return false;
+        long now = SystemClock.elapsedRealtime();
+        if (frameUntil <= now || frameUntil > now + 30000 || windowsChanged) return false;
+        int status = tasks.startActivityAsUser(null, "com.android.shell", null, launch, null,
+                null, null, -1, 0, null, null, 0);
+        return status == ActivityManager.START_SUCCESS || status == ActivityManager.START_TASK_TO_FRONT
+                || status == ActivityManager.START_DELIVERED_TO_TOP;
     }
 
     private int invalidWindow(String check) {
@@ -377,7 +413,8 @@ public final class SeekerPlay extends WindowInfosListener
                         || bounds.left < 0 || bounds.top < 0 || bounds.right > width
                         || bounds.bottom > height || (bounds.bottom > 180 && bounds.right > 220
                             && bounds.top < height - 220 && bounds.left < width - 220)) return invalidWindow("window_system");
-                if (action != SCREEN && action != PREFLIGHT && bounds.left <= Math.max(x, endX)
+                if (action != SCREEN && action != PREFLIGHT && action != RETURN_YUU
+                        && bounds.left <= Math.max(x, endX)
                         && bounds.top <= Math.max(y, endY) && bounds.right > Math.min(x, endX)
                         && bounds.bottom > Math.min(y, endY)) return INVALID_WINDOW;
             }
@@ -860,7 +897,7 @@ public final class SeekerPlay extends WindowInfosListener
         captureCheck = "observer_start";
         byte[] expected = new byte[32];
         long holdUntil = action == ACTIVITY ? in.readLong() : 0;
-        if (action == TAP || action == SWIPE || action == BACK) {
+        if (action == TAP || action == SWIPE || action == BACK || action == RETURN_YUU) {
             frameUntil = in.readLong();
             in.readFully(expected);
         }
@@ -902,6 +939,8 @@ public final class SeekerPlay extends WindowInfosListener
                         if (!observedFocus()) return;
                         captureCheck = null;
                         System.out.write('C');
+                    } else if (action == RETURN_YUU) {
+                        if (returnYuu(expected)) System.out.write('R');
                     } else if (action == ACTIVITY) {
                         if (currentControls() == null || !observedFocus()) return;
                         long now = System.currentTimeMillis();

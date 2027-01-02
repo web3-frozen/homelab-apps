@@ -700,6 +700,28 @@ class Phone:
             raise Failure("invalid_reply")
         return {"state": "candidate", "package": name}
 
+    def installed_games(self) -> dict[str, Any]:
+        if self.app != YUU:
+            raise Failure("wrong_app")
+        # Discovery is scoped to the verified Playtime activity on the phone.
+        # Do not query or expose titles, installation times, UIDs or components.
+        data = read("play-games")
+        if not isinstance(data, dict):
+            raise Failure("invalid_reply")
+        if data == {"packages": []}:
+            return {"packages": []}
+        names = data.get("packages")
+        if (
+            set(data) != {"packages", "selection"}
+            or not isinstance(names, list)
+            or not 1 <= len(names) <= 32
+        ):
+            raise Failure("invalid_reply")
+        packages = [validate_game_package(name) for name in names]
+        if packages != sorted(set(packages)):
+            raise Failure("invalid_reply")
+        return {"packages": packages, "selection": validate_frame(data["selection"])}
+
     def resume_yuu(self) -> bool:
         self.preflight()
         if self.app != YUU or self.viewport != (1200, 2670):

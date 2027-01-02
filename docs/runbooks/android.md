@@ -110,9 +110,9 @@ viewer checks the foreground window, its bounds, obstructions and its
 identity around each frame. Touches include the displayed window reference.
 An activity replacement invalidates the old reference. Android screen capture and input are separate
 operations, so the checks cannot prevent every race with a local app change.
-A locked phone stays private. Agent navigation provides no live video and
-does not install, play or claim rewards. Games already in the foreground
-have a separate, restricted set of CLI commands.
+A locked phone stays private. Navigation provides no live video, app
+installation or reward collection. Dedicated commands support verified game
+switches and one action at a time in a foreground game.
 
 ### Control a foreground game
 
@@ -395,6 +395,55 @@ stale release fails closed. Each invocation has a 15-second phone-side
 timeout. The result counts acknowledged signals. Verify continued display activity separately
 with `health`. A firmware update or device policy can reject this request.
 
+### Switch between installed games on the dedicated Seeker
+
+Use this workflow for an explicit game switch or a request to play several
+games. It never uses an ad link, arbitrary package launch, installation
+prompt, system Home key or force-stop. Keep frame and selection references
+private. Start by identifying the foreground game and checking any previous
+attempts. Do not interrupt unsaved play, sign-in or a sensitive view.
+
+1. If leaving a game, use a fresh checked frame as described above. Run
+   `cli-anything-android --json game --expect "$pkg" return-yuu --frame "$frame"`
+   once. The handset checks the same single-use frame proof, controls and
+   geometry without injecting input. It keeps both observers active while
+   launching only the installed Play copy of yuu. The controller never
+   sends a second launch when the acknowledgement arrives. Use
+   `cli-anything-android --json health` to confirm the actual foreground.
+2. From the verified yuu home or Playtime, use
+   `cli-anything-android --json yuu games --active`. On the public Playtime
+   page run `cli-anything-android --json yuu installed-games`. The client
+   receives only game package IDs and, for a nonempty result, a single-use
+   selection. This is a list of launchable Play games on the device.
+   It does not identify yuu campaigns, uninstalled offers or rewards.
+3. For one requested game from that list, run
+   `cli-anything-android --json yuu start-game --expect "$pkg" --selection "$selection"`
+   within 60 seconds with no intervening phone command. Stop any previous
+   display hold before listing. The controller verifies the same Playtime
+   window, session and game metadata again. The handset matches the task
+   ID, list digest and selected index. Once the handset is ready, the
+   controller rechecks the visible windows and public Playtime controls
+   before releasing the start. Both sides use monotonic clocks. Only the
+   matching exported launcher can start. A failure consumes the selection.
+4. Verify `cli-anything-android --json game --expect "$pkg" status` and
+   inspect a fresh checked frame. Acknowledgement does not prove a launch
+   or gameplay. Confirm a move on the new board. Keep a private checklist
+   of played, blocked and uncertain packages to avoid repeating an attempt.
+   Check the foreground after a lost reply. Never automatically resend input.
+
+Discovery requires an unlocked interactive display, user 0, Android 16,
+a verified public Playtime activity, and eligible game metadata. The
+on-device helper filters launcher rows and checks exclusive UID ownership,
+the game flag or category, and Google Play as both installer and initiator.
+System, suspended, test and debuggable apps are excluded. A game with
+multiple distinct launchers is omitted. More than 32 results fail the query.
+When Playtime covers yuu Home, both native window records must match the
+same yuu task and the handset must verify that exact two-activity stack.
+The entire stack must be opaque. Launcher names,
+UIDs and installation times stay between the handset and the authenticated
+controller. The metadata check cannot make an Android package replacement
+and a subsequent launch atomic. Always pin the expected game before input.
+
 ### Identify a recent Google Play game
 
 After the owner has downloaded a game and left yuu Play in front, run
@@ -410,7 +459,8 @@ Android still considers the user unlocked. No display, unlock, input or
 launch operation is performed. The existing screen guards still apply to
 all UI requests.
 
-Launcher activity metadata stays on the device. The helper filters for
+In this recent-game mode launcher activity metadata stays on the device.
+The helper filters for
 enabled, non-system games first installed in the preceding hour with Google
 Play recorded as both installer and initiator. It excludes debug and test
 packages. A single match returns `candidate` and its package ID. Neither a

@@ -289,7 +289,9 @@ def game_screenshot(phone: Phone, output: str) -> Any:
     return phone.game_screenshot(output)
 
 
-def game_gesture(phone: Phone, action: str, frame: str, *args: int) -> dict[str, Any]:
+def game_action(
+    phone: Phone, action: str, frame: str, *args: int | str
+) -> dict[str, Any]:
     frame = validate_frame(frame, "invalid_frame")
     with Path(__file__).open("rb") as lock:
         require_lock(lock)
@@ -309,7 +311,7 @@ def game_gesture(phone: Phone, action: str, frame: str, *args: int) -> dict[str,
 @click.pass_obj
 def game_tap(phone: Phone, frame: str, x: int, y: int) -> Any:
     """Tap once inside the verified game frame. Never retry."""
-    return game_gesture(phone, "game-tap", frame, x, y)
+    return game_action(phone, "game-tap", frame, x, y)
 
 
 @game.command("swipe")
@@ -338,7 +340,7 @@ def game_swipe(
     duration_ms: int,
 ) -> Any:
     """Swipe once inside the verified game frame. Never retry."""
-    return game_gesture(phone, "game-swipe", frame, x1, y1, x2, y2, duration_ms)
+    return game_action(phone, "game-swipe", frame, x1, y1, x2, y2, duration_ms)
 
 
 @game.command("back")
@@ -348,7 +350,17 @@ def game_swipe(
 @click.pass_obj
 def game_back(phone: Phone, frame: str) -> Any:
     """Send Android Back once to the verified foreground game frame. Never retry."""
-    return game_gesture(phone, "game-back", frame)
+    return game_action(phone, "game-back", frame)
+
+
+@game.command("return-yuu")
+@click.option("--frame", required=True, help="Single-use frame from the intended game.")
+@click.pass_obj
+def game_return_yuu(phone: Phone, frame: str) -> Any:
+    """Leave a verified game for yuu once. Requires game --expect PACKAGE."""
+    if phone.expected_game is None:
+        raise Failure("expected_game_required")
+    return game_action(phone, "game-return-yuu", frame, phone.expected_game)
 
 
 @game.command("keep-awake")
@@ -366,7 +378,7 @@ def game_keep_awake(phone: Phone, seconds: int) -> Any:
 
 @cli.group()
 def yuu() -> None:
-    """Navigate the installed yuu app without installing or playing a game."""
+    """Navigate yuu and select a verified, already installed Play game."""
 
 
 @yuu.command()
@@ -381,6 +393,26 @@ def resume(phone: Phone) -> Any:
 def recent_game(phone: Phone) -> Any:
     """Identify a single recent Play game on the Seeker. No UI, wake or launch."""
     return phone.recent_game()
+
+
+@yuu.command("installed-games")
+@click.pass_obj
+def installed_games(phone: Phone) -> Any:
+    """From yuu Playtime, list installed Play games. No eligibility inference."""
+    return phone.installed_games()
+
+
+@yuu.command("start-game")
+@click.option("--expect", required=True, metavar="PACKAGE", help="Exact listed game.")
+@click.option(
+    "--selection", required=True, help="Single-use reference from installed-games."
+)
+@click.pass_obj
+def start_game(phone: Phone, expect: str, selection: str) -> Any:
+    """Open one verified game from Playtime. Check game status after dispatch."""
+    package = validate_game_package(expect, "invalid_package")
+    phone.send("play-start", package, validate_frame(selection, "invalid_selection"))
+    return {}
 
 
 @yuu.command("open")

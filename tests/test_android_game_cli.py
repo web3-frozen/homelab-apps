@@ -1272,3 +1272,109 @@ def test_expect_rejects_on_diagnose_without_rpc(phone, capsys):
     result = run(capsys, *PINNED, "diagnose", success=False)
     assert result["error"] == "usage"
     send.assert_not_called()
+
+
+def test_return_yuu_requires_pinned_game_and_bound_frame(phone, capsys):
+    state, send = phone
+    args = ("return-yuu", "--frame", FRAME)
+    assert (
+        run(capsys, "game", *args, success=False)["error"] == "expected_game_required"
+    )
+    assert (
+        run(capsys, *PINNED, "return-yuu", "--frame", "bad", success=False)["error"]
+        == "invalid_frame"
+    )
+    send.assert_not_called()
+    assert run(capsys, *PINNED, *args, success=False)["error"] == "wrong_game"
+    assert send.call_args_list == [call("game-status")]
+    state["game-status"] = ready_status(GAME_A)
+    send.reset_mock()
+    assert run(capsys, *PINNED, *args) == {"ok": True}
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-return-yuu", FRAME, GAME_A),
+    ]
+
+
+@pytest.mark.parametrize("names", [[], [GAME_A], [GAME_A, GAME_B]])
+def test_playtime_choices_return_only_exact_game_names(phone, capsys, names):
+    state, send = phone
+    state["play-games"] = {"packages": names}
+    if names:
+        state["play-games"]["selection"] = FRAME
+    assert run(capsys, "yuu", "installed-games") == {"ok": True, **state["play-games"]}
+    assert send.call_args_list == [call("play-games")]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        None,
+        {},
+        [],
+        {"packages": [], "selection": FRAME},
+        {"packages": [GAME_A]},
+        {"packages": [GAME_B, GAME_A], "selection": FRAME},
+        {"packages": [GAME_A, GAME_A], "selection": FRAME},
+        {"packages": ["com.android.vending"], "selection": FRAME},
+        {"packages": [android_ui.YUU], "selection": FRAME},
+        {"packages": [GAME_A], "selection": FRAME, "detail": "private"},
+        {"packages": [GAME_A], "selection": "opaque"},
+        {"packages": ["example.game;cmd"], "selection": FRAME},
+        {"packages": [None], "selection": FRAME},
+        {"packages": [f"example.game{x:02d}" for x in range(33)], "selection": FRAME},
+    ],
+)
+def test_bad_playtime_choices_are_sanitized(phone, capsys, reply):
+    state, send = phone
+    state["play-games"] = reply
+    assert run(capsys, "yuu", "installed-games", success=False) == {
+        "ok": False,
+        "error": "invalid_reply",
+    }
+    assert send.call_args_list == [call("play-games")]
+
+
+def test_only_valid_explicit_start_sends_one_request(phone, capsys):
+    _, send = phone
+    for package, ref in [
+        (android_ui.YUU, FRAME),
+        ("android.provider", FRAME),
+        ("other.game;exit", FRAME),
+        (GAME_A, "bad"),
+    ]:
+        result = run(
+            capsys,
+            "yuu",
+            "start-game",
+            "--expect",
+            package,
+            "--selection",
+            ref,
+            success=False,
+        )
+        assert result["error"] in ("invalid_package", "invalid_selection")
+    send.assert_not_called()
+    assert run(
+        capsys, "yuu", "start-game", "--expect", GAME_A, "--selection", FRAME
+    ) == {"ok": True}
+    assert send.call_args_list == [call("play-start", GAME_A, FRAME)]
+
+
+@pytest.mark.parametrize(
+    "action,args",
+    [
+        ("game-return-yuu", [*PINNED, "return-yuu", "--frame", FRAME]),
+        ("play-start", ["yuu", "start-game", "--expect", GAME_A, "--selection", FRAME]),
+    ],
+)
+def test_lost_game_switch_never_replays(phone, capsys, action, args):
+    state, send = phone
+    state["game-status"] = ready_status(GAME_A)
+    state[action] = bridge.ToolError("private diagnostic detail")
+    assert run(capsys, *args, success=False) == {
+        "ok": False,
+        "error": "check_before_retry",
+        "effect": "unknown",
+    }
+    assert sum(c.args[0] == action for c in send.call_args_list) == 1
