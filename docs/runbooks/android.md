@@ -179,6 +179,33 @@ no gestures or activity signals. The controller discards the old frame when
 it receives the preflight request. Discard local references even on a lost
 reply. The command returns no labels, app name, digest, image or frame.
 
+For an intermittent stability problem, choose
+`cli-anything-android --json game --expect "$pkg" preflight --explain`
+for the next permitted check. It requires a pinned game and uses the same
+single check on the phone. The normal `changing` denial becomes one of the
+following codes. Each stops the operation. None authorizes another probe.
+
+| Code | What failed |
+| --- | --- |
+| `identity_changed` | The controller could not match the previously verified window. |
+| `input_changed` | Android's input window or geometry changed. |
+| `observer_busy` | Registration could not reach 175 ms of silence within 1.25 seconds. |
+| `observer_initial` | The initial accessibility window could not be bound stably. |
+| `observer_changed` | The bound observer or its callback barrier could not confirm stability. |
+| `window_changed` | The handset could not confirm the same focused window. |
+
+The initial idle wait runs once with input monitoring active. A changed input
+window still blocks the operation. After binding the game window the helper
+never waits for a new stable interval or replays an action. A failure code
+does not identify the content that caused it.
+
+The parser also recognizes `controls_changed` as a denial for compatibility.
+The current handset compares two control samples only during capture, so
+ordinary preflight does not produce that marker. Install the controller before
+the updated CLI. An older controller rejects `--explain` with
+`game_frame_unavailable` before contacting the handset for the control check.
+Do not fall back to another request.
+
 - Only `controls_clear` exits successfully. The snapshot itself still has to
   pass all checks. Take a new game screenshot and verify the game and result
   of the previous operation before choosing the next move.

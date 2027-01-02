@@ -264,10 +264,15 @@ def game_diagnose(phone: Phone) -> Any:
 
 
 @game.command("preflight")
+@click.option(
+    "--explain",
+    is_flag=True,
+    help="With --expect, identify the failed stability check without reading pixels.",
+)
 @click.pass_obj
-def game_preflight(phone: Phone) -> Any:
+def game_preflight(phone: Phone, explain: bool) -> Any:
     """Check game control readiness once without capturing or touching it."""
-    return phone.game_preflight()
+    return phone.game_preflight(explain=explain)
 
 
 @game.command("observe")

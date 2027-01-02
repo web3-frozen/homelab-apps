@@ -228,6 +228,75 @@ def test_preflight_has_no_frame_no_touch_and_no_activity(device):
 
 
 @pytest.mark.parametrize(
+    "marker,code",
+    [
+        (b"!input_changed", "input_changed"),
+        (b"!observer_busy", "observer_busy"),
+        (b"!observer_initial", "observer_initial"),
+        (b"!observer_changed", "observer_changed"),
+        (b"!window_changed", "window_changed"),
+        (b"!controls_changed", "controls_changed"),
+    ],
+)
+def test_explain_preflight_keeps_changes_blocked(device, marker, code):
+    c, g, u = device
+    u.preflight_reply = marker
+    assert c.dispatch(["game-preflight", GAME]) == {"check": "changing"}
+    u.preflight_reply = b"C"
+    ref = capture(c)["frame"]
+    u.preflight_reply = marker
+    u.released.clear()
+    assert c.dispatch(["game-preflight", GAME, "explain"]) == {"check": code}
+    assert g._frame is None
+    with pytest.raises(c.Refused):
+        c.dispatch(["game-tap", ref, 100, 100])
+    assert u.released == [5]
+
+
+@pytest.mark.parametrize(
+    "marker,code",
+    [
+        (b"C", "controls_clear"),
+        (b"!controls_policy", "controls_policy"),
+        (b"!controls_owner", "obstructed"),
+        (b"!observer_busy\n", "unavailable"),
+        (b"!observer_initial sensitive", "unavailable"),
+        (b"!snapshot_policy", "unavailable"),
+        (b"!identity_changed", "unavailable"),
+        (b"!controls_clear", "unavailable"),
+    ],
+)
+def test_explain_preflight_cannot_promote_markers(device, marker, code):
+    c, g, u = device
+    u.preflight_reply = marker
+    assert c.dispatch(["game-preflight", GAME, "explain"]) == {"check": code}
+    assert g._frame is None and u.released == [5]
+
+
+def test_explain_preflight_keeps_early_and_late_guards(device):
+    c, g, u = device
+    request = ["game-preflight", GAME, "explain"]
+    assert c.dispatch(["game-preflight", "other.game", "explain"]) == {
+        "check": "obstructed"
+    }
+    for arg in [42, True, "verbose", [], {}]:
+        with pytest.raises(c.Refused):
+            c.dispatch(["game-preflight", GAME, arg])
+    u.first = b"!observer_busy"
+    assert c.dispatch(request) == {"check": "unavailable"}
+    u.first = b"!input_changed"
+    assert c.dispatch(request) == {"check": "input_changed"}
+    assert not u.released
+    u.first = b"0"
+    u.after = lambda: u.replies.update({WINDOWS: layer(0).replace(b"10600", b"10601")})
+    assert c.dispatch(request) == {"check": "identity_changed"}
+    (c.STATE / "private").touch()
+    with pytest.raises(c.Refused, match="Private mode"):
+        c.dispatch(request)
+    assert u.released == [5] and g._frame is None
+
+
+@pytest.mark.parametrize(
     "reply,check",
     [
         (b"!controls_policy", "controls_policy"),

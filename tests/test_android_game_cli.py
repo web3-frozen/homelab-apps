@@ -659,6 +659,20 @@ def test_game_rejects_general_app_and_keeps_legacy_commands(phone, capsys):
     }.issubset(cli.cli.commands)
 
 
+def test_preflight_stability_vocabulary_requires_opt_in(monkeypatch):
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[1] / "workloads/android")
+    )
+    import seeker_play
+
+    checks = android_ui.GAME_STABILITY_CHECKS
+    assert checks == frozenset(seeker_play._STABILITY.values())
+    assert "controls_clear" not in checks
+    for code in checks:
+        with pytest.raises(android_ui.Failure, match="invalid_reply"):
+            android_ui.parse_game_preflight({"check": code})
+
+
 def test_game_preflight_success_reads_only_status_and_preflight(phone, capsys):
     state, send = phone
     state["game-preflight"] = {"check": "controls_clear"}
@@ -668,6 +682,88 @@ def test_game_preflight_success_reads_only_status_and_preflight(phone, capsys):
         call("game-status"),
         call("game-preflight", PACKAGE),
     ]
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "input_changed",
+        "observer_busy",
+        "observer_initial",
+        "observer_changed",
+        "window_changed",
+        "controls_changed",
+        "identity_changed",
+        "changing",
+        "controls_policy",
+        "controls_clear",
+    ],
+)
+def test_explain_preflight_keeps_pinned_identity_and_one_check(phone, capsys, check):
+    state, send = phone
+    state["game-preflight"] = {"check": check}
+    ok = check == "controls_clear"
+    result = run(
+        capsys, "game", "--expect", PACKAGE, "preflight", "--explain", success=ok
+    )
+    expected = {"ok": ok, "check": check}
+    if not ok:
+        expected["error"] = "game_preflight_blocked"
+    assert result == expected
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-preflight", PACKAGE, "explain"),
+    ]
+
+
+def test_explain_preflight_rejects_unpinned_or_mismatched_game(phone, capsys):
+    _, send = phone
+    result = run(capsys, "game", "preflight", "--explain", success=False)
+    assert result == {"ok": False, "error": "expected_game_required"}
+    send.assert_not_called()
+    result = run(
+        capsys,
+        "game",
+        "--expect",
+        "org.other.game",
+        "preflight",
+        "--explain",
+        success=False,
+    )
+    assert result == {"ok": False, "error": "wrong_game"}
+    assert send.call_args_list == [call("game-status")]
+
+
+def test_explain_preflight_stops_on_legacy_controller_refusal(phone, capsys):
+    state, send = phone
+    state["game-preflight"] = bridge.ToolError(
+        "Game operation unavailable. Check the game and request a new frame."
+    )
+    assert run(
+        capsys, "game", "--expect", PACKAGE, "preflight", "--explain", success=False
+    ) == {"ok": False, "error": "game_frame_unavailable"}
+    assert send.call_args_list == [
+        call("game-status"),
+        call("game-preflight", PACKAGE, "explain"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"check": "observer_busy "},
+        {"check": "snapshot_policy"},
+        {"check": "controls_clear", "other": "sensitive"},
+        {"check": ["observer_changed"]},
+    ],
+)
+def test_explain_preflight_rejects_untrusted_details(phone, capsys, reply):
+    state, send = phone
+    state["game-preflight"] = reply
+    assert run(
+        capsys, "game", "--expect", PACKAGE, "preflight", "--explain", success=False
+    ) == {"ok": False, "error": "invalid_reply"}
+    assert send.call_count == 2
 
 
 @pytest.mark.parametrize(

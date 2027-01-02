@@ -140,6 +140,17 @@ GAME_PREFLIGHT_CHECKS = frozenset(
         "obstructed",
     }
 )
+GAME_STABILITY_CHECKS = frozenset(
+    {
+        "identity_changed",
+        "input_changed",
+        "observer_busy",
+        "observer_initial",
+        "observer_changed",
+        "controls_changed",
+        "window_changed",
+    }
+)
 GAME_FRAME = re.compile(r"[0-9a-f]{24}", re.ASCII)
 MAX_PNG_BYTES = 3_500_000
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -426,13 +437,17 @@ def parse_game_status(raw: Any) -> dict[str, Any]:
     }
 
 
-def parse_game_preflight(raw: Any) -> str:
+def parse_game_preflight(raw: Any, *, explain: bool = False) -> str:
     if not isinstance(raw, dict) or set(raw) != {"check"}:
         raise Failure("invalid_reply")
     check = raw["check"]
     if not isinstance(check, str):
         raise Failure("invalid_reply")
-    if check != "controls_clear" and check not in GAME_PREFLIGHT_CHECKS:
+    if (
+        check != "controls_clear"
+        and check not in GAME_PREFLIGHT_CHECKS
+        and not (explain and check in GAME_STABILITY_CHECKS)
+    ):
         raise Failure("invalid_reply")
     return check
 
@@ -926,14 +941,19 @@ class Phone:
                 raise Failure("check_partial_output") from None
             raise
 
-    def _check_controls(self, package: str) -> dict[str, str]:
-        check = parse_game_preflight(read("game-preflight", package))
+    def _check_controls(self, package: str, *, explain: bool = False) -> dict[str, str]:
+        options = ("explain",) if explain else ()
+        check = parse_game_preflight(
+            read("game-preflight", package, *options), explain=explain
+        )
         if check != "controls_clear":
             raise PreflightRefused(check)
         return {"check": check}
 
-    def game_preflight(self) -> dict[str, str]:
-        return self._check_controls(self.require_game()["package"])
+    def game_preflight(self, *, explain: bool = False) -> dict[str, str]:
+        if explain and self.expected_game is None:
+            raise Failure("expected_game_required")
+        return self._check_controls(self.require_game()["package"], explain=explain)
 
     def game_keep_awake(self, seconds: int) -> dict[str, int]:
         package = self.require_game()["package"]

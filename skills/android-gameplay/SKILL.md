@@ -123,7 +123,10 @@ verified play in this run. Keep played, uncertain and blocked titles separate.
 - Stop input on an unclear target, login, private mode, lock, purchase,
   permission, store, `wrong_game` or any refusal. Do not relax checks or
   change device security settings. For a known transition only, follow the
-  Android skill's bounded non-capturing preflight guidance. Never loop on a refusal.
+  Android skill's bounded non-capturing preflight guidance. Choose
+  `game --expect "$pkg" preflight --explain` for that check when diagnosing
+  stability. Only `controls_clear` permits a new observation. Keep a fixed
+  denial code in the handoff and never loop on a refusal.
 - At a pause leave a short private note with the package, last verified state,
   action attempted and outcome, remaining one-off allowance and next safe
   observation. Omit frames, paths, account details and screenshots.
