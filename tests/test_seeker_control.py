@@ -1545,9 +1545,11 @@ def web_tabs(
         owner = element(
             "", f"{prefix}simple-tab-{i}", bounds=f"[{x},2250][{x + 400},2500]"
         )
-        child = element(label, bounds=f"[{x + 40},2300][{x + 360},2470]").replace(
-            'clickable="true"', 'clickable="false"'
-        )
+        child = element(
+            label,
+            bounds=f"[{x + 40},2300][{x + 360},2470]",
+            extra='class="android.widget.TextView"',
+        ).replace('clickable="true"', 'clickable="false"')
         parts.append(owner[:-2] + ">" + child + "</node>")
     return xml(*parts)
 
@@ -1666,6 +1668,9 @@ def test_playtime_marker_diagnostics_require_a_public_stable_window(
         'long-clickable="true"',
         'scrollable="true"',
         'checkable="true"',
+        'focusable="true"',
+        'focused="true"',
+        'checked="true"',
         'editable="true"',
         'class="android.widget.AutoCompleteTextView"',
         'class="android.widget.MultiAutoCompleteTextView"',
@@ -1701,6 +1706,34 @@ def test_playtime_rejects_interactive_children_and_editable_fields(
     if not resume:
         run.assert_not_called()
     assert not starts(phone) and not inputs(phone) and phone._choice is None
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        b'focusable="true" class="android.widget.SeekBar"',
+        b'class="android.widget.SeekBar"',
+        b'class="other.Unknown"',
+        b"",
+    ],
+)
+def test_tab_child_replacement_prevents_release(device, monkeypatch, role):
+    phone, replies, run = game_list_page(device, monkeypatch)
+    helper = game_helper(phone, replies, monkeypatch)
+    page = replies[NAV_UI] = web_tabs(title=False)
+    ref = phone.dispatch(["play-games"])["selection"]
+
+    def replace_child(n):
+        assert n == 1
+        replies[NAV_UI] = page.replace(b'class="android.widget.TextView"', role, 1)
+        return b"V"
+
+    helper.return_value.stdout.read.side_effect = replace_child
+    with pytest.raises(phone.Refused, match="play_tabs_ambiguous"):
+        phone.dispatch(["play-start", "example.one", ref])
+    assert phone._choice is None and not inputs(phone) and not starts(phone)
+    assert run.call_count == 2
+    helper.return_value.communicate.assert_not_called()
 
 
 @pytest.mark.parametrize("stage", ["tree", "game-list"])

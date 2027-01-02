@@ -1517,6 +1517,23 @@ _PLAY_STRIPS = (
     ("Apps", "In Progress", "Help"),
 )
 _TAB_IDS = (*PLAY_TABS, "simple-tab-2")
+_STATIC_TAB_CHILDREN = {
+    "android.view.View",
+    "android.widget.TextView",
+    "android.widget.ImageView",
+}
+_INTERACTIVE_CHILD_FLAGS = (
+    "clickable",
+    "long-clickable",
+    "context-clickable",
+    "focusable",
+    "focused",
+    "scrollable",
+    "checkable",
+    "checked",
+    "selected",
+    "dismissable",
+)
 
 
 def _play_tab(owner: ET.Element) -> PlayTab:
@@ -1530,10 +1547,10 @@ def _play_tab(owner: ET.Element) -> PlayTab:
     label_bounds = bounds
     for node in owner.iter("node"):
         if node is not owner and (
-            node.get("resource-id")
+            node.get("class") not in _STATIC_TAB_CHILDREN
+            or node.get("resource-id")
             or any(
-                node.get(flag, "false") != "false"
-                for flag in ("clickable", "long-clickable", "scrollable", "checkable")
+                node.get(flag, "false") != "false" for flag in _INTERACTIVE_CHILD_FLAGS
             )
         ):
             raise Refused("play_tabs_ambiguous")
