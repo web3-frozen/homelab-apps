@@ -80,6 +80,7 @@ def phone(monkeypatch):
         "game-screen": screen_reply(),
         "game-tap": {"ok": True},
         "game-swipe": {"ok": True},
+        "game-back": {"ok": True},
         "game-activity": {"ok": True},
     }
 
@@ -466,6 +467,12 @@ def test_game_tap_is_exactly_one_call_without_reads(phone, capsys):
     _, send = phone
     assert run(capsys, "game", "tap", "--frame", FRAME, "12", "34") == {"ok": True}
     assert send.call_args_list == [call("game-tap", FRAME, 12, 34)]
+
+
+def test_game_back_is_exactly_one_call_without_reads(phone, capsys):
+    _, send = phone
+    assert run(capsys, "game", "back", "--frame", FRAME) == {"ok": True}
+    assert send.call_args_list == [call("game-back", FRAME)]
 
 
 @pytest.mark.parametrize("duration", [None, "80", "1000"])

@@ -316,6 +316,20 @@ def game_swipe(
     return {}
 
 
+@game.command("back")
+@click.option(
+    "--frame", required=True, help="24-hex frame reference from a screenshot."
+)
+@click.pass_obj
+def game_back(phone: Phone, frame: str) -> Any:
+    """Send Android Back once to the verified foreground game frame. Never retry."""
+    frame = validate_frame(frame, "invalid_frame")
+    with Path(__file__).open("rb") as lock:
+        require_lock(lock)
+        phone.send("game-back", frame)
+    return {}
+
+
 @game.command("keep-awake")
 @click.option(
     "--seconds",

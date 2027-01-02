@@ -199,8 +199,9 @@ or follow symlinks. The JSON result includes `frame`, `width` and `height`.
 Inspect the image privately. Use the actual pixel coordinates in this PNG
 (600 × 1335 or 1335 × 600, origin at the top left). Avoid status and navigation
 bars. Send **one** intended gesture using the returned reference, for example
-`cli-anything-android --json game tap --frame "$frame" "$x" "$y"` or
-`cli-anything-android --json game swipe --frame "$frame" "$x1" "$y1" "$x2" "$y2" --duration-ms 350`.
+`cli-anything-android --json game tap --frame "$frame" "$x" "$y"`,
+`cli-anything-android --json game swipe --frame "$frame" "$x1" "$y1" "$x2" "$y2" --duration-ms 350`, or
+`cli-anything-android --json game back --frame "$frame"` (UID-targeted `KEYCODE_BACK` to dismiss an in-game overlay or completed interstitial ad).
 Swipes take 80–1000 ms. Never use `--app` or generic taps for a game.
 Delete the private image after inspection and keep it out of Git, logs and chat.
 

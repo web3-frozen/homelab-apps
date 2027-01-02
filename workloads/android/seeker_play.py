@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 import control as device
 
 DEX = Path(__file__).with_name("SeekerPlay.dex")
-DIGEST = "67c8fbc689be74b05e8316a082577702ebdef5fec05ffbeb4d24da7641907952"
+DIGEST = "e111e86b3716dbd285c0803098d304b30226613545a95c167e56c3b6a0f76e4c"
 COMMAND = device.HELPER_COMMAND.replace("@digest@", DIGEST).replace(
     "@class@", "SeekerPlay"
 )
@@ -33,6 +33,7 @@ ACTIONS = (
     "game-swipe",
     "game-activity",
     "game-preflight",
+    "game-back",
 )
 CAPTURE_CHECKS = frozenset(
     {
@@ -585,12 +586,15 @@ def operation(action: str, args: list[Any]) -> dict[str, Any]:
     frame = None
     hold = None
     coords: list[int] = []
-    if action in ("game-tap", "game-swipe"):
+    if action in ("game-tap", "game-swipe", "game-back"):
         # Consume before checking the USB transport, including on failure.
         frame, _frame = _frame, None
+        expected_len = (
+            1 if action == "game-back" else (3 if action == "game-tap" else 6)
+        )
         if (
             frame is None
-            or len(args) != (3 if action == "game-tap" else 6)
+            or len(args) != expected_len
             or args[0] != frame.ref
             or time.monotonic() >= frame.until
             or any(type(n) is not int for n in args[1:])

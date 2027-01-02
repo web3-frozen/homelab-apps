@@ -21,6 +21,7 @@ import android.os.SystemClock;
 import android.view.InputEvent;
 import android.view.InputWindowHandle;
 import android.view.IWindowManager;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -47,6 +48,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
     private final InstallSourceInfo source = new InstallSourceInfo();
     private final TaskSnapshot image = new TaskSnapshot();
     private final List<MotionEvent> events = new ArrayList<>();
+    private final List<KeyEvent> keyEvents = new ArrayList<>();
     private boolean interactive = true, locked, keyguard, safe, shared;
     private boolean nullSnapshot;
     private int rotation, captures, signals, reads;
@@ -106,9 +108,16 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         return nullSnapshot ? null : image;
     }
     public boolean injectInputEventToTarget(InputEvent input, int mode, int uid) {
-        MotionEvent event = (MotionEvent) input;
         assert WindowInfosListener.current != null;
-        assert uid == 10600 && mode == 2 && event.display == 0 && event.source == 0x1002;
+        assert uid == 10600 && mode == 2;
+        if (input instanceof KeyEvent key) {
+            assert key.display == 0 && key.source == 0x101 && key.code == KeyEvent.KEYCODE_BACK;
+            keyEvents.add(key);
+            if (key.action == KeyEvent.ACTION_DOWN) onDown.run();
+            return key.action != failKind;
+        }
+        MotionEvent event = (MotionEvent) input;
+        assert event.display == 0 && event.source == 0x1002;
         assert !event.recycled;
         events.add(event);
         if (event.action == MotionEvent.ACTION_DOWN) onDown.run();
@@ -174,7 +183,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         d.writeUTF(NAME);
         d.writeByte(release);
         if (action == 4) d.writeLong(System.currentTimeMillis() + holdMs);
-        if (action == 2 || action == 3) {
+        if (action == 2 || action == 3 || action == 6) {
             d.writeLong(SystemClock.elapsed + frameMs);
             d.write(controlSignature);
         }
@@ -184,7 +193,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
             System.setIn(new ByteArrayInputStream(request.toByteArray()) {
                 public synchronized int read() {
                     if (result.size() == 1 && available() == (action == 4 ? 9 :
-                            action == 2 || action == 3 ? 41 : 1)) {
+                            action == 2 || action == 3 || action == 6 ? 41 : 1)) {
                         assert result.size() == 1 && result.toByteArray()[0] == 48 + rotation;
                         onRelease.run();
                     }
@@ -220,7 +229,7 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         check(action, expected, 1, 41, action == 3 ? 96 : 0);
     }
     private void noEffects() {
-        assert events.isEmpty() && captures == 0 && signals == 0;
+        assert events.isEmpty() && keyEvents.isEmpty() && captures == 0 && signals == 0;
     }
 
     private static AccessibilityEvent addition(int id) {
@@ -1066,7 +1075,43 @@ public final class VerifyPlay implements IBinder, IActivityTaskManager, IInputMa
         Bitmap.resetTracking();
     }
 
+    private static void testBackKey() throws Exception {
+        for (boolean landscape : new boolean[]{false, true}) {
+            String prefix = landscape ? "1" : "0";
+            VerifyPlay play = new VerifyPlay(landscape);
+            play.check(1, prefix + "PNG");
+            play.check(6, prefix + "K");
+            assert play.keyEvents.size() == 2
+                    && play.keyEvents.get(0).action == KeyEvent.ACTION_DOWN
+                    && play.keyEvents.get(0).flags == 0
+                    && play.keyEvents.get(1).action == KeyEvent.ACTION_UP
+                    && play.keyEvents.get(1).flags == 0;
+            // Non-zero coordinates are rejected by valid() before reading release.
+            VerifyPlay badCoords = new VerifyPlay(landscape);
+            badCoords.checkPoint(6, "", 1, 10, 0, 0, 0, 0);
+            badCoords.noEffects();
+            // Stale controls or expired frame never inject KEYCODE_BACK.
+            VerifyPlay stale = new VerifyPlay(landscape);
+            UiAutomation.root.text = "Changed";
+            stale.check(6, prefix);
+            stale.noEffects();
+            VerifyPlay expired = new VerifyPlay(landscape);
+            expired.frameMs = 0;
+            expired.check(6, prefix);
+            expired.noEffects();
+            // Focus/control change between DOWN and UP sends a CANCELED UP instead of committing.
+            VerifyPlay interrupted = new VerifyPlay(landscape);
+            interrupted.onDown = () -> UiAutomation.root.text = "Changed";
+            interrupted.check(6, prefix);
+            assert interrupted.keyEvents.size() == 2
+                    && interrupted.keyEvents.get(0).action == KeyEvent.ACTION_DOWN
+                    && interrupted.keyEvents.get(1).action == KeyEvent.ACTION_UP
+                    && (interrupted.keyEvents.get(1).flags & KeyEvent.FLAG_CANCELED) != 0;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        testBackKey();
         testBottomBannerWebView();
         testPreflight();
         testInitialWindows();

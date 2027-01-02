@@ -139,7 +139,7 @@ class USB:
                         struct.unpack_from(">q", input, 1)[0]
                         > time.time_ns() // 1_000_000
                     )
-                elif values[0] in (2, 3):
+                elif values[0] in (2, 3, 6):
                     assert len(input) == 41 and input[:1] == b"\1"
                     transport.last_check()
                     if (
@@ -1188,4 +1188,8 @@ def test_cli_to_control_and_back(device, tmp_path, monkeypatch, capsys):
         "ok": True
     }
     assert u.packets[-1][5:] == (461, 425, 623, 1425, 350)
-    assert u.released == [0, 1, 2, 0, 1, 3]
+    response = cli("screenshot", "--output", str(tmp_path / "third.png"))
+    assert cli("back", "--frame", response["frame"]) == {"ok": True}
+    assert u.packets[-1][5:] == (0, 0, 0, 0, 0)
+    assert cli("back", "--frame", response["frame"], code=1)["ok"] is False
+    assert u.released == [0, 1, 2, 0, 1, 3, 0, 1, 6]
